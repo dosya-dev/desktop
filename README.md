@@ -1,5 +1,7 @@
 # dosya desktop
 
+dosya.dev is cloud storage for photographers, video editors and small teams who work with large files, with no download fees.
+
 The official desktop client for [dosya.dev](https://dosya.dev) - sync, upload, and manage your files.
 
 ## Features
