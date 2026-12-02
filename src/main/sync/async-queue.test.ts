@@ -91,3 +91,20 @@ test("it re-arms: pausing, draining and filling again works repeatedly", async (
     assert.equal(await settled(waiter), true, `round ${round}`);
   }
 });
+
+test("setMarks moves the brake while work is queued (resource budget under pressure)", async () => {
+  const bp = new Backpressure({ high: 100, low: 50 });
+  bp.add(60);
+  assert.equal(bp.paused, false);
+  // Pressure lowers the marks: 60 queued is now over the high mark.
+  bp.setMarks({ high: 40, low: 10 });
+  assert.equal(bp.paused, true);
+  const waiting = bp.waitUntilDrained();
+  bp.remove(45); // 15 left, still above the new low mark
+  assert.equal(await settled(waiting), false);
+  // Pressure passes: the restored low mark is above the depth, so the
+  // producer is released without waiting for another completion.
+  bp.setMarks({ high: 100, low: 50 });
+  assert.equal(await settled(waiting), true);
+  assert.equal(bp.paused, false);
+});

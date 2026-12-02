@@ -12,8 +12,6 @@ export const ipc = {
     window.electronAPI.openFileDialog(options),
   saveFileDialog: (options?: Electron.SaveDialogOptions) =>
     window.electronAPI.saveFileDialog(options),
-  showNotification: (opts: { title: string; body: string }) =>
-    window.electronAPI.showNotification(opts),
   onNavigate: (callback: (path: string) => void) =>
     window.electronAPI.onNavigate(callback),
 };

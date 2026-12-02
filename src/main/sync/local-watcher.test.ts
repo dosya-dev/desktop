@@ -5,7 +5,8 @@
 // mode refuses with ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX. Same reason and same
 // precedent as remote-client.maintenance.test.ts and
 // sync-engine-maintenance.test.ts - see vitest.config.ts's include list.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { EventEmitter } from "events";
 import type { FSWatcher } from "chokidar";
 import { LocalWatcher } from "./local-watcher";
 
@@ -100,6 +101,88 @@ describe("LocalWatcher.stop()", () => {
     });
     w.start();
     await expect(w.stop()).resolves.toBeUndefined();
+    expect(w.isWatching()).toBe(false);
+  });
+});
+
+describe("LocalWatcher native stream re-arm", () => {
+  class FakeBackend extends EventEmitter { async close(): Promise<void> {} }
+  class NativeTestWatcher extends LocalWatcher {
+    backends: FakeBackend[] = [];
+    constructor() { super("/tmp/dosya-watch-rearm", 1000, 5000, [], { backend: "native" }); }
+    protected override openWatcher(): any {
+      const b = new FakeBackend();
+      this.backends.push(b);
+      return b;
+    }
+  }
+
+  test("asks for a walk when the stream breaks AND again once it is re-armed", async () => {
+    vi.useFakeTimers();
+    try {
+      const w = new NativeTestWatcher();
+      const log: string[] = [];
+      w.on("overflow", () => log.push("overflow"));
+      w.start();
+      w.backends[0].emit("error", new Error("stream broke"));
+      expect(log).toEqual(["overflow"]);
+      log.length = 0;
+      // The walk for that overflow finishes quickly; a change in the gap
+      // before the re-arm is seen by neither.
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(w.isWatching()).toBe(true);
+      expect(w.backends).toHaveLength(2);
+      expect(log).toEqual(["overflow"]);
+      await w.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("LocalWatcher chokidar entry cap (Linux)", () => {
+  class FakeChokidar extends EventEmitter {
+    constructor(private watched: Record<string, string[]>) { super(); }
+    getWatched() { return this.watched; }
+    async close(): Promise<void> {}
+  }
+  class ChokidarTestWatcher extends LocalWatcher {
+    backend: FakeChokidar;
+    constructor(watched: Record<string, string[]>, opts: { maxWatchedFiles: number; trackedFiles?: number }) {
+      super("/tmp/dosya-entry-cap", 1000, 5000, [], { backend: "chokidar", maxWatchedDirs: 1_000, ...opts });
+      this.backend = new FakeChokidar(watched);
+    }
+    protected override openWatcher(): any { return this.backend; }
+  }
+
+  test("degrades once the crawl finds more files than the cap, however few folders", () => {
+    const w = new ChokidarTestWatcher({ "/tmp/dosya-entry-cap": Array.from({ length: 12 }, (_, i) => `f${i}`) }, { maxWatchedFiles: 10 });
+    const reasons: string[] = [];
+    w.on("degraded", (r: string) => reasons.push(r));
+    w.start();
+    w.backend.emit("ready");
+    expect(reasons).toEqual(["file-cap"]);
+    expect(w.isDegraded()).toBe(true);
+  });
+
+  test("files added after the crawl count too", () => {
+    const w = new ChokidarTestWatcher({ "/tmp/dosya-entry-cap": ["a", "b"] }, { maxWatchedFiles: 3 });
+    const reasons: string[] = [];
+    w.on("degraded", (r: string) => reasons.push(r));
+    w.start();
+    w.backend.emit("ready");
+    w.backend.emit("add", "/tmp/dosya-entry-cap/c");
+    expect(reasons).toEqual([]);
+    w.backend.emit("add", "/tmp/dosya-entry-cap/d");
+    expect(reasons).toEqual(["file-cap"]);
+  });
+
+  test("a pair already tracking more files than the cap never opens chokidar", () => {
+    const w = new ChokidarTestWatcher({}, { maxWatchedFiles: 10, trackedFiles: 11 });
+    const reasons: string[] = [];
+    w.on("degraded", (r: string) => reasons.push(r));
+    w.start();
+    expect(reasons).toEqual(["file-cap"]);
     expect(w.isWatching()).toBe(false);
   });
 });

@@ -53,6 +53,7 @@ import { clearDrafts, draftToOffer, saveDraft, type Draft, type DraftStorage } f
 import { CodeEditor, type EditorHandle } from "@/components/text-editor/CodeEditor";
 import { MarkdownPreview } from "@/components/text-editor/MarkdownPreview";
 import { ConfirmDialog } from "@/components/text-editor/ConfirmDialog";
+import { useVisibleInterval } from "@/lib/use-visible-interval";
 
 interface EditorFile {
   id: string;
@@ -306,11 +307,9 @@ function TextEditor({ file, initialText, folderName }: { file: EditorFile; initi
   const words = useMemo(() => countWords(debouncedText), [debouncedText]);
 
   // "saved 2m ago" has to keep moving while the page stays open.
+  // Not while the window is hidden: it catches up when it shows.
   const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((n) => n + 1), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  useVisibleInterval(() => setTick((n) => n + 1), 30_000);
 
   // ── Drafts ───────────────────────────────────────────
 

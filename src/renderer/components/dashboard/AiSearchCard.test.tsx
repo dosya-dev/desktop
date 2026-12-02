@@ -59,9 +59,15 @@ const button = (label: string) => [...container!.querySelectorAll("button")].fin
 describe("Dashboard AI search card", () => {
   it("offers Turn on to an editor while AI search is off, and it opens Settings > AI search", async () => {
     await mount();
-    expect(card()?.textContent).toContain("Search inside documents and photos, not just file names.");
+    const text = card()?.textContent ?? "";
+    expect(text).toContain("Off");
+    expect(text).toContain("Search inside documents and photos, not just file names.");
+    expect(text).toContain("Words inside PDFs and documents");
+    expect(text).toContain("Text in photos and scans");
+    expect(text).toContain("What a photo shows: places, objects, scenes");
+    expect(text).toContain("Your plan: 2,000 images and 1,000 documents");
     expect(button("Manage")).toBeUndefined();
-    await act(async () => { button("Turn on")!.click(); });
+    await act(async () => { button("Turn on AI search")!.click(); });
     expect(container!.querySelector('[data-testid="where"]')?.textContent).toBe("/settings?tab=ai-search");
   });
 
@@ -69,7 +75,14 @@ describe("Dashboard AI search card", () => {
     response = { ...OFF, can_edit: false };
     await mount();
     expect(card()).not.toBeNull();
-    expect(button("Turn on")).toBeUndefined();
+    expect(card()?.textContent).toContain("Words inside PDFs and documents");
+    expect(button("Turn on AI search")).toBeUndefined();
+  });
+
+  it("uses singular forms for a plan allowance of one", async () => {
+    response = { ...OFF, status: { ...STATUS, limits: { ...LIMITS, imagesMax: 1, documentsMax: 1 } } };
+    await mount();
+    expect(card()?.textContent).toContain("Your plan: 1 image and 1 document");
   });
 
   it("shows counts and the image / document bars while on", async () => {

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { test, expect, navigateTo } from "../fixtures";
+import { test, expect, navigateTo, electronAppFor, resizeWindow } from "../fixtures";
 
 /**
  * The photo library's grid, virtualized (audit finding DSK-004).
@@ -127,7 +127,16 @@ async function probe(page: Page) {
 async function loadMore(page: Page, until: number): Promise<number> {
   const button = page.getByRole("button", { name: /^Load \d+ more$/ });
   const started = Date.now();
-  await button.first().click();
+  // The grid also loads on its own as the end comes near, so the target may
+  // already be reached (and the button gone, at the end) before this click.
+  const reached = await page.evaluate((want) => {
+    const t = document.body.innerText;
+    const showing = t.match(/Showing ([\d,]+) of/);
+    const all = t.match(/That's all ([\d,]+) photos/);
+    const n = showing ? showing[1] : all ? all[1] : null;
+    return n !== null && parseInt(n.replace(/,/g, ""), 10) >= want;
+  }, until);
+  if (!reached) await button.first().click({ timeout: 5_000 }).catch(() => {});
   await page.waitForFunction(
     (want) => {
       const t = document.body.innerText;
@@ -233,5 +242,41 @@ test.describe("Library grid", () => {
     // mounted, so all 200 are selected even though `mounted` is far fewer.
     await pinned.getByRole("button", { name: "Select all" }).click();
     await expect(appPage.getByText("200 selected")).toBeVisible();
+  });
+
+  test("a capped feed never loads on its own past the first fill", async ({ appPage }) => {
+    test.setTimeout(90_000);
+    // Critical memory pressure: the cap at its floor (3 pages), where a
+    // short window kept both sentinels in range and the scroll anchor's own
+    // scrollTop writes read as "the user turned around" (2026-11-28): next,
+    // previous, next... forever, with no input.
+    const requests: string[] = [];
+    appPage.on("request", (r) => { if (/\/api\/library\b/.test(r.url())) requests.push(r.url()); });
+    // Wide, so a 60-photo page is only a few rows and the whole capped
+    // window fits inside the viewport plus the 800px autoload margin: the
+    // shape a 4K screen has. Before the fix one wheel tick here made 131
+    // requests in 5 s.
+    await resizeWindow(appPage, 3000, 1600);
+    await electronAppFor(appPage).evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.webContents.send("resource:budget-changed", { pressure: "critical", maxListPages: 3 });
+    });
+    await stubLibrary(appPage, 25 * PAGE_SIZE, 40);
+    await navigateTo(appPage, "/files?filter=images");
+    await appPage.getByText(/Showing .* of 1,500 photos/).waitFor({ timeout: 30_000 });
+
+    // No input at all: the first page and at most two fill loads.
+    await appPage.waitForTimeout(5_000);
+    const idle = requests.length;
+    expect(idle).toBeGreaterThanOrEqual(1);
+    expect(idle).toBeLessThanOrEqual(3);
+
+    // One wheel tick is one input, so it buys at most one more page, and the
+    // grid then sits still again instead of walking the feed.
+    const grid = appPage.locator('[data-testid="library-grid"]');
+    const box = await grid.boundingBox();
+    await appPage.mouse.move(box!.x + box!.width / 2, box!.y + 200);
+    await appPage.mouse.wheel(0, 4_000);
+    await appPage.waitForTimeout(5_000);
+    expect(requests.length - idle).toBeLessThanOrEqual(1);
   });
 });

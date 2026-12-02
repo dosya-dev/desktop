@@ -98,9 +98,12 @@ test.describe("Profile page in Turkish", () => {
       route.fulfill(json(enabled
         ? { ok: true, method: "totp", totp_enabled: true, recovery_codes_remaining: 8 }
         : { ok: true, method: null, totp_enabled: false, recovery_codes_remaining: 0 })));
-    await page.route("**/api/me/2fa/setup-totp", (route) =>
-      route.fulfill(json({ ok: true, secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/dosya:test?secret=JBSWY3DPEHPK3PXP" })));
+    await page.route("**/api/me/2fa/setup-totp", (route) => {
+      expect(route.request().postDataJSON()).toEqual({ password: "hunter2-long" });
+      return route.fulfill(json({ ok: true, secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/dosya:test?secret=JBSWY3DPEHPK3PXP" }));
+    });
     await page.route("**/api/me/2fa/verify-totp", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({ password: "hunter2-long" });
       enabled = true;
       return route.fulfill(json({ ok: true, recovery_codes: ["aaaa-bbbb", "cccc-dddd"] }));
     });
@@ -124,8 +127,12 @@ test.describe("Profile page in Turkish", () => {
     await root.getByRole("button", { name: "İptal" }).click();
 
     // Authenticator setup, then the recovery codes.
+    // The password step comes first: the API checks it before it hands out a secret.
     await root.getByRole("button", { name: "Kimlik doğrulama uygulamasını ayarla" }).click();
     await expect(root.getByRole("heading", { name: "Kimlik doğrulama uygulaması kurulumu" })).toBeVisible();
+    expect(await leftoverEnglish(page, PAGE)).toEqual([]);
+    await root.locator('input[type="password"]').fill("hunter2-long");
+    await root.getByRole("button", { name: "Kimlik doğrulama uygulamasını ayarla" }).last().click();
     await expect(root).toContainText("Taranmıyor mu? Anahtarı elle gir");
     await expect(root.getByAltText("Kimlik doğrulama uygulaması QR kodu")).toBeVisible();
     expect(await leftoverEnglish(page, PAGE)).toEqual([]);

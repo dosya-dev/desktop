@@ -39,6 +39,18 @@ async function mount() {
   await act(async () => { root!.render(<ChatView onBack={onBack} />); });
 }
 const text = () => document.body.textContent ?? "";
+const byText = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label)!;
+async function click(el: Element | null | undefined) {
+  await act(async () => { (el as HTMLElement).click(); });
+}
+const endedConv = (over: Record<string, unknown> = {}) => ({
+  id: "c1", status: "ended" as const, persona: null, ended_by: "user" as const,
+  ended_at: Math.floor(Date.now() / 1000), rating: null, started_at: 1, ...over,
+}) as never;
+const userMsg = () => ({
+  id: "m0", chat_id: "c1", author_type: "user" as const, author_id: "u", author_name: null, kind: "text" as const, persona_id: null,
+  body: "need help", meta: null, attachments: [], created_at: Math.floor(Date.now() / 1000), persona: null,
+});
 
 describe("ChatView", () => {
   it("counts as on screen while mounted and shows the composer for an open conversation", async () => {
@@ -51,14 +63,65 @@ describe("ChatView", () => {
     expect(useSupportChat.getState().chatOpen).toBe(false);
   });
 
-  it("shows the rating card and a new-conversation button once the conversation ended", async () => {
-    useSupportChat.setState({
-      conversation: { id: "c1", status: "ended", persona: null, ended_by: "user", ended_at: Math.floor(Date.now() / 1000), rating: null, started_at: 1 },
-    });
+  it("shows the rating ask and a new-conversation button when the conversation ended on screen", async () => {
+    useSupportChat.setState({ conversation: endedConv(), justEnded: true, messages: [userMsg()] });
     await mount();
     expect(text()).toContain("How was your chat?");
     expect(text()).toContain("Start a new conversation");
+    expect(text()).toContain("Conversation ended");
+    expect(document.querySelector("textarea")).toBeNull();
     expect(document.querySelector("textarea[placeholder='Write a message…']")).toBeNull();
+  });
+
+  it("picking stars opens solved and the note, and Send rates", async () => {
+    const rate = vi.fn(async () => {});
+    useSupportChat.setState({ conversation: endedConv(), justEnded: true, messages: [userMsg()], rate });
+    await mount();
+    await click(document.querySelector("[aria-label='4 of 5 stars']"));
+    await click(byText("Yes"));
+    await click(byText("Send"));
+    expect(rate).toHaveBeenCalledWith(4, true, "");
+  });
+
+  it("Skip hides the rating ask and keeps Start", async () => {
+    useSupportChat.setState({ conversation: endedConv(), justEnded: true, messages: [userMsg()] });
+    await mount();
+    await click(byText("Skip"));
+    expect(useSupportChat.getState().ratingSkipped).toBe(true);
+    expect(document.querySelector("[aria-label$='of 5 stars']")).toBeNull();
+    expect(text()).toContain("Start a new conversation");
+  });
+
+  it("reopening after an ended conversation shows a new chat with the composer, not the rating", async () => {
+    useSupportChat.setState({ conversation: endedConv({ ended_by: "staff" }), messages: [userMsg()] });
+    await mount();
+    expect(text()).toContain("How can we help?");
+    expect(text()).toContain("Ask anything about your files, plan or apps.");
+    expect(document.querySelector("[aria-label$='of 5 stars']")).toBeNull();
+    expect(text()).not.toContain("Conversation ended");
+    expect(document.querySelector("textarea[placeholder='Write a message…']")).not.toBeNull();
+    // Nothing left to end on the new-chat screen.
+    expect(document.querySelector("[aria-haspopup='menu']")).toBeNull();
+  });
+
+  it("a first visit with nothing said shows the new-chat screen", async () => {
+    useSupportChat.setState({ conversation: endedConv({ status: "waiting", ended_by: null, ended_at: null }), messages: [] });
+    await mount();
+    expect(text()).toContain("How can we help?");
+  });
+
+  it("an open conversation with messages shows the thread, not the new-chat screen", async () => {
+    useSupportChat.setState({ conversation: endedConv({ status: "answered", ended_by: null, ended_at: null }), messages: [userMsg()] });
+    await mount();
+    expect(text()).not.toContain("How can we help?");
+    expect(text()).toContain("need help");
+  });
+
+  it("explains the daily conversation cap on the new-chat screen", async () => {
+    useSupportChat.setState({ conversation: endedConv(), lastError: "too_many_conversations" });
+    await mount();
+    expect(text()).toContain("How can we help?");
+    expect(text()).toContain("You've started a lot of conversations today. Try again tomorrow.");
   });
 
   it("support replies and the header carry the dosya logo when no persona photo is set", async () => {

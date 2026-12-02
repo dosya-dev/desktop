@@ -15,6 +15,15 @@ const electronAPI = {
   // "rtl" when the OS UI is right to left (the window buttons on the right on macOS).
   getOsDir: (): Promise<"ltr" | "rtl"> => ipcRenderer.invoke("app:get-os-dir"),
 
+  // Resource budget (src/main/resource-budget.ts): the ceilings the renderer
+  // must stay under. Main pushes a new one when memory pressure changes.
+  getResourceBudget: (): Promise<unknown> => ipcRenderer.invoke("resource:get-budget"),
+  onResourceBudgetChanged: (callback: (budget: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, budget: unknown) => callback(budget);
+    ipcRenderer.on("resource:budget-changed", handler);
+    return () => ipcRenderer.removeListener("resource:budget-changed", handler);
+  },
+
   // Desktop preferences
   getLaunchAtLogin: (): Promise<boolean> => ipcRenderer.invoke("app:get-launch-at-login"),
   getLaunchAtLoginSupported: (): Promise<boolean> => ipcRenderer.invoke("app:get-launch-at-login-supported"),
@@ -169,8 +178,6 @@ const electronAPI = {
     ipcRenderer.invoke("totp:generate-qr", uri),
 
   // Notifications
-  showNotification: (opts: { title: string; body: string }): void =>
-    ipcRenderer.send("notification:show", opts),
   // Live chat: a reply notification whose click opens the chat (support-chat:open).
   showSupportChatNotification: (opts: { title: string; body: string }): void =>
     ipcRenderer.send("support-chat:notify", opts),
@@ -209,6 +216,12 @@ const electronAPI = {
     const handler = () => callback();
     ipcRenderer.on("report-problem:open", handler);
     return () => ipcRenderer.removeListener("report-problem:open", handler);
+  },
+  // Help > Send feedback…
+  onOpenFeedback: (callback: () => void): (() => void) => {
+    const handler = () => callback();
+    ipcRenderer.on("feedback:open", handler);
+    return () => ipcRenderer.removeListener("feedback:open", handler);
   },
 
   // ── Application menu ─────────────────────────────────────────
@@ -274,6 +287,8 @@ const electronAPI = {
   pauseAllSyncFor: (ms: number) => ipcRenderer.invoke("sync:pause-all-for", { ms }),
   resumeAllSync: () => ipcRenderer.invoke("sync:resume-all"),
   syncNow: (pairId: string) => ipcRenderer.invoke("sync:sync-now", { pairId }),
+  /** Un-park a sync engine that stopped after repeated crashes or running out of memory. */
+  restartSyncEngine: (): Promise<void> => ipcRenderer.invoke("sync:restart-engine"),
   resolveConflict: (conflictId: string, resolution: string) => ipcRenderer.invoke("sync:resolve-conflict", { conflictId, resolution }),
   openSyncFolder: (pairId: string) => ipcRenderer.invoke("sync:open-sync-folder", { pairId }),
   listSyncConflicts: (query: { pairIds?: string[]; offset: number; limit: number }) =>

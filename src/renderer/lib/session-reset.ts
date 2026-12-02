@@ -2,6 +2,9 @@ import { toast } from "sonner";
 import { queryClient } from "./query-client";
 import { clearHeicCaches } from "./heic-cache";
 import { useSyncStore } from "./sync-store";
+import { clearLibraryHeadMeta } from "./use-library";
+import { clearThumb415 } from "./thumb-415";
+import { clearPosters } from "./video-poster";
 import { lastPersonasUser, teardownPersonas } from "./personas-device/teardown";
 import { wipePersonasDevice } from "./personas-device/wipe";
 
@@ -19,6 +22,9 @@ export const SESSION_RESET_EVENT = "dosya:session-reset";
 export function resetSessionState(): void {
   queryClient.clear();
   clearHeicCaches();
+  clearLibraryHeadMeta();
+  clearThumb415();
+  clearPosters();
   // Kill any visible toasts (e.g. upload progress/results) - the root-level
   // <Toaster> outlives the protected routes, so stale toasts would otherwise
   // show on the login screen or to the next account.

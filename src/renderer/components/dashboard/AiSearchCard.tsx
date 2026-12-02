@@ -12,6 +12,7 @@
 // (`status.limits` null).
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
+import { FileText, ImageIcon, ScanText } from "lucide-react";
 import { aiSearchKey, fetchWorkspaceAiSearch, pauseReason } from "@/lib/ai-search";
 import { intlLocale } from "@/lib/locale-state";
 import { useT } from "@/lib/i18n";
@@ -33,61 +34,84 @@ export function AiSearchCard({ wsId }: { wsId: string }) {
   if (!data || !data.status.limits) return null;
   const { settings, status, can_edit: canEdit } = data;
   const limits = status.limits!;
-  const reason = settings.enabled ? pauseReason(status) : null;
+  if (!settings.enabled) {
+    return <AiSearchOffCard canEdit={canEdit} imagesMax={limits.imagesMax} documentsMax={limits.documentsMax} onTurnOn={() => navigate(SETTINGS_LINK)} />;
+  }
+  const reason = pauseReason(status);
 
   return (
     <div className="rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }} data-testid="dashboard-ai-search">
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-sm font-semibold">{t("settings.label.aiSearch")}</h2>
-        {settings.enabled && (
-          <button
-            type="button"
-            onClick={() => navigate(SETTINGS_LINK)}
-            className="text-xs text-[var(--color-primary)] hover:underline"
-          >{t("dashboard.action.manage")}</button>
-        )}
+        <button
+          type="button"
+          onClick={() => navigate(SETTINGS_LINK)}
+          className="text-xs text-[var(--color-primary)] hover:underline"
+        >{t("dashboard.action.manage")}</button>
       </div>
-      {!settings.enabled ? (
-        <div className="space-y-3">
-          <p className="text-xs text-[var(--color-text-muted)]">{t("dashboard.description.searchInsideDocumentsAndPhotosNotJustFileNames")}</p>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => navigate(SETTINGS_LINK)}
-              className="inline-flex h-7 items-center rounded-lg border px-2.5 text-xs font-medium hover:bg-[var(--color-bg-secondary)]"
-              style={{ borderColor: "var(--color-border)" }}
-            >{t("dashboard.action.turnOn")}</button>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {reason && (
-            <p
-              role="status"
-              className="rounded-lg border px-3 py-2 text-xs"
-              style={{
-                borderColor: "color-mix(in oklab, var(--color-warning) 50%, transparent)",
-                background: "color-mix(in oklab, var(--color-warning) 10%, transparent)",
-              }}
-            >
-              {reason === "maintenance" ? t("dashboard.status.pausedByDosya") : t("settings.status.pausedLimitReached")}
-            </p>
-          )}
-          <dl className="grid grid-cols-2 gap-3">
-            <div>
-              <dt className="text-[11px] text-[var(--color-text-muted)]">{t("settings.label.indexed")}</dt>
-              <dd className="text-lg font-semibold tracking-tight tabular-nums">{formatCount(status.indexed)}</dd>
-            </div>
-            <div>
-              <dt className="text-[11px] text-[var(--color-text-muted)]">{t("settings.label.waiting")}</dt>
-              <dd className="text-lg font-semibold tracking-tight tabular-nums">{formatCount(status.pending)}</dd>
-            </div>
-          </dl>
-          <div className="space-y-3">
-            <Budget label={t("common.label.images")} used={status.images} max={limits.imagesMax} />
-            <Budget label={t("common.label.documents")} used={status.documents} max={limits.documentsMax} />
+      <div className="space-y-4">
+        {reason && (
+          <p
+            role="status"
+            className="rounded-lg border px-3 py-2 text-xs"
+            style={{
+              borderColor: "color-mix(in oklab, var(--color-warning) 50%, transparent)",
+              background: "color-mix(in oklab, var(--color-warning) 10%, transparent)",
+            }}
+          >
+            {reason === "maintenance" ? t("dashboard.status.pausedByDosya") : t("settings.status.pausedLimitReached")}
+          </p>
+        )}
+        <dl className="grid grid-cols-2 gap-3">
+          <div>
+            <dt className="text-[11px] text-[var(--color-text-muted)]">{t("settings.label.indexed")}</dt>
+            <dd className="text-lg font-semibold tracking-tight tabular-nums">{formatCount(status.indexed)}</dd>
           </div>
+          <div>
+            <dt className="text-[11px] text-[var(--color-text-muted)]">{t("settings.label.waiting")}</dt>
+            <dd className="text-lg font-semibold tracking-tight tabular-nums">{formatCount(status.pending)}</dd>
+          </div>
+        </dl>
+        <div className="space-y-3">
+          <Budget label={t("common.label.images")} used={status.images} max={limits.imagesMax} />
+          <Budget label={t("common.label.documents")} used={status.documents} max={limits.documentsMax} />
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Off: what turning it on finds, the plan's allowance and (for people who may
+// change it) a full-width button.
+function AiSearchOffCard({ canEdit, imagesMax, documentsMax, onTurnOn }: { canEdit: boolean; imagesMax: number; documentsMax: number; onTurnOn: () => void }) {
+  const t = useT();
+  const finds = [
+    { Icon: FileText, label: t("dashboard.label.wordsInsidePdfsAndDocuments") },
+    { Icon: ScanText, label: t("dashboard.label.textInPhotosAndScans") },
+    { Icon: ImageIcon, label: t("dashboard.label.whatAPhotoShowsPlacesObjectsScenes") },
+  ];
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }} data-testid="dashboard-ai-search">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">{t("settings.label.aiSearch")}</h2>
+        <span className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]" style={{ borderColor: "var(--color-border)" }}>{t("common.status.off")}</span>
+      </div>
+      <p className="text-xs text-[var(--color-text-muted)]">{t("dashboard.description.searchInsideDocumentsAndPhotosNotJustFileNames")}</p>
+      <ul className="space-y-2.5">
+        {finds.map(({ Icon, label }) => (
+          <li key={label} className="flex items-center gap-2.5 text-xs">
+            <Icon className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-[var(--color-text-muted)]">{t("dashboard.description.yourPlanImagesAndDocuments", { images: imagesMax, documents: documentsMax })}</p>
+      {canEdit && (
+        <button
+          type="button"
+          onClick={onTurnOn}
+          className="h-9 w-full rounded-lg bg-[var(--color-primary)] px-3 text-[13px] font-medium text-[var(--color-primary-fg)] hover:bg-[var(--color-primary-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
+        >{t("dashboard.action.turnOnAiSearch")}</button>
       )}
     </div>
   );

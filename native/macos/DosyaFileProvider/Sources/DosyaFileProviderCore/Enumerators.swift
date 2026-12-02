@@ -86,9 +86,10 @@ final class ContainerEnumerator: NSObject, NSFileProviderEnumerator {
     // Child folders ride along on every page; report them once.
     if number == 1 {
       items += (listing.folders ?? []).filter { !isLocked($0.lock_mode) }
-        .map { Item.folder(id: $0.id, name: $0.name, parent: parent, created: $0.created_at) }
+        .map { Item.folder(id: $0.id, name: $0.name, parent: parent) }
     }
     items += (listing.files ?? []).map { Item.file($0, parent: parent) }
+    KnownItems.remember(items)
     observer.didEnumerate(items)
 
     let totalPages = listing.pagination?.total_pages ?? 1
@@ -246,10 +247,11 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
           state.record(workspaceId: ws.id, page: snapshot)
           state.save()
           items += (snapshot.folders ?? []).map {
-            Item.folder(id: $0.id, name: $0.name, parent: .container(workspaceId: ws.id, folderId: $0.parent_id), created: nil)
+            Item.folder(id: $0.id, name: $0.name, parent: .container(workspaceId: ws.id, folderId: $0.parent_id))
           }
         }
         items += (snapshot.files ?? []).map { Item.file($0, parent: .container(workspaceId: ws.id, folderId: $0.folder_id)) }
+        KnownItems.remember(items)
         observer.didEnumerate(items)
 
         let next: Page? = (snapshot.hasMore ?? false) && snapshot.nextCursor != nil
@@ -276,6 +278,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         let current = Set(workspaces.map(\.id))
         let removed = state.workspaces.keys.filter { !current.contains($0) }
         if !removed.isEmpty {
+          KnownItems.forgetAll()
           observer.didDeleteItems(withIdentifiers: removed.map { ItemRef.workspace($0).identifier })
           for id in removed {
             state.folders[id] = nil
@@ -333,16 +336,23 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         deletions += previous.keys.filter { seen[$0] == nil && !tombstonedFolders.contains($0) }
           .map { ItemRef.folder($0).identifier }
 
-        if !deletions.isEmpty { observer.didDeleteItems(withIdentifiers: deletions) }
+        if !deletions.isEmpty {
+          KnownItems.forget(deletions)
+          observer.didDeleteItems(withIdentifiers: deletions)
+        }
         if !changedFolders.isEmpty {
-          observer.didUpdate(changedFolders.map {
-            Item.folder(id: $0.id, name: $0.name, parent: .container(workspaceId: ws.id, folderId: $0.parent_id), created: nil)
-          })
+          let updated = changedFolders.map {
+            Item.folder(id: $0.id, name: $0.name, parent: .container(workspaceId: ws.id, folderId: $0.parent_id))
+          }
+          KnownItems.remember(updated)
+          observer.didUpdate(updated)
         }
       }
       let files = page.files ?? []
       if !files.isEmpty {
-        observer.didUpdate(files.map { Item.file($0, parent: .container(workspaceId: ws.id, folderId: $0.folder_id)) })
+        let updated = files.map { Item.file($0, parent: .container(workspaceId: ws.id, folderId: $0.folder_id)) }
+        KnownItems.remember(updated)
+        observer.didUpdate(updated)
       }
       cursor = (page.hasMore ?? false) ? page.nextCursor : nil
     } while cursor != nil

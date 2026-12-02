@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   foldName, hasProtectedSegment, ignoreReason, isProtectedName, isRemotePathIgnored,
-  shouldIgnoreEntry, windowsUnsafePath, windowsUnsafeSegment,
+  shouldIgnoreEntry, windowsUnsafePath, windowsUnsafeSegment, CHOKIDAR_IGNORED,
 } from "./ignore-rules.ts";
 
 // The 2026-08 /usr report: the engine used to hard-code Linux system names
@@ -120,4 +120,12 @@ test("Windows alias spellings are refused on win32 only", () => {
   assert.match(windowsUnsafePath("GIT~1/hooks/pre-commit", "win32") ?? "", /GIT~1.*short/);
   assert.match(windowsUnsafePath("docs\\a:b.txt", "win32") ?? "", /reserves/);
   assert.equal(windowsUnsafePath("GIT~1/hooks/pre-commit", "darwin"), null);
+});
+
+test("the sync root's trash folder is never scanned, watched or written from the server", () => {
+  assert.ok(ignoreReason(".dosya-trash", true));
+  assert.ok(ignoreReason(".DOSYA-TRASH", true));
+  assert.equal(isRemotePathIgnored(".dosya-trash/a.txt", false, [], "/u/Docs", true), true);
+  assert.equal(isRemotePathIgnored("sub/.dosya-trash", true, [], "/u/Docs", false), true);
+  assert.ok(CHOKIDAR_IGNORED.includes("**/.dosya-trash/**"));
 });

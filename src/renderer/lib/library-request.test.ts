@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   libraryRequestPath, mergeLibraryPages, formatItemDate, kindForFilter, sortOptionsFor, plural,
   defaultLayoutFor, loadLibraryLayouts, saveLibraryLayout, LIBRARY_LAYOUT_KEY,
-  LIBRARY_PAGE_SIZE, type LibraryPage, type LibraryItem,
+  LIBRARY_PAGE_SIZE, cursorDepth, type LibraryPage, type LibraryItem,
 } from "./library-request.ts";
 import { setTranslator } from "./locale-state.ts";
 import { makeT } from "../../i18n/translator.ts";
@@ -69,6 +69,11 @@ test("mergeLibraryPages continues a month across pages and keeps first-page coun
   assert.equal(lib.loaded, 5);
   assert.equal(lib.hasMore, false);
   assert.equal(lib.canLock, true);
+  // The page cap dropped the head page: its totals come from the saved meta.
+  const tail = mergeLibraryPages([p2], { total: 5, counts: p1.counts, can_lock: true });
+  assert.equal(tail.total, 5);
+  assert.equal(tail.canLock, true);
+  assert.equal(tail.months[0].count, 3);
   const partial = mergeLibraryPages([p1]);
   assert.equal(partial.hasMore, true);
   assert.equal(partial.months[1].count, 3);
@@ -181,4 +186,38 @@ test("saveLibraryLayout swallows a storage write failure instead of throwing", (
   storage.fail(true);
   assert.doesNotThrow(() => saveLibraryLayout("photos", "list"));
   storage.fail(false);
+});
+
+test("past the page cap, loaded still counts the pages dropped from the front", () => {
+  // The window holds only the last page; two full pages were dropped before it.
+  const tail: LibraryPage = { ok: true, kind: "photos", months: [{ key: "2024-06", label: "June 2024", files: [item("x", 1), item("y", 0)] }], next_cursor: null };
+  const lib = mergeLibraryPages([tail], { total: 2 * LIBRARY_PAGE_SIZE + 2, counts: {}, can_lock: false }, 2 * LIBRARY_PAGE_SIZE);
+  assert.equal(lib.loaded, 2 * LIBRARY_PAGE_SIZE + 2);
+  assert.equal(lib.loaded, lib.total);
+  assert.equal(lib.files.length, 2);
+});
+
+test("cursorDepth counts the pages before a cursor", () => {
+  assert.equal(cursorDepth({ prev: null }), 0);
+  assert.equal(cursorDepth({ prev: { prev: { prev: null } } }), 2);
+  assert.equal(cursorDepth(undefined), 0);
+});
+
+test("mergeLibraryPages places a window that starts mid-month inside the whole month", () => {
+  const item = (id: string) => ({ id } as LibraryItem);
+  const counts = { "2024-07": 50, "2024-06": 100, "2024-05": 10 };
+  // 60 skipped: 50 in July, 10 into June. The window ends inside June.
+  const mid: LibraryPage = { ok: true, months: [{ key: "2024-06", label: "June", files: ["a", "b"].map(item) }], next_cursor: "x" };
+  assert.equal(mergeLibraryPages([mid], { counts }, 60, "desc").months[0].offset, 10);
+  // The window holds June's end and May: June's start is its count minus what is loaded.
+  const end: LibraryPage = {
+    ok: true, next_cursor: null,
+    months: [{ key: "2024-06", label: "June", files: ["a", "b"].map(item) }, { key: "2024-05", label: "May", files: ["c"].map(item) }],
+  };
+  assert.equal(mergeLibraryPages([end], { counts }, 148, "desc").months[0].offset, 98);
+  // Ascending feed: May then June come before July.
+  const asc: LibraryPage = { ok: true, months: [{ key: "2024-07", label: "July", files: ["a"].map(item) }], next_cursor: "x" };
+  assert.equal(mergeLibraryPages([asc], { counts }, 120, "asc").months[0].offset, 10);
+  // Nothing skipped: no offset at all.
+  assert.equal(mergeLibraryPages([mid], { counts }, 0).months[0].offset, undefined);
 });

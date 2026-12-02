@@ -33,6 +33,13 @@ interface ShareModalProps {
   target: ShareTarget | null;
   /** Display name: the file name, "N files", or the folder name. */
   name: string;
+  /**
+   * The workspace the target lives in. When given, the window opens on that
+   * workspace's default_share_expiry_days (GET /api/workspaces/:id/settings),
+   * as the web dialog does. Optional so a caller without one keeps the
+   * 7-day fallback.
+   */
+  workspaceId?: string | null;
   onClose: () => void;
 }
 
@@ -59,6 +66,25 @@ export const FREE_MAX_EXPIRY_DAYS = 7;
 export function isExpiryLockedOnFree(value: string): boolean {
   const days = Number(value);
   return days <= 0 || days > FREE_MAX_EXPIRY_DAYS;
+}
+
+/** The fallback when the workspace sets no default, and the Free cap's preset. */
+const FALLBACK_EXPIRY_DAYS = 7;
+
+/**
+ * The picker's opening value for a workspace default of `days`
+ * (default_share_expiry_days; null / 0 = none). A default that matches a
+ * preset selects it; one between presets takes the longest preset that does
+ * not outlast it (this picker has no custom date); none falls back to 7 days.
+ * A Free user is capped at 7 so the window never opens on a locked option.
+ * Mirrors the web dialog's initialExpiryFor.
+ */
+export function initialExpiryDays(days: number | null | undefined, isFree: boolean): string {
+  let d = days != null && Number.isFinite(days) && days > 0 ? days : FALLBACK_EXPIRY_DAYS;
+  if (isFree && d > FREE_MAX_EXPIRY_DAYS) d = FREE_MAX_EXPIRY_DAYS;
+  const presets = EXPIRY_OPTIONS.map((o) => Number(o.value)).filter((v) => v > 0);
+  const fit = presets.filter((v) => v <= d).pop();
+  return String(fit ?? presets[0]);
 }
 
 /**
@@ -220,7 +246,7 @@ function expiryError(t: T, expiresAt: number | null, nowSeconds: number): string
   return t("sharing.error.expiryCannotBeMoreThanMaxDaysDaysFromNow", { maxDays: String(LIMITS.SHARE_MAX_EXPIRY_DAYS) });
 }
 
-export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
+export function ShareModal({ open, target, name, workspaceId, onClose }: ShareModalProps) {
   const ownDir = useAutoDir();
   const t = useT();
   const dir = useDir();
@@ -240,7 +266,14 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
   const [emailInput, setEmailInput] = useState("");
   // 7 days: the one default that is also inside the Free cap, so a Free
   // user never opens the dialog on a locked option.
-  const [expiry, setExpiry] = useState("7");
+  const [expiry, setExpiryState] = useState("7");
+  // The workspace's default, read once per open, so reset() restores it
+  // rather than the product-wide 7 days.
+  const defaultDaysRef = useRef<number | null>(null);
+  // Set the moment the user picks an expiry, so a slow settings response
+  // cannot overwrite a choice they already made.
+  const userPickedExpiryRef = useRef(false);
+  const setExpiry = (value: string) => { userPickedExpiryRef.current = true; setExpiryState(value); };
   const [password, setPassword] = useState("");
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -272,11 +305,32 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
     return () => { cancelled = true; };
   }, [open, target]);
 
+  // Open on the workspace's default expiry (settings audit 2026-11-30: the
+  // window always opened on 7 days). Advisory: a failed read leaves the
+  // fallback in place rather than blocking the window.
+  useEffect(() => {
+    if (!open || !workspaceId) return;
+    let cancelled = false;
+    userPickedExpiryRef.current = false;
+    api
+      .get<{ ok: boolean; settings: { default_share_expiry_days?: number | null } | null }>(`/api/workspaces/${workspaceId}/settings`)
+      .then((r) => {
+        const days = r?.settings?.default_share_expiry_days ?? null;
+        defaultDaysRef.current = days;
+        if (cancelled || userPickedExpiryRef.current) return;
+        setExpiryState(initialExpiryDays(days, isFreePlan));
+      })
+      .catch(() => { /* the fallback stays */ });
+    return () => { cancelled = true; };
+    // isFreePlan is read at open time only, like the web dialog's ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, workspaceId]);
+
   const reset = useCallback(() => {
     setTab("email");
     setEmails([]);
     setEmailInput("");
-    setExpiry("7");
+    setExpiryState(initialExpiryDays(defaultDaysRef.current, isFreePlan));
     setPassword("");
     setStripMetadata(false);
     setTitle("");
@@ -285,7 +339,7 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
     setSubmitting(false);
     setError("");
     setResultUrl("");
-  }, []);
+  }, [isFreePlan]);
 
   const close = () => {
     reset();
@@ -382,6 +436,16 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
     const expiryRefused = expiryError(t, expiresAt(), nowSeconds);
     if (expiryRefused) { setError(expiryRefused); return; }
 
+    // "Never" has to be SAID, not left out. The API applies the workspace's
+    // default_share_expiry_days only when a payload names no expiry at all
+    // (createShareLink's hasExplicitExpiry, which counts a null expires_at
+    // as not named), so omitting it turned "Never" into the workspace
+    // default. expires_in_days: 0 is the API's own spelling of never
+    // (lib/share/expiry.ts), the same field the web dialog sends; the
+    // workspace's longest-expiry ceiling still clamps it on the server.
+    const withNever = (body: Record<string, unknown>): Record<string, unknown> =>
+      expiry === "0" ? { ...body, expires_in_days: 0 } : body;
+
     setSubmitting(true);
 
     try {
@@ -405,7 +469,7 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
           stripMetadata,
         });
 
-        const res = await api.post<{ ok: boolean; error?: string; failed?: string[] }>(endpoint, body);
+        const res = await api.post<{ ok: boolean; error?: string; failed?: string[] }>(endpoint, withNever(body));
 
         if (res.ok) {
           const failedCount = res.failed?.length ?? 0;
@@ -434,7 +498,7 @@ export function ShareModal({ open, target, name, onClose }: ShareModalProps) {
           stripMetadata,
         });
 
-        const data = await api.post<{ ok: boolean; link?: { url: string }; error?: string }>(endpoint, linkBody);
+        const data = await api.post<{ ok: boolean; link?: { url: string }; error?: string }>(endpoint, withNever(linkBody));
 
         if (data.ok && data.link) {
           setResultUrl(data.link.url);

@@ -4,6 +4,7 @@
 // archive pane uses for Save. It used to live privately inside FileBrowserPage;
 // it moved here unchanged when a second caller needed it.
 import { useMemo, useRef } from "react";
+import { useResourceBudget } from "@/lib/resource-budget";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { FolderIcon } from "@/components/files/FileIcon";
 import { useT } from "@/lib/i18n";
@@ -60,12 +61,14 @@ export function FolderPickerModal({
   }, [folders, excludeId]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { virtualOverscanRows } = useResourceBudget();
   const ROW_H = 36;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_H,
-    overscan: 12,
+    // Text-only rows are cheap, so four times the budget's cushion.
+    overscan: virtualOverscanRows * 4,
   });
 
   return (

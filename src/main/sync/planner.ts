@@ -78,6 +78,37 @@ export interface RemoteView {
   foldersByPath: Map<string, RemoteFolder>;
 }
 
+/**
+ * The remote tree as lookups instead of maps, for a listing that is not in
+ * memory (the two-way store keeps it in SQLite). Same contract as RemoteView:
+ * keys are the view key of each display path, at most one file per key, and
+ * `files()` yields each file once, in listing order.
+ */
+export interface RemoteLookup {
+  fileById(remoteId: string): RemoteFile | undefined;
+  /** fileById(id) !== undefined, without building the file (optional fast path). */
+  hasFile?(remoteId: string): boolean;
+  fileByPath(key: string): RemoteFile | undefined;
+  folderByPath(key: string): RemoteFolder | undefined;
+  files(): Iterable<RemoteFile>;
+  folders(): Iterable<[string, RemoteFolder]>;
+}
+
+/** The map-shaped view as lookups (what tests and small callers build). */
+export function lookupFromView(view: RemoteView): RemoteLookup {
+  return {
+    fileById: (id) => view.filesById.get(id),
+    fileByPath: (key) => view.filesByPath.get(key),
+    folderByPath: (key) => view.foldersByPath.get(key),
+    files: () => view.filesById.values(),
+    folders: () => view.foldersByPath.entries(),
+  };
+}
+
+function isRemoteView(v: RemoteView | RemoteLookup): v is RemoteView {
+  return (v as RemoteView).filesById instanceof Map;
+}
+
 /** Read-only window over the index (or a plain Map in tests). */
 export interface BaseView {
   fileByPath(key: string): SyncFileRecord | undefined;
@@ -85,6 +116,14 @@ export interface BaseView {
   files(): Iterable<SyncFileRecord>;
   folderByPath(key: string): SyncFolderRecord | undefined;
   folders(): Iterable<SyncFolderRecord>;
+  /**
+   * Base rows with exactly this content hash and size (an index lookup in the
+   * engine). Optional: without it the planner falls back to walking files(),
+   * which is what plain-Map test views do.
+   */
+  filesByContent?(contentHash: string, sizeBytes: number): Iterable<SyncFileRecord>;
+  /** How many rows files() would yield (a COUNT in the engine). Optional. */
+  count?(): number;
 }
 
 export interface PlanInputs {
@@ -94,7 +133,7 @@ export interface PlanInputs {
    * planner then compares local against base only, which can only produce
    * upload/check/folder work plus the delete-remote ops push-safe filters out.
    */
-  remote: RemoteView | null;
+  remote: RemoteView | RemoteLookup | null;
   base: BaseView;
   conflictStrategy: "last-write-wins" | "keep-both";
   /**
@@ -103,6 +142,23 @@ export interface PlanInputs {
    * data to be removed on either side.
    */
   localScanIncomplete?: boolean;
+  /**
+   * The key function the callers used to build the views (paths.ts pathKey:
+   * NFC, and case-folded where the filesystem folds case). With it, every
+   * key the planner derives from a display path (a base record's localPath,
+   * a remote file's relPath) is made the same way the view keys were, so a
+   * case-only rename on macOS or Windows finds its own file instead of
+   * reading as "deleted here, new there". Without it, the older exact-match
+   * then lowercase fallback applies (tests that key views by display path).
+   */
+  keyOf?: (relPath: string) => string;
+  /**
+   * Push scans: the base rows rename detection proved gone from disk (see
+   * rename-candidates.ts). When present, a new file is only ever paired with
+   * one of these; a window cannot see the rest of the tree, so "not in this
+   * window" says nothing about whether a path still exists.
+   */
+  confirmedMissing?: ReadonlySet<string>;
 }
 
 // ── Operations ──────────────────────────────────────────────────────
@@ -142,23 +198,25 @@ export type PlanOp =
  * engine has exactly one notion of "locally changed".
  */
 function isLocallyChanged(base: SyncFileRecord, local: LocalFile): boolean {
-  // localMtimeMs === 0 is the pre-population sentinel: state adopted from a
-  // remote snapshot after a reinstall, where only the size is known. A size
-  // match means the local copy IS the synced one - treating it as changed
-  // would re-upload an entire tree after every reinstall.
-  if (base.localMtimeMs === 0 && local.sizeBytes === base.localSizeBytes) return false;
+  // An adopted row (isAdoptedNeverSeen) is state taken from a remote
+  // snapshot after a reinstall, where only the size is known. A size match
+  // means the local copy IS the synced one - treating it as changed would
+  // re-upload an entire tree after every reinstall. A real 1970 file
+  // (mtime 0, onDisk) is compared like any other, so a same-size edit shows.
+  if (isAdoptedNeverSeen(base) && local.sizeBytes === base.localSizeBytes) return false;
   return local.mtimeMs !== base.localMtimeMs || local.sizeBytes !== base.localSizeBytes;
 }
 
 /**
  * True for a base row that was adopted from a remote snapshot and has never
  * been confirmed on disk. `localMtimeMs === 0` is the sentinel the adoption
- * writes; every row that a real transfer produced carries a real mtime. Such
+ * writes, unless `onDisk` says a real stat read 0 (a file dated 1970). Such
  * a row records what the SERVER has, not something both sides ever agreed on,
- * so a missing local file is "not downloaded yet", never "deleted".
+ * so a missing local file is "not downloaded yet", never "deleted". Same
+ * rule as deletion-guard.ts's isAdoptedRecord (this module stays a leaf).
  */
 function isAdoptedNeverSeen(base: SyncFileRecord): boolean {
-  return base.localMtimeMs === 0;
+  return base.localMtimeMs === 0 && base.onDisk !== true;
 }
 
 function isRemotelyChanged(base: SyncFileRecord, remote: RemoteFile): boolean {
@@ -224,14 +282,20 @@ function planPushOnly(inputs: PlanInputs): PlanOp[] {
   // "wrong" one costs transfer, never data.
   const movedFrom = new Set<string>();
   const renameTargets = new Map<string, SyncFileRecord>();
+  const keyOf = inputs.keyOf ?? ((p: string) => p);
   for (const [key, file] of local.files) {
     if (!file.contentHash || base.fileByPath(key)) continue;
     const candidates: SyncFileRecord[] = [];
-    for (const stored of base.files()) {
+    // An index lookup by (hash, size) when the view offers one; walking every
+    // base row per candidate made a 2,000-file addition to a large tree cost
+    // minutes.
+    const pool = base.filesByContent ? base.filesByContent(file.contentHash, file.sizeBytes) : base.files();
+    for (const stored of pool) {
       if (stored.contentHash !== file.contentHash) continue;
       if (stored.localSizeBytes !== file.sizeBytes) continue;
       if (movedFrom.has(stored.remoteId)) continue;
-      if (local.files.has(stored.localPath)) continue; // its old path still exists - a copy, not a move
+      if (local.files.has(keyOf(stored.localPath))) continue; // its old path still exists - a copy, not a move
+      if (inputs.confirmedMissing && !inputs.confirmedMissing.has(stored.remoteId)) continue; // not proven gone
       candidates.push(stored);
     }
     if (candidates.length === 0) continue;
@@ -265,7 +329,10 @@ function planPushOnly(inputs: PlanInputs): PlanOp[] {
   if (!inputs.localScanIncomplete) {
     for (const stored of base.files()) {
       if (movedFrom.has(stored.remoteId)) continue; // its bytes live on at a new path
-      if (!local.files.has(keyOfBaseRecord(stored, local))) {
+      // Adopted from the listing and never on disk: a download that has not
+      // happened, never a deletion (isAdoptedNeverSeen).
+      if (isAdoptedNeverSeen(stored)) continue;
+      if (!local.files.has(keyOfBaseRecord(stored, local, inputs.keyOf))) {
         ops.push({ kind: "delete-remote", remoteId: stored.remoteId, relPath: stored.localPath });
       }
     }
@@ -281,7 +348,8 @@ function planPushOnly(inputs: PlanInputs): PlanOp[] {
  * case-folded fallback for the case-insensitive filesystems where the two can
  * differ.
  */
-function keyOfBaseRecord(stored: SyncFileRecord, local: LocalView): string {
+function keyOfBaseRecord(stored: SyncFileRecord, local: LocalView, keyOf?: (relPath: string) => string): string {
+  if (keyOf) return keyOf(stored.localPath);
   if (local.files.has(stored.localPath)) return stored.localPath;
   const folded = stored.localPath.normalize("NFC").toLowerCase();
   return local.files.has(folded) ? folded : stored.localPath;
@@ -289,44 +357,53 @@ function keyOfBaseRecord(stored: SyncFileRecord, local: LocalView): string {
 
 /** Full three-way reconciliation (two-way and pull modes). */
 function planThreeWay(inputs: PlanInputs): PlanOp[] {
-  const { local, base, conflictStrategy } = inputs;
-  const remote = inputs.remote!;
+  const { local, base, conflictStrategy, keyOf } = inputs;
+  const remote: RemoteLookup = isRemoteView(inputs.remote!) ? lookupFromView(inputs.remote!) : inputs.remote!;
   const ops: PlanOp[] = [];
   const suppressDeletes = inputs.localScanIncomplete === true;
+  /** A display path's key in the views. */
+  const viewKey = (relPath: string): string => (keyOf ? keyOf(relPath) : relPath);
+  const baseKey = (stored: SyncFileRecord): string => keyOfBaseRecord(stored, local, keyOf);
 
   // ── Folders ──
-  for (const [key, folder] of remote.foldersByPath) {
+  for (const [key, folder] of remote.folders()) {
     if (!local.folders.has(key)) {
       ops.push({ kind: "create-local-folder", relPath: folder.relPath, remoteFolderId: folder.remoteId });
     }
   }
   for (const key of local.folders) {
-    if (!remote.foldersByPath.has(key) && !base.folderByPath(key)) {
+    if (!remote.folderByPath(key) && !base.folderByPath(key)) {
       ops.push({ kind: "create-remote-folder", relPath: key });
     }
   }
 
   // ── Files, keyed by remote id ∪ base ids ──
-  const ids = new Set<string>();
-  for (const id of remote.filesById.keys()) ids.add(id);
-  for (const stored of base.files()) ids.add(stored.remoteId);
-
+  // Remote ids first in listing order, then base ids the remote side does not
+  // have, in base order: the order a Set of both used to iterate in, without
+  // holding every id of both trees in memory at once.
   const handledKeys = new Set<string>();
 
-  for (const remoteId of ids) {
-    const remoteFile = remote.filesById.get(remoteId);
+  function* allIds(): Iterable<[string, RemoteFile | undefined]> {
+    for (const f of remote.files()) yield [f.remoteId, f];
+    for (const stored of base.files()) {
+      const inRemote = remote.hasFile ? remote.hasFile(stored.remoteId) : remote.fileById(stored.remoteId) !== undefined;
+      if (!inRemote) yield [stored.remoteId, undefined];
+    }
+  }
+
+  for (const [remoteId, remoteFile] of allIds()) {
     const stored = base.fileById(remoteId);
-    const key = remoteFile ? remoteFile.relPath : stored?.localPath;
+    const key = remoteFile ? viewKey(remoteFile.relPath) : stored ? baseKey(stored) : undefined;
     if (!key) continue;
-    const localFile = local.files.get(key) ?? (stored ? local.files.get(keyOfBaseRecord(stored, local)) : undefined);
+    const localFile = local.files.get(key) ?? (stored ? local.files.get(baseKey(stored)) : undefined);
     // A deleted id must not act on a path now owned by a different live id.
     // That replacement is reconciled separately without shared history.
     if (!remoteFile && stored) {
-      const replacement = remote.filesByPath.get(keyOfBaseRecord(stored, local));
+      const replacement = remote.fileByPath(baseKey(stored));
       if (replacement && replacement.remoteId !== remoteId) continue;
     }
     if (localFile) handledKeys.add(key);
-    if (stored) handledKeys.add(keyOfBaseRecord(stored, local));
+    if (stored) handledKeys.add(baseKey(stored));
 
     // 1. Remote only → download it.
     if (remoteFile && !stored && !localFile) {
@@ -392,7 +469,7 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
     if (!remoteFile && stored && localFile) {
       if (isAdoptedNeverSeen(stored) || isLocallyChanged(stored, localFile)) {
         const parentKey = parentOf(localFile.relPath);
-        const parentGone = parentKey !== "" && !remote.foldersByPath.has(parentKey);
+        const parentGone = parentKey !== "" && !remote.folderByPath(viewKey(parentKey));
         if (parentGone) {
           // The file AND its folder both vanished from the snapshot. That is
           // also what the server does when access is withdrawn, and it is
@@ -419,7 +496,16 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
     if (remoteFile && stored && localFile) {
       const remoteChanged = isRemotelyChanged(stored, remoteFile);
       const localChanged = isLocallyChanged(stored, localFile);
-      if (!remoteChanged && !localChanged) continue;
+      if (!remoteChanged && !localChanged) {
+        // Same key, same bytes, different spelling: a case-only rename made
+        // on this (case-folding) disk. Mirror it on the server, which keeps
+        // names as typed. Only when the server still has the old spelling;
+        // a rename made there is case 4.5's move-local.
+        if (keyOf && localFile.relPath !== stored.localPath && remoteFile.relPath === stored.localPath) {
+          ops.push({ kind: "move-remote", fromRelPath: stored.localPath, toRelPath: localFile.relPath, remoteId });
+        }
+        continue;
+      }
 
       if (remoteChanged && !localChanged) {
         ops.push({ kind: "download-update", relPath: remoteFile.relPath, remoteId, sizeBytes: remoteFile.sizeBytes });
@@ -445,7 +531,7 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
   // id-keyed loop above never visits them.
   for (const [key, file] of local.files) {
     if (handledKeys.has(key)) continue;
-    if (remote.filesByPath.has(key) || base.fileByPath(key)) continue;
+    if (remote.fileByPath(key) || base.fileByPath(key)) continue;
     ops.push({ kind: "upload-new", relPath: file.relPath, sizeBytes: file.sizeBytes });
   }
 

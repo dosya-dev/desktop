@@ -1,7 +1,7 @@
 // Ported from apps/web/src/components/video-poster.tsx - keep in sync with the web copy.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fileThumbUrl } from "@/lib/file-url";
-import { ensurePoster } from "@/lib/video-poster";
+import { ensurePoster, releasePoster } from "@/lib/video-poster";
 
 interface VideoPosterProps {
   file: { id: string; current_version?: number | null; lock_mode?: string | null };
@@ -31,23 +31,60 @@ function PosterImage({ file, unlockToken, className = "" }: VideoPosterProps) {
   const [src, setSrc] = useState<string | null>(locked && !unlockToken ? null : serverSrc);
   const [loaded, setLoaded] = useState(false);
   const [grab, setGrab] = useState(false);
+  // A frame grab reads part of the video, so it starts only once the card is
+  // on screen (or near it), and is dropped if the card scrolls away first.
+  const [visible, setVisible] = useState(false);
+  const probeRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
-    if (!grab) return;
+    if (!grab || visible) return;
+    const el = probeRef.current;
+    if (typeof IntersectionObserver === "undefined" || !el) {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [grab, visible]);
+
+  useEffect(() => {
+    if (!grab || !visible) return;
     let alive = true;
-    ensurePoster({ id: file.id, current_version: version }).then((url) => {
+    const controller = new AbortController();
+    const target = { id: file.id, current_version: version };
+    ensurePoster(target, controller.signal).then((url) => {
       if (alive) setSrc(url);
     });
-    return () => { alive = false; };
-  }, [grab, file.id, version]);
+    return () => {
+      alive = false;
+      // Unmounted (scrolled out of a virtual list): withdraw from the queue
+      // and let go of the poster so the LRU may revoke it.
+      controller.abort();
+      releasePoster(target);
+    };
+  }, [grab, visible, file.id, version]);
 
-  if (!src) return null;
+  if (!src) {
+    // An invisible probe so the observer above knows when the card is in view.
+    return grab && !visible ? <span ref={probeRef} aria-hidden className="absolute inset-0" /> : null;
+  }
   return (
     <img
       src={src}
       alt=""
       aria-hidden
       draggable={false}
+      loading="lazy"
+      decoding="async"
       data-testid={`video-poster-${file.id}`}
       className={`absolute inset-0 size-full object-cover transition-opacity duration-200 ${loaded ? "opacity-100" : "opacity-0"} ${className}`}
       onLoad={() => setLoaded(true)}

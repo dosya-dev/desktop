@@ -6,6 +6,9 @@ import {
   deletionDecision,
   removeLocalFile,
   trackedSnapshot,
+  heldStillMissing,
+  neverMaterialisedLocally,
+  isAdoptedRecord,
   type LocalDeletionEvent,
 } from "./deletion-guard.ts";
 
@@ -54,30 +57,32 @@ test("a batch over the threshold is held for confirmation; a small one is applie
   assert.equal(deletionDecision(0, 20), "apply");
 });
 
-test("delete-local goes to the OS trash first and only unlinks when trashing rejects", async () => {
+test("delete-local goes to the OS trash first and falls back to the sync root's trash, never an unlink", async () => {
   const calls: string[] = [];
-  const trashOk = { trash: async (p: string) => { calls.push(`trash:${p}`); }, unlink: async (p: string) => { calls.push(`unlink:${p}`); } };
+  const trashOk = { trash: async (p: string) => { calls.push(`trash:${p}`); }, quarantine: async (p: string) => { calls.push(`quarantine:${p}`); } };
   assert.equal(await removeLocalFile("/u/Docs/a.txt", trashOk), "trashed");
   assert.deepEqual(calls, ["trash:/u/Docs/a.txt"]);
 
   calls.length = 0;
   const trashFails = {
     trash: async (p: string) => { calls.push(`trash:${p}`); throw new Error("no trash on this volume"); },
-    unlink: async (p: string) => { calls.push(`unlink:${p}`); },
+    quarantine: async (p: string) => { calls.push(`quarantine:${p}`); },
   };
-  assert.equal(await removeLocalFile("/u/Docs/b.txt", trashFails), "unlinked");
-  assert.deepEqual(calls, ["trash:/u/Docs/b.txt", "unlink:/u/Docs/b.txt"]);
+  assert.equal(await removeLocalFile("/u/Docs/b.txt", trashFails), "quarantined");
+  assert.deepEqual(calls, ["trash:/u/Docs/b.txt", "quarantine:/u/Docs/b.txt"]);
+  // The interface no longer carries an unlink at all.
+  assert.equal("unlink" in trashFails, false);
 });
 
 test("a file that is already gone is reported as missing, not thrown", async () => {
   const enoent = Object.assign(new Error("gone"), { code: "ENOENT" });
-  const io = { trash: async () => { throw enoent; }, unlink: async () => { throw enoent; } };
+  const io = { trash: async () => { throw enoent; }, quarantine: async () => { throw enoent; } };
   assert.equal(await removeLocalFile("/u/Docs/c.txt", io), "missing");
 });
 
-test("an unlink failure other than ENOENT propagates so the caller can decide", async () => {
+test("when both moves fail the error propagates and the file is left where it is", async () => {
   const eperm = Object.assign(new Error("locked"), { code: "EPERM" });
-  const io = { trash: async () => { throw new Error("no trash"); }, unlink: async () => { throw eperm; } };
+  const io = { trash: async () => { throw new Error("no trash"); }, quarantine: async () => { throw eperm; } };
   await assert.rejects(() => removeLocalFile("/u/Docs/d.txt", io), /locked/);
 });
 
@@ -155,4 +160,68 @@ test("the two reasons read differently, because they mean different things", () 
 
 test("one file is singular", () => {
   assert.match(deletionSuppressedNotice(1, "over-threshold"), /1 file\b/);
+});
+
+// ── Held deletions: the exact set, shrunk (never grown) at confirm ──
+
+test("a held set only ever shrinks: back on disk, moved, untracked or never downloaded rows are kept", async () => {
+  const held = [
+    { remoteId: "gone", relPath: "p/gone", pathKey: "p/gone" },
+    { remoteId: "back", relPath: "p/back", pathKey: "p/back" },
+    { remoteId: "moved", relPath: "p/moved", pathKey: "p/moved" },
+    { remoteId: "untracked", relPath: "p/untracked", pathKey: "p/untracked" },
+    { remoteId: "adopted", relPath: "p/adopted", pathKey: "p/adopted" },
+    { remoteId: "failed", relPath: "p/failed", pathKey: "p/failed" },
+    { remoteId: "refused", relPath: "p/refused", pathKey: "p/refused" },
+  ];
+  const rows: Record<string, { pathKey: string; localMtimeMs: number }> = {
+    gone: { pathKey: "p/gone", localMtimeMs: 5 },
+    back: { pathKey: "p/back", localMtimeMs: 5 },
+    moved: { pathKey: "q/moved", localMtimeMs: 5 },
+    adopted: { pathKey: "p/adopted", localMtimeMs: 0 },
+    failed: { pathKey: "p/failed", localMtimeMs: 5 },
+    refused: { pathKey: "p/refused", localMtimeMs: 5 },
+    other: { pathKey: "p/other", localMtimeMs: 5 },
+  };
+  const errors: Record<string, { error: string }> = {
+    "p/failed": { error: "Download failed (500)" },
+    "p/refused": { error: "Delete refused by the server: busy" },
+  };
+  const got = await heldStillMissing(held, (id) => rows[id], (rel) => errors[rel], async (rel) => rel !== "p/back");
+  assert.deepEqual(got.map((h) => h.remoteId), ["gone", "refused"]);
+});
+
+test("never materialised: the adoption sentinel, or an open error that is not our own refused delete", () => {
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 0 }), true);
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 1 }), false);
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 1 }, { error: "ECONNRESET" }), true);
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 1 }, { error: "Delete refused by the server: no" }), false);
+});
+
+// Final review 2026-11-28: any open error counted as "never downloaded", so
+// an edit that failed to upload and was then deleted never had its delete
+// sent. Only kinds that mean "never written here" protect now, and a real
+// 1970 file (mtime 0 read by a stat) is not mistaken for an adopted row.
+test("never materialised: only never-written error kinds protect a row that was on disk", () => {
+  const onDisk = { localMtimeMs: 1_700_000_000_000 };
+  for (const kind of ["download", "case-collision", "unsafe-path", "missing-parent", "unknown-parent"]) {
+    assert.equal(neverMaterialisedLocally(onDisk, { error: "x", kind }), true, kind);
+  }
+  for (const kind of ["upload", "refusal", "local", "deletion-held", "other"]) {
+    assert.equal(neverMaterialisedLocally(onDisk, { error: "x", kind }), false, kind);
+  }
+  // Untagged (older) rows: upload and local-delete text proves the file was here.
+  assert.equal(neverMaterialisedLocally(onDisk, { error: "Upload failed: fetch failed (ECONNRESET)" }), false);
+  assert.equal(neverMaterialisedLocally(onDisk, { error: "Uploaded but not saved on the server: boom" }), false);
+  assert.equal(neverMaterialisedLocally(onDisk, { error: "Could not remove local file: EBUSY" }), false);
+  assert.equal(neverMaterialisedLocally(onDisk, { error: "Download failed: HTTP 500" }), true);
+});
+
+test("never materialised: mtime 0 is adopted only without onDisk", () => {
+  assert.equal(isAdoptedRecord({ localMtimeMs: 0 }), true);
+  assert.equal(isAdoptedRecord({ localMtimeMs: 0, onDisk: false }), true);
+  assert.equal(isAdoptedRecord({ localMtimeMs: 0, onDisk: true }), false);
+  assert.equal(isAdoptedRecord({ localMtimeMs: 5, onDisk: false }), false);
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 0, onDisk: true }), false);
+  assert.equal(neverMaterialisedLocally({ localMtimeMs: 0 }), true);
 });

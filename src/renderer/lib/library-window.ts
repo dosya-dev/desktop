@@ -30,12 +30,19 @@
 export interface WindowMonth {
   key: string;
   files: { id: string }[];
+  /**
+   * Where `files[0]` sits in the WHOLE month, counting files the page cap
+   * dropped from the window. Rows are chunked from the month's real start,
+   * so a page leaving or rejoining the window never moves a row boundary.
+   * Absent or 0 when the month starts in the window.
+   */
+  offset?: number;
 }
 
 /** One virtualized row: a month header, a strip of up to `columns` tiles, or load-more skeletons. */
 export type LibraryRow =
   | { type: "header"; key: string; month: number }
-  | { type: "items"; key: string; month: number; from: number; count: number }
+  | { type: "items"; key: string; month: number; from: number; count: number; lead: number }
   | { type: "skeletons"; key: string; count: number };
 
 /** Row heights, in px. `itemH` is the tile/table-row height; `gap` is the vertical gutter under it. */
@@ -63,6 +70,13 @@ export function tileColumns(width: number, minTile: number, gap: number): number
  * when items leave the head of a month every later row keeps its key, so React
  * reuses those subtrees instead of remounting the whole grid, and the grid can
  * still find the row the viewport was on.
+ *
+ * Rows are chunked from each month's ABSOLUTE start (`offset`), not from the
+ * first file the window happens to hold. When the page cap drops 60 items
+ * from the middle of a month, 60 % columns is rarely 0, so chunking from the
+ * window would re-flow every row and no key would survive. Instead the first
+ * row of a month that starts before the window is short and `lead` says how
+ * many columns it leaves empty in front, so every tile keeps its column.
  */
 export function buildLibraryRows(
   months: readonly WindowMonth[],
@@ -74,20 +88,34 @@ export function buildLibraryRows(
   for (let month = 0; month < months.length; month++) {
     const m = months[month];
     rows.push({ type: "header", key: `h:${m.key}`, month });
-    for (let from = 0; from < m.files.length; from += cols) {
-      rows.push({
-        type: "items",
-        key: `i:${m.files[from].id}`,
-        month,
-        from,
-        count: Math.min(cols, m.files.length - from),
-      });
+    const offset = Math.max(0, Math.floor(m.offset ?? 0) || 0);
+    for (let from = 0; from < m.files.length; ) {
+      const lead = (offset + from) % cols;
+      const count = Math.min(cols - lead, m.files.length - from);
+      rows.push({ type: "items", key: `i:${m.files[from].id}`, month, from, count, lead });
+      from += count;
     }
   }
   for (let i = 0, left = Math.max(0, Math.floor(skeletonCount)); left > 0; i++, left -= cols) {
     rows.push({ type: "skeletons", key: `sk:${i}`, count: Math.min(cols, left) });
   }
   return rows;
+}
+
+/**
+ * The row that holds file `id`, or -1. How the grid finds the photos the
+ * viewport was on after the model changed under it: the file is the anchor,
+ * not the row, since a row's key can change when its first file leaves.
+ */
+export function rowIndexOfFile(rows: readonly LibraryRow[], months: readonly WindowMonth[], id: string): number {
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.type !== "items") continue;
+    const files = months[r.month]?.files;
+    if (!files) continue;
+    for (let j = r.from; j < r.from + r.count; j++) if (files[j]?.id === id) return i;
+  }
+  return -1;
 }
 
 /** Cumulative row tops, `rows.length + 1` long - the last entry is the total height. */

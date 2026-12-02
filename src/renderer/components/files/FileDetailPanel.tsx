@@ -115,10 +115,12 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
   const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
   const [revokingLink, setRevokingLink] = useState<string | null>(null);
 
-  const loadVersions = useCallback(async (fileId: string) => {
+  // A full_lock file's history needs the unlock token too (the API refuses
+  // it without `?ut=`, as it does /download and /thumb).
+  const loadVersions = useCallback(async (fileId: string, ut?: string | null) => {
     try {
       const data = await api.get<{ ok: boolean; current_version: number; versions: Version[] }>(
-        `/api/files/${fileId}/versions`,
+        `/api/files/${fileId}/versions${ut ? `?ut=${encodeURIComponent(ut)}` : ""}`,
       );
       // A lone version is noise in the panel, unless the user asked for the history.
       if (data.ok && data.versions && data.versions.length > (showVersions ? 0 : 1)) {
@@ -171,7 +173,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
       });
       if (res.ok) {
         toast.success(t("files.status.restored"), { description: t("files.description.restoredToVVersionNumber", { versionNumber: String(versionNumber) }) });
-        loadVersions(fileId);
+        loadVersions(fileId, unlockToken);
         onRefresh();
       } else {
         toast.error(t("files.error.restoreFailed"), { description: res.error != null ? autoDir(res.error) : t("files.error.restoreFailed") });
@@ -192,7 +194,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
       });
       if (res.ok && res.unlock_token) {
         setUnlockToken(res.unlock_token);
-        loadVersions(file.id);
+        loadVersions(file.id, res.unlock_token);
       } else {
         setLockError(res.error ?? t("files.error.incorrectPassword")); setLockErrorRaw(res.error != null);
         setLockPassword("");

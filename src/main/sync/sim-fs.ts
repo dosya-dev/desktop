@@ -219,7 +219,7 @@ export class SimWorld {
   private localMatchesBase(relPath: string, row: SyncFileRecord): boolean {
     const l = this.local.get(relPath);
     if (!l) return false;
-    if (row.localMtimeMs === 0 && l.content.length === row.localSizeBytes) return true;
+    if (row.localMtimeMs === 0 && row.onDisk !== true && l.content.length === row.localSizeBytes) return true;
     return l.mtimeMs === row.localMtimeMs && l.content.length === row.localSizeBytes;
   }
 

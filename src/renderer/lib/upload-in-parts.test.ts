@@ -165,6 +165,31 @@ describe("uploadFileInParts", () => {
     assert.ok(peak <= PART_CONCURRENCY, `peak ${peak} exceeded ${PART_CONCURRENCY}`);
   });
 
+  it("fans out no wider than the transport's partConcurrency budget", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const release: Array<() => void> = [];
+    let started = 0;
+    const { transport } = fakeTransport({
+      init: { resumable: { ...resumable10.resumable, part_size: 1, total_parts: 8 } },
+      gate: () => new Promise<void>((resolve) => {
+        started++;
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        release.push(() => { inFlight--; resolve(); });
+      }),
+    });
+    transport.partConcurrency = () => 1;
+    const done = uploadFileInParts(request(blobOf(8)), transport);
+    while (started < 8 || release.length > 0) {
+      await new Promise((r) => setTimeout(r, 0));
+      const r = release.shift();
+      if (r) r();
+    }
+    await done;
+    assert.equal(peak, 1);
+  });
+
   it("retries a part that fails on the network and still completes", async () => {
     const { transport, puts, posts } = fakeTransport({
       init: resumable10,

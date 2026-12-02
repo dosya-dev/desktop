@@ -22,6 +22,7 @@
     "src/i18n/messages/*.json",
     "electron.vite.config.ts",
     "scripts/acknowledgements-plugin.ts",
+    "scripts/renderer-chunks.ts",
     "scripts/acknowledgements.d.mts"
   ],
   // Unit tests run on Node's own test runner (`npm run test:unit`), which

@@ -47,3 +47,10 @@ test("an empty chunk (max 0 bytes) counts as tiny and stays harmless", () => {
   // clamped by Math.min(workers, uploads.length) at the call site anyway.
   assert.equal(directConcurrencyFor(3, 0), 12);
 });
+
+test("the budget's transfer ceiling caps tiny-file depth at twice the ceiling", () => {
+  assert.equal(directConcurrencyFor(3, 1, 3), 6);   // low tier: 6, not 12
+  assert.equal(directConcurrencyFor(3, 1, 6), 12);  // standard tier: unchanged
+  assert.equal(directConcurrencyFor(1, 1, 1), 2);   // critical: never below standard
+  assert.equal(directConcurrencyFor(3, 5 * 1024 * 1024, 3), 6); // non-tiny untouched
+});

@@ -6,6 +6,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { releaseName } from "./src/main/telemetry-config";
 import { acknowledgementsPlugin } from "./scripts/acknowledgements-plugin";
+import { rendererChunkFor } from "./scripts/renderer-chunks";
 
 // Source maps go to Sentry only when the release workflow supplies a token
 // (never from a developer's ~/.sentryclirc by accident). Then, and only then,
@@ -51,6 +52,13 @@ export default defineConfig({
       externalizeDepsPlugin({ exclude: ["chokidar", "graceful-fs", "electron-updater", "qrcode", "http-proxy-agent", "https-proxy-agent", "@sentry/electron"] }),
       ...sentryUpload(),
     ],
+    // JSON modules (the message catalogs above all) as JSON.parse("...")
+    // rather than object literals: V8 parses a JSON string far faster than
+    // the same data as JavaScript, and the English catalog is in main's entry.
+    // namedExports must be off too: with it on, Vite emits one `export const`
+    // per top-level key and never reaches the stringify path. Nothing imports
+    // a JSON file by named export.
+    json: { stringify: true, namedExports: false },
     build: {
       outDir: "out/main",
       minify: "esbuild",
@@ -87,6 +95,8 @@ export default defineConfig({
     // manualChunks (code-splitting), and the default "iife" worker format can't
     // code-split - force ES module workers.
     worker: { format: "es" },
+    // Same as main: catalogs ship as JSON.parse("..."), the fast path in V8.
+    json: { stringify: true, namedExports: false },
     // Pin the dev port so the renderer's dev origin is stable and matches the
     // API's CORS allowlist (http://localhost:5174) now that webSecurity is on.
     server: { port: 5174, strictPort: true },
@@ -99,34 +109,9 @@ export default defineConfig({
         output: {
           // Split heavy vendors into their own long-cached chunks so a page
           // change doesn't re-download React/Query/icons, and the initial
-          // parse cost is spread across smaller files.
-          manualChunks(id: string) {
-            if (!id.includes("node_modules")) return;
-            if (id.includes("react-dom") || id.includes("/react/") || id.includes("scheduler")) return "vendor-react";
-            if (id.includes("react-router") || id.includes("@remix-run")) return "vendor-router";
-            if (id.includes("@tanstack")) return "vendor-query";
-            if (id.includes("lucide-react")) return "vendor-icons";
-            // Lazy-only heavyweights get their own chunks so the entry does
-            // not depend on them: maplibre (Map page) and shiki (code viewer)
-            // together were ~4.2 MB of the old catch-all vendor chunk, fetched
-            // and parsed on EVERY window start for pages most sessions never
-            // visit.
-            if (id.includes("maplibre") || id.includes("pmtiles") || id.includes("supercluster")) return "vendor-map";
-            if (id.includes("shiki") || id.includes("oniguruma")) return "vendor-shiki";
-            if (id.includes("@sentry")) return "vendor-sentry";
-            // The text editor (/text-editor): CodeMirror and its helpers, plus
-            // marked and DOMPurify for the preview. Lazy-only, so out of the
-            // catch-all chunk every window start loads.
-            if (
-              id.includes("@codemirror") || id.includes("@lezer") || id.includes("/codemirror/")
-              || id.includes("/style-mod/") || id.includes("/w3c-keyname/") || id.includes("/crelt/")
-              || id.includes("/marked/") || id.includes("/dompurify/")
-            ) return "vendor-editor";
-            // Video.js is ~270 kB minified and only the file viewer's video
-            // branch needs it, so it gets its own chunk.
-            if (id.includes("/video.js/") || id.includes("@videojs") || id.includes("/videojs-")) return "videojs";
-            return "vendor";
-          },
+          // parse cost is spread across smaller files. Rules and the reason
+          // they match exact packages: scripts/renderer-chunks.ts.
+          manualChunks: rendererChunkFor,
         },
       },
     },

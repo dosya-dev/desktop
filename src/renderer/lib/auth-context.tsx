@@ -12,6 +12,7 @@ import { authErrorMessage, isEmailUnverifiedError } from "./auth-error";
 import { resetSessionState } from "./session-reset";
 import { setPersonasUser } from "./personas-device/teardown";
 import { SESSION_CHECK_INTERVAL_MS, SIGNED_OUT_NOTICE_KEY, sessionLoss } from "./session-loss";
+import { startSessionCheckTimer } from "./session-check-timer";
 import { toast } from "sonner";
 import { setSentryUser } from "./sentry";
 import { t } from "./i18n";
@@ -320,12 +321,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const offIpc = window.electronAPI?.onSessionExpired?.(() => { void confirmSession({ throttle: false }); });
     const onFocus = () => { void confirmSession({ throttle: true }); };
     window.addEventListener("focus", onFocus);
-    const timer = setInterval(() => { void confirmSession({ throttle: true }); }, SESSION_CHECK_INTERVAL_MS);
+    // The periodic check exists so a session revoked elsewhere does not keep
+    // showing this account's files on screen. A hidden window shows nothing,
+    // so its timer is cleared (a hidden tray window used to wake every 5
+    // minutes for days) and a tick that came due while hidden is owed: the
+    // moment the window is visible again it checks at once, unthrottled,
+    // before anyone can act on stale data. Reported 401s (API calls, the sync
+    // engine) still end the session immediately, hidden or not.
+    const stopTimer = startSessionCheckTimer(SESSION_CHECK_INTERVAL_MS, (owed) => {
+      void confirmSession({ throttle: !owed });
+    });
     return () => {
       offSignal();
       offIpc?.();
       window.removeEventListener("focus", onFocus);
-      clearInterval(timer);
+      stopTimer();
     };
   }, [confirmSession]);
 

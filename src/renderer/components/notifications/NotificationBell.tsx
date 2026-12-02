@@ -11,6 +11,11 @@ import { NotificationIcon } from "./NotificationIcon";
 import { dayGroupLabel, notificationAge } from "./notification-labels";
 import { useDir, useT } from "@/lib/i18n";
 import { Bdi, useAutoDir } from "@/lib/bidi-ui";
+import { useUserIdle } from "@/lib/use-visible-interval";
+
+const POLL_MS = 60_000;
+const IDLE_POLL_MS = 5 * 60_000;
+const IDLE_AFTER_MS = 10 * 60_000;
 
 /** Two digits fit the dot; past that the exact number stops being the point. */
 export function badgeLabel(unread: number): string {
@@ -31,14 +36,17 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
+  const idle = useUserIdle(IDLE_AFTER_MS);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const summary = useQuery({
     queryKey: ["notifications", "summary"],
     queryFn: fetchSummary,
     // The endpoint is KV-cached server-side, so a slow poll costs almost
-    // nothing and the badge does not sit stale for a whole session.
-    refetchInterval: 60_000,
+    // nothing and the badge does not sit stale for a whole session. Every
+    // 5 minutes once the user has been away 10 minutes; react-query already
+    // pauses it while the window is hidden.
+    refetchInterval: idle ? IDLE_POLL_MS : POLL_MS,
   });
 
   const list = useQuery({

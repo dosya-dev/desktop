@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  tileColumns, buildLibraryRows, rowOffsets, rowIndexAtOffset, stickyHeaderIndex,
+  tileColumns, buildLibraryRows, rowOffsets, rowIndexAtOffset, stickyHeaderIndex, rowIndexOfFile,
   type LibraryRow, type RowMetrics, type WindowMonth,
 } from "./library-window.ts";
 
@@ -84,6 +84,31 @@ test("buildLibraryRows keys an item row by its first file, so dropping the head 
   const after = buildLibraryRows([month("2024-06", ids.slice(4))], 4, 0);
   assert.equal(before[2].key, "i:f4");
   assert.equal(after[1].key, "i:f4");
+});
+
+test("buildLibraryRows chunks from the month's absolute start, so dropping a head page mid-month keeps the rows", () => {
+  // 120 files in one month, 7 columns; the cap drops the first page of 60.
+  // 60 % 7 = 4, so chunking from the window would shift every row by 4 tiles.
+  const ids = Array.from({ length: 120 }, (_, i) => `f${i}`);
+  const mBefore = [month("2024-06", ids)];
+  const mAfter: WindowMonth[] = [{ key: "2024-06", files: ids.slice(60).map((id) => ({ id })), offset: 60 }];
+  const before = buildLibraryRows(mBefore, 7, 0);
+  const after = buildLibraryRows(mAfter, 7, 0);
+  const rowOf = (rows: LibraryRow[], months: WindowMonth[], id: string) => rows[rowIndexOfFile(rows, months, id)];
+  for (const id of ["f63", "f65", "f100", "f119"]) {
+    assert.equal(rowOf(after, mAfter, id).key, rowOf(before, mBefore, id).key, id);
+  }
+  // The window's first row is short: 60..62, sitting in columns 4..6.
+  assert.deepEqual(after[1], { type: "items", key: "i:f60", month: 0, from: 0, count: 3, lead: 4 });
+});
+
+test("rowIndexOfFile finds the row holding a file, and -1 for a file not in the model", () => {
+  const months = [month("2024-06", ["a", "b", "c"]), month("2024-05", ["d"])];
+  const rows = buildLibraryRows(months, 2, 0);
+  assert.equal(rowIndexOfFile(rows, months, "a"), 1);
+  assert.equal(rowIndexOfFile(rows, months, "c"), 2);
+  assert.equal(rowIndexOfFile(rows, months, "d"), 4);
+  assert.equal(rowIndexOfFile(rows, months, "zz"), -1);
 });
 
 // ── offsets ────────────────────────────────────────────────

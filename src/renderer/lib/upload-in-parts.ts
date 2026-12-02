@@ -59,6 +59,9 @@ export interface Transport {
   sleep?(ms: number): Promise<void>;
   /** Told once when an upload has finished, with its size in bytes. */
   done?(bytes: number): void;
+  /** Parts in flight at once; read per upload so the resource budget can
+   *  lower it under memory pressure. Defaults to PART_CONCURRENCY. */
+  partConcurrency?(): number;
 }
 
 export interface UploadRequest {
@@ -83,7 +86,7 @@ export interface UploadOutcome {
   version?: number;
 }
 
-/** Parts in flight at once. Matches the web upload runner. */
+/** Parts in flight at once when the transport names no budget. Matches the web upload runner. */
 export const PART_CONCURRENCY = 3;
 /** Total tries per part (first attempt + retries). */
 export const PART_ATTEMPTS = 3;
@@ -260,7 +263,9 @@ async function uploadParts(
     }
   };
   const workers: Promise<void>[] = [];
-  for (let i = 0; i < Math.min(PART_CONCURRENCY, queue.length); i++) workers.push(worker());
+  const asked = transport.partConcurrency?.() ?? PART_CONCURRENCY;
+  const width = Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : PART_CONCURRENCY;
+  for (let i = 0; i < Math.min(width, queue.length); i++) workers.push(worker());
   await Promise.all(workers);
   throwIfAborted(req.signal);
   if (failure) throw failure;

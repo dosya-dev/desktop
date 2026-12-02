@@ -136,6 +136,22 @@ test("done ops are swept by age; pending and failed are never swept", async () =
   });
 });
 
+test("the sweep keeps at most N done ops per pair, newest first, and stays on the index", async () => {
+  await withDb((db) => {
+    for (const pair of ["p1", "p2"]) {
+      db.enqueueOps(pair, Array.from({ length: 6 }, (_, i) => ({ kind: `k${i}`, payload: {} })), 1);
+      const popped = db.popPendingOps(pair, 6, 2);
+      popped.forEach((op, i) => db.completeOp(op.id, 10_000 + i));
+    }
+    // Nothing is old enough; the count cap alone trims each pair to 4.
+    assert.equal(db.sweepDoneOps(0, 4), 4);
+    assert.equal(db.countOpsByState("p1", "done"), 4);
+    assert.equal(db.countOpsByState("p2", "done"), 4);
+    assert.match(db.explainDoneSweep(), /ops_by_state_updated/);
+    assert.doesNotMatch(db.explainDoneSweep(), /SCAN ops\b/);
+  });
+});
+
 test("pairs are isolated and deletePair takes their ops with them", async () => {
   await withDb((db) => {
     db.enqueueOps("p1", [{ kind: "a", payload: {} }], 1);

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw, Wrench } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { useAutoDir } from "@/lib/bidi-ui";
+import { useVisibleInterval } from "@/lib/use-visible-interval";
 
 /**
  * Full-screen gate shown when the platform switch has paused the desktop
@@ -48,10 +49,9 @@ export function MaintenanceScreen({
     }
   };
 
-  useEffect(() => {
-    const id = setInterval(() => setLeft((n) => (n <= 1 ? 0 : n - 1)), 1000);
-    return () => clearInterval(id);
-  }, []);
+  // The countdown (and the check it ends in) sleeps while the window is
+  // hidden; showing it again checks straight away.
+  useVisibleInterval(() => setLeft((n) => (n <= 1 ? 0 : n - 1)), 1000, () => setLeft(0));
 
   useEffect(() => {
     if (left === 0) void check();

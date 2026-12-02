@@ -539,7 +539,10 @@ export function Sidebar() {
           <Icon size={18} />
           {showPing && (
             <span className="absolute -inset-e-1 -top-1 flex h-2.5 w-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+              {/* Three pulses to catch the eye, then the solid dot alone: a
+                  ping looping forever kept the compositor awake for as long
+                  as any pair stayed in error. */}
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" style={{ animationIterationCount: 3 }} />
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
             </span>
           )}
@@ -574,7 +577,7 @@ export function Sidebar() {
         <div className="text-center">
           <p dir={ownDir} className="text-sm font-semibold">{switchingWs.name}</p>
           <p className="mt-1 flex items-center justify-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-            <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--color-primary)] border-t-transparent" />
+            <span className="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-2 border-[var(--color-primary)] border-t-transparent" />
             {t("navigation.status.switchingWorkspace")}
           </p>
         </div>
@@ -718,7 +721,7 @@ export function Sidebar() {
                         {wsSync.error ? (
                           <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
                         ) : wsSync.syncing ? (
-                          <RefreshCw size={10} className="animate-spin text-blue-500" />
+                          <RefreshCw size={10} className="animate-spin motion-reduce:animate-none text-blue-500" />
                         ) : wsSync.paused ? (
                           <span className="h-1.5 w-1.5 rounded-full bg-gray-400" />
                         ) : (

@@ -55,7 +55,8 @@
 /* end dosya brand faces */
 
 @import "tailwindcss";
-@import "maplibre-gl/dist/maplibre-gl.css";
+/* maplibre-gl.css (about 69 KB) is imported by pages/MapPage.tsx, so it ships
+   in the map's lazy chunk instead of every window's first paint. */
 
 /* The OS UI is right to left (main.tsx stamps data-os-dir from main): the
    window buttons sit on the right, whatever language the app is in. */
@@ -581,6 +582,26 @@ body {
    through the global pre/code rule. Left-to-right languages are unchanged. */
 [dir="rtl"] .md-preview :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th) { unicode-bidi: plaintext; }
 
+/* ── Resource budget: reduced effects ─────────────────────────────
+   lib/resource-budget.ts sets <html data-reduce-effects="true"> on a small
+   machine and under memory pressure. Backdrop blur and blur filters are the
+   most expensive things the compositor does here (each blurred element reads
+   back and re-blurs what is behind it on every frame), and a looping
+   animation keeps the GPU awake forever. Both go; spinners become static
+   icons, which still say "busy" next to their text. */
+:root[data-reduce-effects] *,
+:root[data-reduce-effects] *::before,
+:root[data-reduce-effects] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  --tw-blur: initial !important;
+  --tw-backdrop-blur: initial !important;
+}
+:root[data-reduce-effects] :is(.animate-spin, .animate-ping, .animate-pulse, .animate-bounce, .sync-indeterminate),
+:root[data-reduce-effects] .dosya-pin__frame.is-loading::before {
+  animation: none !important;
+}
+
 /* ── Accessibility: reduced motion ──────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
@@ -698,10 +719,13 @@ html[data-theme-sweep]::view-transition {
    built imperatively, so without these rules the pin elements exist with zero
    size and the map renders as an empty canvas - which is exactly what happened
    before a spec asserted a marker was clickable rather than merely present. */
-.dosya-pin { display: block; width: 64px; padding: 0; border: 0; background: none; cursor: pointer;
-  filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
+/* No filter: drop-shadow on every pin. A filter makes each marker its own
+   compositing layer that is re-rasterised on every pan; a box-shadow on the
+   frame is painted once with it. */
+.dosya-pin { display: block; width: 64px; padding: 0; border: 0; background: none; cursor: pointer; }
 .dosya-pin__frame { position: relative; display: block; width: 64px; height: 64px; box-sizing: border-box;
-  border-radius: 16px; border: 3px solid #fff; overflow: hidden; background: #dfe3e8 center/cover no-repeat; }
+  border-radius: 16px; border: 3px solid #fff; overflow: hidden; background: #dfe3e8 center/cover no-repeat;
+  box-shadow: 0 2px 4px rgba(0,0,0,.3); }
 .dosya-pin__frame--icon { display: flex; align-items: center; justify-content: center; background: #eef2f7; color: #64748b; }
 .dosya-pin__frame--icon svg { width: 26px; height: 26px; }
 /* The photo itself, as a real <img> so the browser can defer/decode it off the
@@ -709,11 +733,15 @@ html[data-theme-sweep]::view-transition {
 .dosya-pin__frame img { display: block; width: 100%; height: 100%; object-fit: cover;
   opacity: 0; transition: opacity .18s ease; }
 .dosya-pin__frame img.is-ready { opacity: 1; }
-/* loading skeleton: an animated shimmer over the square until its photo loads */
-.dosya-pin__frame.is-loading::before { content: ''; position: absolute; inset: 0;
-  background: linear-gradient(100deg, #d9dee4 30%, #eef2f6 50%, #d9dee4 70%); background-size: 200% 100%;
-  animation: dosya-pin-shimmer 1.15s ease-in-out infinite; }
-@keyframes dosya-pin-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* loading skeleton: a shimmer over the square until its photo loads. It moves
+   with transform (composited, no repaint per frame) rather than by animating
+   background-position, which repainted every loading pin on every frame. It
+   runs 5 times (about 6 s) and then rests as a still skeleton: a photo that
+   never loads (and never errors) must not animate forever, on screen or off. */
+.dosya-pin__frame.is-loading::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 300%; /* rtl-ok: map marker, a drawn object that does not mirror */
+  background: linear-gradient(100deg, #d9dee4 40%, #eef2f6 50%, #d9dee4 60%);
+  animation: dosya-pin-shimmer 1.15s ease-in-out 5; will-change: transform; }
+@keyframes dosya-pin-shimmer { from { transform: translateX(0); } to { transform: translateX(-66.666%); } }
 .dosya-pin__count { position: absolute; left: 6px; /* rtl-ok: map marker, a drawn object that does not mirror */ bottom: 5px; color: #fff; font-weight: 700; z-index: 1;
   font-size: 14px; line-height: 1; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
 /* downward tail; its tip is the marker's bottom (anchored to the coordinate) */

@@ -21,6 +21,7 @@ import {
 } from "./upload-metadata";
 import type { RemoteFileInfo, RemoteFolderInfo } from "./types";
 import { createProxyCache, type ProxyCache } from "./proxy-cache";
+import { parseFolderFingerprint, type FolderFingerprint } from "./folder-fingerprint";
 import http from "http";
 import https from "https";
 import { HttpProxyAgent } from "http-proxy-agent";
@@ -257,11 +258,54 @@ export class RemoteRefusedError extends Error {
   }
 }
 
+/**
+ * An upload the server ALREADY COMMITTED, but whose bytes cannot be trusted
+ * as the file: the file changed while it streamed (the body may mix two
+ * versions), or the server measured a different digest than the one taken
+ * off the stream. The commit is not undoable from here, so the error carries
+ * what the server now holds; the caller re-uploads at once against THAT
+ * version, instead of leaving a torn copy in the cloud with a base record
+ * whose version guard no longer matches (which would turn the retry into a
+ * false conflict).
+ */
+export class UploadNotCleanError extends Error {
+  readonly committed: { fileId: string; version?: number; updatedAt?: number };
+
+  constructor(message: string, committed: { fileId: string; version?: number; updatedAt?: number }) {
+    super(message);
+    this.name = "UploadNotCleanError";
+    this.committed = committed;
+  }
+}
+
+/**
+ * The version and timestamp an upload response reports. Both upload doors
+ * answer `version` and `created_at` (the write's own clock); older servers
+ * sent `current_version` / `updated_at`. Reading only the old names left
+ * both undefined, so the engine guessed them, and a guessed updated_at reads
+ * as a server-side change on the next two-way cycle.
+ */
+function serverFileVersion(file: any): { version?: number; updatedAt?: number } {
+  const version = Number(file?.version ?? file?.current_version);
+  const updatedAt = Number(file?.updated_at ?? file?.created_at);
+  return {
+    ...(Number.isFinite(version) && version > 0 ? { version } : {}),
+    ...(Number.isFinite(updatedAt) && updatedAt > 0 ? { updatedAt } : {}),
+  };
+}
+
 /** Rate limit budget tracked from server response headers. */
 export interface RateBudget {
   remaining: number;
   resetAt: number; // epoch seconds
   limit: number;
+}
+
+/** The snapshot endpoint's aggregate over a pair's visible files (summary=1). */
+export interface SnapshotSummary {
+  fileCount: number;
+  sumUpdatedAt: number;
+  sumVersion: number;
 }
 
 /**
@@ -1037,7 +1081,14 @@ export class RemoteClient {
        *  A 409 version_conflict surfaces as VersionConflictError. */
       expectedVersion?: number | null;
     } = {},
-  ): Promise<{ fileId: string; name: string; version?: number; updatedAt?: number }> {
+  ): Promise<{
+    fileId: string; name: string; version?: number; updatedAt?: number;
+    /** MD5 of the bytes streamed, when the single-PUT door was used, the
+     *  server's digest agreed and the file did not change meanwhile. */
+    md5?: string;
+    /** The stat the upload read the file under. */
+    sourceStat?: { size: number; mtimeMs: number };
+  }> {
     const fileName = basename(localPath);
     localPath = longPath(localPath);
     const fileStat = await stat(localPath);
@@ -1167,8 +1218,8 @@ export class RemoteClient {
           return {
             fileId: completeData.file?.id ?? sessionId,
             name: fileName,
-            version: completeData.file?.current_version,
-            updatedAt: completeData.file?.updated_at,
+            ...serverFileVersion(completeData.file),
+            sourceStat: { size: fileStat.size, mtimeMs: fileStat.mtimeMs },
           };
         } catch (err: any) {
           completeErr = err;
@@ -1187,6 +1238,7 @@ export class RemoteClient {
     // stream each attempt (streamUpload opens its own), so a transient network
     // failure on the single PUT is retried instead of surfacing immediately.
     let putData: any = null;
+    let putDigests: { md5: string; sha256: string } | null = null;
     let putErr: Error | null = null;
     for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
       try {
@@ -1203,8 +1255,9 @@ export class RemoteClient {
           mtimeHeaders,
         );
 
-        if (!result.ok) throw new Error(result.error || "Upload failed");
-        putData = result;
+        if (!result.body?.ok) throw new Error(result.body?.error || "Upload failed");
+        putData = result.body;
+        putDigests = result.digests;
         putErr = null;
         break;
       } catch (err: any) {
@@ -1218,16 +1271,35 @@ export class RemoteClient {
     }
     if (putErr || !putData) throw putErr ?? new Error("Upload failed after retries");
 
-    // Integrity guard: if the file changed while we streamed it, the bytes the
-    // server received under the initial Content-Length may be torn. Fail so the
-    // reconciler re-uploads with a fresh init rather than trusting this version.
-    await this.assertUnchanged(localPath, fileStat.size, fileStat.mtimeMs);
+    // This PUT IS the commit, so nothing can be checked before it lands; the
+    // checks below run first thing after, and a failure is an
+    // UploadNotCleanError carrying what the server now holds, so the caller
+    // re-uploads against that version at once.
+    const committed = {
+      fileId: putData.file?.id ?? sessionId,
+      ...serverFileVersion(putData.file),
+    };
+    // Integrity: the server hashes what it stored (SHA-256, and R2's ETag is
+    // the MD5 of a single-part object). Both are compared with the digests
+    // taken off the stream as it was sent, when the server reports them.
+    const serverSha = typeof putData.file?.content_hash === "string" ? putData.file.content_hash.toLowerCase() : null;
+    const serverMd5 = md5FromEtag(putData.file?.etag);
+    if (putDigests && ((serverSha && serverSha !== putDigests.sha256) || (serverMd5 && serverMd5 !== putDigests.md5))) {
+      throw new UploadNotCleanError("The server stored different bytes than were sent - sending again", committed);
+    }
+    // Torn read: if the file changed while it streamed, the body under the
+    // initial Content-Length may mix two versions.
+    try {
+      await this.assertUnchanged(localPath, fileStat.size, fileStat.mtimeMs);
+    } catch (err: any) {
+      throw new UploadNotCleanError(err?.message ?? "File changed during upload", committed);
+    }
 
     return {
-      fileId: putData.file?.id ?? sessionId,
+      ...committed,
       name: fileName,
-      version: putData.file?.current_version,
-      updatedAt: putData.file?.updated_at,
+      md5: putDigests?.md5,
+      sourceStat: { size: fileStat.size, mtimeMs: fileStat.mtimeMs },
     };
   }
 
@@ -1342,7 +1414,11 @@ export class RemoteClient {
     onProgress?: (bytes: number) => void,
     signal?: AbortSignal,
     extraHeaders: Record<string, string> = {},
-  ): Promise<any> {
+  ): Promise<{ body: any; digests: { md5: string; sha256: string } }> {
+    // Digests of exactly the bytes put on the wire, so the server's own
+    // measurement can be checked without reading the file a second time.
+    const md5 = createHash("md5");
+    const sha256 = createHash("sha256");
     return new Promise((resolve, reject) => {
       const fullUrl = `${this.apiBase}${path}`;
       const urlParsed = new URL(fullUrl);
@@ -1385,8 +1461,9 @@ export class RemoteClient {
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
           const body = Buffer.concat(chunks).toString("utf-8");
-          try { resolve(JSON.parse(body)); }
-          catch { resolve({ error: "Invalid JSON response" }); }
+          const digests = { md5: md5.digest("hex"), sha256: sha256.digest("hex") };
+          try { resolve({ body: JSON.parse(body), digests }); }
+          catch { resolve({ body: { error: "Invalid JSON response" }, digests }); }
         });
         res.on("error", reject);
       });
@@ -1409,6 +1486,8 @@ export class RemoteClient {
 
       stream.on("data", (chunk: string | Buffer) => {
         transferred += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+        md5.update(chunk);
+        sha256.update(chunk);
         onProgress?.(transferred);
       });
 
@@ -1442,11 +1521,47 @@ export class RemoteClient {
    * For 1M files: fetches in pages of 5000 (200 requests instead of 1M).
    * For delta polls: typically 1 request (only changed files since last poll).
    */
+  /**
+   * The snapshot endpoint's cheap aggregate (`summary=1`): file count and
+   * the sums of updated_at and current_version over the visible tree. null
+   * when the server does not send one (an older server answers with a
+   * normal first page, which is ignored) or anything about it looks off.
+   */
+  async fetchSnapshotSummary(workspaceId: string, rootFolderId: string | null): Promise<SnapshotSummary | null> {
+    const params = new URLSearchParams({ workspace_id: workspaceId, summary: "1" });
+    if (rootFolderId) params.set("folder_id", rootFolderId);
+    const res = await this.fetch(`/api/sync/snapshot?${params}`);
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    if (res.status !== 200) return null;
+    const data = await res.json().catch(() => null);
+    const sum = data?.ok ? data.summary : null;
+    if (!sum || typeof sum !== "object") return null;
+    const fileCount = Number(sum.file_count);
+    const sumUpdatedAt = Number(sum.sum_updated_at);
+    const sumVersion = Number(sum.sum_version);
+    if (![fileCount, sumUpdatedAt, sumVersion].every(Number.isSafeInteger)) return null;
+    return { fileCount, sumUpdatedAt, sumVersion };
+  }
+
   async fetchSnapshotFast(
     workspaceId: string,
     rootFolderId: string | null,
     since?: number,
     onProgress?: (filesSoFar: number, page: number) => void,
+    /**
+     * Streaming consumer. When given, each page's files go here as they
+     * arrive and are NOT accumulated: the returned `files` stays empty, so a
+     * full listing of a large tree never sits in memory at once (the two-way
+     * remote store writes each page to disk). `folders` is the first page's
+     * folder list on page 0 and empty after, the same rule as below.
+     */
+    onPage?: (page: { files: RemoteFileInfo[]; folders: RemoteFolderInfo[] }) => void,
+    /**
+     * `folderDelta: false` asks a delta poll for the FULL folder list (no
+     * `folders_delta=1`): what a caller does when a folder delta's
+     * fingerprint does not match its merged folder set.
+     */
+    opts?: { folderDelta?: boolean },
   ): Promise<{
     files: RemoteFileInfo[];
     folders: RemoteFolderInfo[];
@@ -1462,21 +1577,53 @@ export class RemoteClient {
      * discard this delta and take a full snapshot instead.
      */
     truncated: boolean;
+    /**
+     * The server answered `folders_delta: true`: on this delta poll
+     * `folders` holds only the folders changed since `since`, and removed
+     * ones are in `deleted.folders` (from `deleted_folder_ids`). Absent (an
+     * older server), `folders` is the visible list as before. Callers merge
+     * delta folders additively either way, so both shapes land correctly.
+     */
+    foldersDelta?: boolean;
+    /**
+     * With `foldersDelta`: the server's fingerprint over its FULL visible
+     * folder list, or null when it sent none or a malformed one. The caller
+     * must recompute it over its merged folder set and, on any mismatch (or
+     * null), fetch the full folder list: visibility changes (lock, hide,
+     * role) stamp no timestamp, so the delta alone cannot be trusted.
+     */
+    foldersFingerprint?: FolderFingerprint | null;
+    /**
+     * True when `folders` is the server's full visible folder list (any
+     * response whose first page carried a folder array and was not a folder
+     * delta). Only then may a caller replace its folder set with it.
+     */
+    foldersComplete?: boolean;
   } | null> {
+    let sinkError: unknown = null;
     try {
       const files: RemoteFileInfo[] = [];
       let folders: RemoteFolderInfo[] = [];
       const deletedFiles: string[] = [];
       const deletedFolders: string[] = [];
       let truncated = false;
+      let foldersDelta = false;
+      let foldersFingerprint: FolderFingerprint | null = null;
+      let foldersComplete = false;
+      const deletedFolderSet = new Set<string>();
       let cursor: string | null = null;
       let page = 0;
+      let filesSeen = 0;
 
       while (true) {
         const params = new URLSearchParams({ workspace_id: workspaceId });
         if (rootFolderId) params.set("folder_id", rootFolderId);
         if (cursor) params.set("cursor", cursor);
-        if (since) params.set("since", String(since));
+        if (since) {
+          params.set("since", String(since));
+          // Ask for changed folders only; an older server ignores it.
+          if (opts?.folderDelta !== false) params.set("folders_delta", "1");
+        }
 
         const res = await this.fetch(`/api/sync/snapshot?${params}`);
         if (res.status === 401) throw new Error("SESSION_EXPIRED");
@@ -1485,13 +1632,43 @@ export class RemoteClient {
         const data = await res.json();
         if (!data.ok) return null;
 
-        // Folders only come in the first page
+        // Folders only come in the first page, except a folders delta, whose
+        // changed folders may run across pages.
+        if (page === 0 && since && data.folders_delta === true && opts?.folderDelta !== false) {
+          foldersDelta = true;
+          foldersFingerprint = parseFolderFingerprint(data.folders_fingerprint);
+        }
         if (page === 0 && data.folders) {
           folders = data.folders;
+          foldersComplete = !foldersDelta && Array.isArray(data.folders);
+        } else if (foldersDelta && Array.isArray(data.folders)) {
+          folders = folders.concat(data.folders);
+        }
+        // deleted_folder_ids repeats deleted.folders: keep each id once.
+        if (foldersDelta && Array.isArray(data.deleted_folder_ids)) {
+          for (const id of data.deleted_folder_ids) {
+            if (typeof id === "string" && !deletedFolderSet.has(id)) {
+              deletedFolderSet.add(id);
+              deletedFolders.push(id);
+            }
+          }
         }
 
-        for (const f of data.files ?? []) {
-          files.push(f);
+        if (onPage) {
+          const pageFiles: RemoteFileInfo[] = data.files ?? [];
+          filesSeen += pageFiles.length;
+          try {
+            onPage({ files: pageFiles, folders: page === 0 ? folders : foldersDelta && Array.isArray(data.folders) ? data.folders : [] });
+          } catch (sinkErr) {
+            // The consumer's own failure (a disk write), not the server's:
+            // it must reach the caller, not read as "endpoint unavailable".
+            sinkError = sinkErr;
+            throw sinkErr;
+          }
+        } else {
+          for (const f of data.files ?? []) {
+            files.push(f);
+          }
         }
         // Delta responses carry tombstones for items deleted since `since`.
         // The server sends `deleted` as { files, folders, truncated? } - an
@@ -1517,7 +1694,10 @@ export class RemoteClient {
             if (typeof id === "string") deletedFiles.push(id);
           }
           for (const id of Array.isArray(tomb.folders) ? tomb.folders : []) {
-            if (typeof id === "string") deletedFolders.push(id);
+            if (typeof id === "string" && !deletedFolderSet.has(id)) {
+              deletedFolderSet.add(id);
+              deletedFolders.push(id);
+            }
           }
           if (tomb.truncated === true) truncated = true;
         } else {
@@ -1526,7 +1706,7 @@ export class RemoteClient {
           }
         }
 
-        onProgress?.(files.length, page);
+        onProgress?.(onPage ? filesSeen : files.length, page);
 
         if (!data.hasMore) break;
         // Guard against a runaway loop: if the server claims more pages but
@@ -1550,9 +1730,13 @@ export class RemoteClient {
         }
       }
 
-      return { files, folders, deleted: { files: deletedFiles, folders: deletedFolders }, truncated };
+      return { files, folders, deleted: { files: deletedFiles, folders: deletedFolders }, truncated,
+        ...(foldersDelta ? { foldersDelta, foldersFingerprint } : {}),
+        ...(foldersComplete ? { foldersComplete } : {}),
+      };
     } catch (err: any) {
       if (err.message === "SESSION_EXPIRED") throw err;
+      if (sinkError !== null && err === sinkError) throw err;
       return null;
     }
   }
@@ -1632,6 +1816,8 @@ export class RemoteClient {
   ): Promise<{
     uploads: { relPath: string; fileId: string; r2Key: string; name: string; url: string; size: number; folderId: string | null; contentType: string; ext: string | null }[];
     skipped: number;
+    /** Files the server would not sign a URL for (size cap, policy, quota). */
+    refused: { relPath: string; error: string }[];
   }> {
     const res = await this.fetch("/api/sync/manifest", {
       method: "POST",
@@ -1641,7 +1827,11 @@ export class RemoteClient {
     if (res.status === 401) throw new Error("SESSION_EXPIRED");
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Manifest request failed");
-    return { uploads: data.uploads ?? [], skipped: data.skipped ?? 0 };
+    return {
+      uploads: data.uploads ?? [],
+      skipped: data.skipped ?? 0,
+      refused: Array.isArray(data.refused) ? data.refused : [],
+    };
   }
 
   /**
@@ -1964,6 +2154,50 @@ export class RemoteClient {
       files: data.files ?? [],
       folders: data.folders ?? [],
       totalPages: data.pagination?.total_pages ?? 1,
+    };
+  }
+
+  /**
+   * The live file named exactly `name` (and `sizeBytes` long) directly in
+   * `folderId`, or null. The manifest skips a name+size it already holds
+   * without saying which file that is; this finds it so the engine can
+   * check its bytes before calling the local copy synced.
+   */
+  async findFileInFolder(
+    workspaceId: string,
+    folderId: string | null,
+    name: string,
+    sizeBytes: number,
+  ): Promise<RemoteFileInfo | null> {
+    const params = new URLSearchParams({ workspace_id: workspaceId, q: name, per_page: "200", page: "1" });
+    if (folderId) params.set("folder_id", folderId);
+    const res = await this.fetch(`/api/files?${params}`);
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Failed to list files");
+    const files: RemoteFileInfo[] = data.files ?? [];
+    return files.find((f) => f.name === name && f.size_bytes === sizeBytes && (f.folder_id ?? null) === folderId) ?? null;
+  }
+
+  /**
+   * What the server measured for a file: its SHA-256 (files.content_hash),
+   * size and version. contentHash is null when the server never hashed it.
+   */
+  async getFileIntegrity(fileId: string): Promise<{
+    id: string; sizeBytes: number; contentHash: string | null; version: number; updatedAt: number;
+  } | null> {
+    const res = await this.fetch(`/api/files/${encodeURIComponent(fileId)}`);
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    if (res.status === 404) return null;
+    const data = await res.json().catch(() => ({}));
+    const f = data?.file;
+    if (!data?.ok || !f) return null;
+    return {
+      id: String(f.id),
+      sizeBytes: Number(f.size_bytes),
+      contentHash: typeof f.content_hash === "string" && f.content_hash ? f.content_hash.toLowerCase() : null,
+      version: Number(f.current_version),
+      updatedAt: Number(f.updated_at),
     };
   }
 

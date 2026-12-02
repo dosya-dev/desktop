@@ -26,8 +26,8 @@ export interface WaterMarks {
 }
 
 export class Backpressure {
-  private readonly high: number;
-  private readonly low: number;
+  private high: number;
+  private low: number;
   private count = 0;
   private isPaused = false;
   private released = false;
@@ -38,6 +38,23 @@ export class Backpressure {
   constructor(marks: WaterMarks) {
     this.high = Math.max(1, marks.high);
     this.low = Math.max(0, Math.min(marks.low, this.high - 1));
+  }
+
+  get marks(): WaterMarks {
+    return { high: this.high, low: this.low };
+  }
+
+  /**
+   * Move the marks while work is queued (the resource budget lowers them
+   * under memory pressure). A lower high mark pauses the producer at once if
+   * the queue is already past it; a higher low mark releases a parked
+   * producer once the queue is at or under it.
+   */
+  setMarks(marks: WaterMarks): void {
+    this.high = Math.max(1, marks.high);
+    this.low = Math.max(0, Math.min(marks.low, this.high - 1));
+    if (this.count >= this.high) this.isPaused = true;
+    else if (this.isPaused && this.count <= this.low) this.wake();
   }
 
   get depth(): number {

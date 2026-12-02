@@ -75,6 +75,8 @@ interface Version {
 }
 
 interface FileViewerProps {
+  /** Unlock token for a full_lock file; its version list is refused without it. */
+  unlockToken?: string | null;
   file: ViewerFile;
   files: ViewerFile[];
   onClose: () => void;
@@ -140,7 +142,7 @@ async function downloadViaDialog(
 
 // ── Component ─────────────────────────────────────────────
 
-export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEdit }: FileViewerProps) {
+export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEdit, unlockToken }: FileViewerProps) {
   const ownDir = useAutoDir();
   const t = useT();
   // The footer's key hints sit at the mirrored ends in a right-to-left language.
@@ -199,7 +201,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
     (async () => {
       try {
         const data = await api.get<{ ok: boolean; current_version: number; versions: Version[] }>(
-          `/api/files/${file.id}/versions`,
+          `/api/files/${file.id}/versions${unlockToken ? `?ut=${encodeURIComponent(unlockToken)}` : ""}`,
         );
         if (cancelled) return;
         if (data.ok && data.versions?.length) {
@@ -214,7 +216,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
       }
     })();
     return () => { cancelled = true; };
-  }, [file.id]);
+  }, [file.id, unlockToken]);
 
   // The version actually being shown - `undefined` means current/latest.
   const previewVersion =

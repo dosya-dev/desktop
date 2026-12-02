@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, type DragEvent, type ChangeEvent } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, type DragEvent, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Upload,
@@ -17,6 +17,7 @@ import { uploadFileInParts } from "@/lib/upload-in-parts";
 import { uploadTransport } from "@/lib/upload-transport";
 import { LIBRARY_QUERY_ROOT } from "@/lib/library-request";
 import { useWorkspace } from "@/lib/workspace-context";
+import { useResourceBudget } from "@/lib/resource-budget";
 import { formatBytes } from "@/lib/format";
 import { toast } from "sonner";
 import { autoDir } from "@/lib/bidi-ui";
@@ -42,7 +43,22 @@ interface PickerFolder {
 
 // ── Concurrent upload limit ──────────────────────────────────────────
 
-const MAX_CONCURRENT = 3;
+/**
+ * Files uploading at once: at most 3, and never more than the resource
+ * budget's transfer ceiling (1 under critical memory pressure).
+ */
+export function maxConcurrentUploads(transferCeiling: number): number {
+  return Math.max(1, Math.min(3, Math.floor(transferCeiling) || 1));
+}
+
+/**
+ * How often the queue on screen catches up with the uploads. Progress events
+ * arrive many times a second per file; re-rendering the whole queue (its
+ * counts and its folder tree) on each one is what made a 10k-file drop crawl.
+ */
+const FLUSH_MS = 250;
+/** `flushTimer` while hidden: a flush is owed, and no timer runs. */
+const HELD_FLUSH = -1;
 
 /** The format chips under the drop zone. */
 const FORMAT_CHIPS: MessageKey[] = [
@@ -66,9 +82,48 @@ export function UploadPage() {
   const [newFolderName, setNewFolderName] = useState("");
   const [pickerSelected, setPickerSelected] = useState<string | null>(null);
 
-  // Refs for upload loop access
-  const queueRef = useRef(queue);
-  queueRef.current = queue;
+  // The live queue. Uploads patch this ref (progress, status) without a
+  // render; the rendered `queue` is a snapshot of it, refreshed at most every
+  // FLUSH_MS, or at once for a change the user made (add, remove, retry). The
+  // scheduler reads this ref, so it always sees the newest status.
+  const queueRef = useRef<QueueItem[]>([]);
+  const indexRef = useRef(new Map<string, number>());
+  // True while queueRef.current is the very array React holds as state; a
+  // patch then copies it first, so a rendered snapshot is never mutated.
+  const sharedRef = useRef(true);
+  // A pending flush, or HELD_FLUSH while the window is hidden: nobody sees
+  // the queue then, so progress collects in the ref and the snapshot catches
+  // up once, when the window shows again.
+  const flushTimer = useRef<number | null>(null);
+
+  const flushNow = useCallback(() => {
+    if (flushTimer.current != null) {
+      clearTimeout(flushTimer.current);
+      flushTimer.current = null;
+    }
+    sharedRef.current = true;
+    setQueue(queueRef.current);
+  }, []);
+
+  /** Replace the whole queue (a structural change) and show it at once. */
+  const replaceQueue = useCallback((fn: (prev: QueueItem[]) => QueueItem[]) => {
+    const next = fn(queueRef.current);
+    queueRef.current = next;
+    const index = new Map<string, number>();
+    next.forEach((q, i) => index.set(q.id, i));
+    indexRef.current = index;
+    flushNow();
+  }, [flushNow]);
+
+  useEffect(() => () => { if (flushTimer.current != null) clearTimeout(flushTimer.current); }, []);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden" && flushTimer.current === HELD_FLUSH) flushNow();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [flushNow]);
+
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const abortControllers = useRef(new Map<string, AbortController>());
@@ -106,8 +161,26 @@ export function UploadPage() {
 
   // ── Upload logic ───────────────────────────────────────────────────
 
+  /** Patch one item by id: O(1) into the live queue, shown on the next flush. */
   const updateItem = (id: string, updates: Partial<QueueItem>) => {
-    setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, ...updates } : q)));
+    const i = indexRef.current.get(id);
+    if (i === undefined) return; // removed meanwhile
+    if (sharedRef.current) {
+      queueRef.current = queueRef.current.slice();
+      sharedRef.current = false;
+    }
+    queueRef.current[i] = { ...queueRef.current[i], ...updates };
+    if (flushTimer.current == null) {
+      flushTimer.current = window.setTimeout(() => {
+        if (document.visibilityState === "hidden") {
+          flushTimer.current = HELD_FLUSH;
+          return;
+        }
+        flushTimer.current = null;
+        sharedRef.current = true;
+        setQueue(queueRef.current);
+      }, FLUSH_MS);
+    }
   };
 
   const uploadFile = async (item: QueueItem) => {
@@ -156,21 +229,34 @@ export function UploadPage() {
 
   // Live count of uploads actually in flight, plus the ids already claimed by
   // this scheduler. Both are refs so the scheduler reads them synchronously:
-  // `queueRef.current` only reflects the last render, so relying on its
-  // "uploading" count (or re-`find`ing the same "pending" item) before setQueue
-  // flushes could start one file twice or exceed MAX_CONCURRENT.
+  // The status in `queueRef.current` is patched right away, but `uploadFile`
+  // marks an item "uploading" only after it starts, so a second pass in the
+  // same tick could still pick it; the claim set closes that gap.
+  const { transferCeiling } = useResourceBudget();
+  const maxConcurrentRef = useRef(maxConcurrentUploads(transferCeiling));
+  maxConcurrentRef.current = maxConcurrentUploads(transferCeiling);
   const inFlightCount = useRef(0);
   const claimedIds = useRef(new Set<string>());
+  const scanFrom = useRef(0);
 
   const processQueue = useCallback(() => {
     if (pausedRef.current) return;
 
-    while (inFlightCount.current < MAX_CONCURRENT) {
+    while (inFlightCount.current < maxConcurrentRef.current) {
       if (pausedRef.current) break;
 
-      const next = queueRef.current.find(
-        (q) => q.status === "pending" && !claimedIds.current.has(q.id),
-      );
+      // From the last item claimed: a 10k-file queue is not rescanned from
+      // the top for every slot that frees up.
+      const list = queueRef.current;
+      let next: QueueItem | undefined;
+      for (let n = 0; n < list.length; n++) {
+        const q = list[(scanFrom.current + n) % list.length];
+        if (q.status === "pending" && !claimedIds.current.has(q.id)) {
+          next = q;
+          scanFrom.current = (scanFrom.current + n) % list.length;
+          break;
+        }
+      }
       if (!next) break;
 
       // Claim + count synchronously so a concurrent pass (e.g. the one kicked
@@ -188,6 +274,15 @@ export function UploadPage() {
       });
     }
   }, [active, selectedFolder]);
+
+  // A higher ceiling (pressure eased) fills the new slots straight away; a
+  // lower one simply starts nothing new until uploads drop below it.
+  const processQueueRef = useRef(processQueue);
+  processQueueRef.current = processQueue;
+  const maxConcurrent = maxConcurrentUploads(transferCeiling);
+  useEffect(() => {
+    if (queueRef.current.length > 0) processQueueRef.current();
+  }, [maxConcurrent]);
 
   // Abort any in-flight uploads when leaving the page so their XHRs don't
   // outlive the component (orphaned requests / setState-after-unmount).
@@ -213,18 +308,10 @@ export function UploadPage() {
     abortControllers.current.clear();
     // Each aborted controller's uploadFile() eventually settles and its
     // processQueue().finally() re-entry reads queueRef.current to claim the
-    // next "pending" sibling. queueRef.current is normally kept in sync only
-    // by the render-time `queueRef.current = queue` assignment above, which
-    // depends on React flushing the setQueue([]) update before that re-entry
-    // runs. That ordering currently holds (React 18 flushes a passive
-    // effect's own setState synchronously before the callstack returns to
-    // the microtask queue, so it wins against the abort's continuation) but
-    // it is an implementation detail of the framework/engine, not a
-    // contract this scheduler should depend on. Clearing the ref here,
-    // synchronously and unconditionally, makes the invariant hold by
-    // construction instead of by scheduling luck.
-    queueRef.current = [];
-    setQueue([]);
+    // next "pending" sibling. queueRef is the source of truth (React state is
+    // only its rendered snapshot), and replaceQueue clears it synchronously,
+    // so that re-entry finds an empty queue and claims nothing.
+    replaceQueue(() => []);
     toast.info(t("upload.label.uploadsCanceled"), {
       description: t("upload.description.theUploadQueueWasClearedBecauseYouSwitchedWorkspace"),
     });
@@ -326,7 +413,7 @@ export function UploadPage() {
       folderId: target.folderId,
       relativePath: target.path,
     }));
-    setQueue((prev) => [...prev, ...items]);
+    replaceQueue((prev) => [...prev, ...items]);
     // Start processing after state update
     setTimeout(() => processQueue(), 50);
   }, [processQueue, active, selectedFolder.id, createFolder, queryClient, t]);
@@ -353,17 +440,17 @@ export function UploadPage() {
 
   // ── Queue actions ─────────────────────────────────────────────────
 
-  const clearDone = () => setQueue((prev) => prev.filter((q) => q.status !== "done"));
+  const clearDone = () => replaceQueue((prev) => prev.filter((q) => q.status !== "done"));
 
   const removeItems = (ids: string[]) => {
     for (const id of ids) abortControllers.current.get(id)?.abort();
     const gone = new Set(ids);
-    setQueue((prev) => prev.filter((q) => !gone.has(q.id)));
+    replaceQueue((prev) => prev.filter((q) => !gone.has(q.id)));
   };
 
   const retryItems = (ids: string[]) => {
     const again = new Set(ids);
-    setQueue((prev) =>
+    replaceQueue((prev) =>
       prev.map((q) =>
         again.has(q.id) && q.status === "error"
           ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0, error: undefined }
@@ -374,7 +461,7 @@ export function UploadPage() {
   };
 
   const retryAll = () => {
-    setQueue((prev) =>
+    replaceQueue((prev) =>
       prev.map((q) =>
         q.status === "error"
           ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0, error: undefined }
@@ -395,7 +482,7 @@ export function UploadPage() {
 
   const cancelAll = () => {
     for (const [, ctrl] of abortControllers.current) ctrl.abort();
-    setQueue((prev) =>
+    replaceQueue((prev) =>
       prev.map((q) =>
         q.status === "uploading" ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0 } : q,
       ),
@@ -405,22 +492,30 @@ export function UploadPage() {
 
   // ── Aggregate stats ───────────────────────────────────────────────
 
+  // One pass over the snapshot, once per flush, instead of six per render.
+  const stats = useMemo(() => {
+    let doneCount = 0, errorCount = 0, uploadingCount = 0, pendingCount = 0, totalBytes = 0, uploadedBytes = 0;
+    for (const q of queue) {
+      totalBytes += q.file.size;
+      if (q.status === "done") { doneCount++; uploadedBytes += q.file.size; continue; }
+      uploadedBytes += q.bytesUploaded;
+      if (q.status === "error") errorCount++;
+      else if (q.status === "uploading") uploadingCount++;
+      else pendingCount++;
+    }
+    return { doneCount, errorCount, uploadingCount, pendingCount, totalBytes, uploadedBytes };
+  }, [queue]);
   const totalFiles = queue.length;
-  const doneCount = queue.filter((q) => q.status === "done").length;
-  const errorCount = queue.filter((q) => q.status === "error").length;
-  const uploading = queue.filter((q) => q.status === "uploading");
-  const pendingCount = queue.filter((q) => q.status === "pending").length;
-  const totalBytes = queue.reduce((s, q) => s + q.file.size, 0);
-  const uploadedBytes = queue.reduce((s, q) => s + (q.status === "done" ? q.file.size : q.bytesUploaded), 0);
+  const { doneCount, errorCount, uploadingCount, pendingCount, totalBytes, uploadedBytes } = stats;
   const overallPct = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
-  const isActive = uploading.length > 0;
+  const isActive = uploadingCount > 0;
   const counts = { doneCount, totalFiles, uploadedBytes: formatBytes(uploadedBytes), totalBytes: formatBytes(totalBytes) };
 
   const folders = foldersData?.folders ?? [];
 
   // Invalidate file queries when all uploads are done
   useEffect(() => {
-    if (totalFiles > 0 && pendingCount === 0 && uploading.length === 0 && doneCount > 0) {
+    if (totalFiles > 0 && pendingCount === 0 && uploadingCount === 0 && doneCount > 0) {
       queryClient.invalidateQueries({ queryKey: ["files"] });
       // An uploaded file belongs to the workspace-wide library view too (photos,
       // videos, documents), and that view is not a folder listing - ["files"] does
@@ -429,7 +524,7 @@ export function UploadPage() {
       queryClient.invalidateQueries({ queryKey: [LIBRARY_QUERY_ROOT] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     }
-  }, [totalFiles, pendingCount, uploading.length, doneCount]);
+  }, [totalFiles, pendingCount, uploadingCount, doneCount]);
 
   return (
     <div className="flex h-full gap-6" data-testid="upload-page">
@@ -551,7 +646,7 @@ export function UploadPage() {
                 <div className="flex items-center gap-2">
                   <div className="h-2 flex-1 rounded-full bg-[var(--color-border)]">
                     <div
-                      className="h-2 rounded-full transition-all duration-300"
+                      className="h-2 rounded-full transition-[width] duration-300"
                       style={{ width: `${Math.max(overallPct, 1)}%`, background: errorCount > 0 && !isActive ? "var(--color-danger)" : "var(--color-primary)" }}
                     />
                   </div>

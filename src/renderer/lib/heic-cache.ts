@@ -1,5 +1,6 @@
 // Ported from apps/web/src/lib/heic-cache.ts - keep in sync with the web copy.
 import { fileRawUrl, type FileRef } from '@/lib/file-url';
+import { PERSIST_CACHE_NAMES, bumpPersistEpoch } from '@/lib/heic-persist';
 
 export interface HeicRequest extends FileRef {
   /** Longest edge of the decoded output, in px. Thumbs want ~256, the lightbox ~2048. */
@@ -33,8 +34,6 @@ export function registerHeicPool(pool: { destroy: () => void }): void {
   livePools.add(pool);
 }
 
-/** Cache API store name - mirrors CACHE_NAME in heic-persist.ts. */
-const PERSIST_CACHE_NAME = 'heic-thumbs-v1';
 
 /**
  * Clears every decoded HEIC preview: the in-memory LRU(s) (revoking all their
@@ -43,10 +42,12 @@ const PERSIST_CACHE_NAME = 'heic-thumbs-v1';
  * decode machinery behind them - never linger for the next.
  */
 export async function clearHeicCaches(): Promise<void> {
+  // First, so a put already past its own checks cannot outlive the delete.
+  bumpPersistEpoch();
   for (const c of liveCaches) c.clear();
   for (const p of livePools) p.destroy();
   try {
-    if (typeof caches !== 'undefined') await caches.delete(PERSIST_CACHE_NAME);
+    if (typeof caches !== 'undefined') await Promise.all(PERSIST_CACHE_NAMES.map((name) => caches.delete(name)));
   } catch {
     // best-effort - persistence teardown must never throw
   }
@@ -77,8 +78,10 @@ interface HeicCacheOptions {
  * and bounds memory with an LRU that revokes the URLs it drops.
  */
 export function createHeicCache(opts: HeicCacheOptions) {
-  const maxEntries = opts.maxEntries ?? 60;
-  const concurrency = opts.concurrency ?? 3;
+  // Both are `let`: the resource budget lowers them under memory pressure
+  // (see setLimits below).
+  let maxEntries = opts.maxEntries ?? 60;
+  let concurrency = opts.concurrency ?? 3;
   const createUrl = opts.createUrl ?? ((b: Blob) => URL.createObjectURL(b));
   const revokeUrl = opts.revokeUrl ?? ((u: string) => URL.revokeObjectURL(u));
 
@@ -106,6 +109,17 @@ export function createHeicCache(opts: HeicCacheOptions) {
       return;
     }
     refcounts.delete(key);
+    // Nobody wants this photo any more. If its decode is still queued (a fast
+    // scroll past a screenful of HEICs), drop it: otherwise every tile the
+    // user flew past would still download its multi-megabyte original and
+    // spend a second of WASM on it. A decode already running in a worker
+    // cannot be stopped from here and simply lands in the LRU.
+    const queued = waiting.findIndex((w) => w.key === key);
+    if (queued >= 0) {
+      const [job] = waiting.splice(queued, 1);
+      inflight.delete(key);
+      job.cancel();
+    }
     // Last holder gone - flush a revoke we deferred while it was on screen.
     const dead = deferredRevoke.get(key);
     if (dead !== undefined) {
@@ -121,7 +135,7 @@ export function createHeicCache(opts: HeicCacheOptions) {
   // the decoder call by a microtask tick, which breaks callers (like the
   // controllable-decoder tests) that inspect "how many decodes started" or
   // resolve pending decodes before yielding back to the event loop.
-  const waiting: Array<() => void> = [];
+  const waiting: Array<{ key: string; run: () => void; cancel: () => void }> = [];
 
   function touch(key: string): string | undefined {
     const url = entries.get(key);
@@ -133,6 +147,10 @@ export function createHeicCache(opts: HeicCacheOptions) {
 
   function insert(key: string, url: string): void {
     entries.set(key, url);
+    trim();
+  }
+
+  function trim(): void {
     while (entries.size > maxEntries) {
       const lru = entries.keys().next().value as string;
       const dead = entries.get(lru)!;
@@ -151,11 +169,14 @@ export function createHeicCache(opts: HeicCacheOptions) {
     try {
       // Persistent hit (Cache API) survives a page reload: skip the ~5MB
       // original download AND the ~1s WASM decode entirely.
-      let blob = opts.persistGet ? await opts.persistGet(key) : null;
+      // Except for a file opened with an unlock token (`query`): a full-lock
+      // file's preview stays in memory for this session, never on disk.
+      const persist = !req.query;
+      let blob = persist && opts.persistGet ? await opts.persistGet(key) : null;
       if (!blob) {
         blob = await opts.decoder(fileRawUrl(req), req.maxDim);
         // Fire-and-forget: persisting must not delay the preview.
-        opts.persistPut?.(key, blob);
+        if (persist) opts.persistPut?.(key, blob);
       }
       const url = createUrl(blob);
       insert(key, url);
@@ -168,8 +189,12 @@ export function createHeicCache(opts: HeicCacheOptions) {
       // Start the next queued decode synchronously, in the same tick as this
       // one finishing, so a freed slot is claimed immediately rather than a
       // tick later.
-      waiting.shift()?.();
+      pump();
     }
+  }
+
+  function pump(): void {
+    while (active < concurrency && waiting.length > 0) waiting.shift()!.run();
   }
 
   function start(req: HeicRequest, key: string): Promise<string> {
@@ -178,9 +203,17 @@ export function createHeicCache(opts: HeicCacheOptions) {
       return decode(req, key);
     }
     return new Promise<string>((resolve, reject) => {
-      waiting.push(() => {
-        active++;
-        decode(req, key).then(resolve, reject);
+      waiting.push({
+        key,
+        run: () => {
+          active++;
+          decode(req, key).then(resolve, reject);
+        },
+        cancel: () => {
+          const err = new Error('HEIC decode cancelled');
+          err.name = 'AbortError';
+          reject(err);
+        },
       });
     });
   }
@@ -205,6 +238,19 @@ export function createHeicCache(opts: HeicCacheOptions) {
     get,
     release,
     size: () => entries.size,
+    /** Queued (not yet started) decodes, for tests. */
+    queued: () => waiting.length,
+    /**
+     * Apply new ceilings from the resource budget. A lower entry cap evicts
+     * at once (revoking what no mounted tile holds); a higher concurrency
+     * starts queued decodes right away.
+     */
+    setLimits(limits: { maxEntries?: number; concurrency?: number }): void {
+      if (limits.maxEntries !== undefined && limits.maxEntries >= 1) maxEntries = Math.floor(limits.maxEntries);
+      if (limits.concurrency !== undefined && limits.concurrency >= 1) concurrency = Math.floor(limits.concurrency);
+      trim();
+      pump();
+    },
     clear(): void {
       for (const url of entries.values()) revokeUrl(url);
       entries.clear();

@@ -6,11 +6,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const { post } = vi.hoisted(() => ({
+const { post, get } = vi.hoisted(() => ({
   post: vi.fn(async () => ({ ok: true, link: { url: "https://dosya.dev/s/tok" } })),
+  get: vi.fn(async (_path: string): Promise<unknown> => ({ ok: true, excluded_count: 0 })),
 }));
 vi.mock("@/lib/api-client", () => ({
-  api: { post, get: vi.fn(async () => ({ ok: true, excluded_count: 0 })) },
+  api: { post, get },
   ApiError: class extends Error {},
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -20,7 +21,7 @@ vi.mock("@/lib/ipc", () => ({ ipc: {} }));
 const auth = vi.hoisted(() => ({ planId: "pro" as string }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { plan: { id: auth.planId } } }) }));
 
-import { ShareModal } from "./ShareModal";
+import { ShareModal, initialExpiryDays } from "./ShareModal";
 
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,7 +30,12 @@ beforeAll(() => {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-beforeEach(() => { post.mockClear(); auth.planId = "pro"; });
+beforeEach(() => {
+  post.mockClear();
+  get.mockReset();
+  get.mockImplementation(async () => ({ ok: true, excluded_count: 0 }));
+  auth.planId = "pro";
+});
 afterEach(() => {
   if (root) act(() => root!.unmount());
   container?.remove();
@@ -157,5 +163,71 @@ describe("ShareModal - Free plan expiry cap", () => {
     expect(document.body.querySelectorAll('[role="option"][aria-disabled="true"]').length).toBe(0);
     expect(document.body.querySelectorAll('[data-testid="expiry-lock"]').length).toBe(0);
     expect(hint()).toBeNull();
+  });
+});
+
+// Settings audit 2026-11-30: the desktop window always opened on 7 days and
+// sent nothing for "Never", so the workspace's default expiry was ignored on
+// open and then silently applied to a link the user set to never expire.
+describe("initialExpiryDays", () => {
+  it("falls back to 7 days with no workspace default", () => {
+    expect(initialExpiryDays(null, false)).toBe("7");
+    expect(initialExpiryDays(undefined, false)).toBe("7");
+    expect(initialExpiryDays(0, false)).toBe("7");
+  });
+  it("selects the preset that matches the workspace default", () => {
+    expect(initialExpiryDays(30, false)).toBe("30");
+    expect(initialExpiryDays(1, false)).toBe("1");
+    expect(initialExpiryDays(90, false)).toBe("90");
+  });
+  it("takes the longest preset that does not outlast a default between presets", () => {
+    expect(initialExpiryDays(14, false)).toBe("7");
+    expect(initialExpiryDays(365, false)).toBe("90");
+  });
+  it("never opens a Free user on a locked option", () => {
+    expect(initialExpiryDays(30, true)).toBe("7");
+    expect(initialExpiryDays(1, true)).toBe("1");
+  });
+});
+
+describe("ShareModal - workspace default expiry", () => {
+  const trigger = () => document.body.querySelector('[data-testid="share-expiry-trigger"]') as HTMLButtonElement;
+  const row = (label: string) =>
+    [...document.body.querySelectorAll('[role="option"]')].find((o) => o.textContent?.trim() === label) as HTMLElement;
+
+  async function openIn(workspaceId: string) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<ShareModal open target={{ kind: "file", fileIds: ["f1"] }} name="beach.jpg" workspaceId={workspaceId} onClose={() => {}} />);
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  }
+
+  it("opens on the workspace's default_share_expiry_days", async () => {
+    get.mockImplementation(async (path: string) =>
+      path.includes("/settings") ? { ok: true, settings: { default_share_expiry_days: 30 } } : { ok: true, excluded_count: 0 });
+    await openIn("ws_1");
+    expect(get).toHaveBeenCalledWith("/api/workspaces/ws_1/settings");
+    expect(trigger().textContent).toContain("30 days");
+  });
+
+  it("keeps 7 days when the workspace has no settings row", async () => {
+    get.mockImplementation(async (path: string) =>
+      path.includes("/settings") ? { ok: true, settings: null } : { ok: true, excluded_count: 0 });
+    await openIn("ws_1");
+    expect(trigger().textContent).toContain("7 days");
+  });
+
+  it("sends Never as expires_in_days: 0, so the workspace default does not replace it", async () => {
+    await open();
+    await click(button("By link"));
+    await click(trigger());
+    await click(row("Never"));
+    await click(button("Generate link"));
+    const body = sentBody();
+    expect(body.expires_in_days).toBe(0);
+    expect(body).not.toHaveProperty("expires_at");
   });
 });

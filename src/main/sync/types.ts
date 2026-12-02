@@ -79,6 +79,16 @@ export interface SyncFileRecord {
   syncedAt: number;
   /** MD5 hash of file content. Used to detect actual changes vs mtime-only changes. */
   contentHash?: string;
+  /**
+   * True when localMtimeMs came from a real stat of the file on this
+   * computer. Only read when localMtimeMs is 0: a row adopted from the
+   * server listing carries 0 until a transfer confirms it on disk, and a
+   * real file can also have mtime 0 (1970-01-01, reproducible builds,
+   * archive exports). Absent with localMtimeMs 0 means adopted, which is
+   * what every row written before this field meant. Persisted as
+   * files.disk_mtime_ms (see index-db.ts).
+   */
+  onDisk?: boolean;
 }
 
 export interface SyncFolderRecord {
@@ -95,7 +105,32 @@ export interface SyncFileError {
   retryCount: number;
   lastAttemptAt: number;
   permanent: boolean; // true for errors that won't resolve by retrying (permission, quota)
+  /**
+   * What failed, for the rules that must not guess from the message text.
+   * Absent on rows written before kinds existed (or rewritten by an older
+   * app since), which the deletion gate treats with the old caution.
+   */
+  kind?: SyncErrorKind;
 }
+
+/**
+ * The kind of a ledger row. "download", "case-collision", "unsafe-path",
+ * "missing-parent" and "unknown-parent" can mean the file was never written
+ * on this computer, so its absence is not a deletion (deletion-guard.ts).
+ * "deletion-held" is the row the gate itself writes when it keeps a cloud
+ * copy.
+ */
+export type SyncErrorKind =
+  | "download"
+  | "case-collision"
+  | "unsafe-path"
+  | "missing-parent"
+  | "unknown-parent"
+  | "upload"
+  | "refusal"
+  | "local"
+  | "deletion-held"
+  | "other";
 
 export interface SyncPairState {
   pairId: string;
@@ -229,7 +264,7 @@ export interface PendingDeletionStatus {
 
 /** A non-fatal, user-visible condition attached to a pair. */
 export interface SyncNotice {
-  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held";
+  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash";
   message: string;
 }
 
@@ -347,6 +382,9 @@ export type SyncAction =
   | { type: "delete-local"; localPath: string; record: SyncFileRecord }
   | { type: "delete-remote"; remoteId: string; record: SyncFileRecord }
   | { type: "move-local"; oldLocalPath: string; newLocalPath: string; remoteFile: RemoteFileInfo; record: SyncFileRecord }
+  /** The same file renamed on this disk (two-way: a case-only rename on a
+   *  case-folding filesystem). The server copy is renamed; no bytes move. */
+  | { type: "move-remote"; oldLocalPath: string; newLocalPath: string; record: SyncFileRecord }
   | {
       type: "create-remote-folder";
       localPath: string;

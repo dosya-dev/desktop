@@ -64,7 +64,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
   func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
             completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
     let progress = Progress(totalUnitCount: 1)
-    run(progress, { try await self.lookup(identifier) }) { result in
+    run(progress, {
+      if let known = KnownItems.recent(identifier) { return known }
+      do {
+        return try await self.lookup(identifier)
+      } catch let error as NSFileProviderError where error.code == .noSuchItem {
+        KnownItems.forget([identifier])
+        throw error
+      }
+    }) { result in
       switch result {
       case .success(let item): completionHandler(item, nil)
       case .failure(let error): completionHandler(nil, error)
@@ -84,8 +92,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     case .folder(let id):
       let folder = try await folderRecord(id)
       return Item.folder(id: folder.id, name: folder.name,
-                         parent: .container(workspaceId: folder.workspace_id ?? "", folderId: folder.parent_id),
-                         created: folder.created_at)
+                         parent: .container(workspaceId: folder.workspace_id ?? "", folderId: folder.parent_id))
     case .file(let id):
       let file = try await fileRecord(id)
       return Item.file(file, parent: .container(workspaceId: file.workspace_id ?? "", folderId: file.folder_id))
@@ -236,7 +243,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
       // the user takes the next free name instead of merging into it.
       if response.created_count == 0 && !adoptExisting { continue }
       let folder = response.folder
-      return Item.folder(id: folder.id, name: folder.name, parent: parent, created: Date().timeIntervalSince1970)
+      return Item.folder(id: folder.id, name: folder.name, parent: parent)
     }
     throw NSFileProviderError(.filenameCollision)
   }
@@ -305,7 +312,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     return FileDTO(id: uploaded.id, name: uploaded.name, size_bytes: uploaded.size_bytes ?? size,
                    mime_type: uploaded.mime_type ?? mime, extension: nil, folder_id: folderId,
                    workspace_id: workspaceId, lock_mode: "none", current_version: uploaded.version ?? 1,
-                   created_at: uploaded.created_at ?? now, updated_at: uploaded.created_at ?? now, deleted_at: nil)
+                   created_at: uploaded.created_at ?? now, updated_at: uploaded.created_at ?? now, source_modified_at: nil,
+                   deleted_at: nil)
   }
 
   // MARK: Modify
@@ -315,7 +323,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                   options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                   completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
     let progress = Progress(totalUnitCount: 100)
+    // Before and after: a poll finishing mid-edit could store the old name again.
+    KnownItems.forget([item.itemIdentifier])
     run(progress, { () -> (Item, Bool) in
+      defer { KnownItems.forget([item.itemIdentifier]) }
       guard let ref = ItemRef(item.itemIdentifier) else { throw NSFileProviderError(.noSuchItem) }
       let structural: NSFileProviderItemFields = [.filename, .parentItemIdentifier, .contents]
       switch ref {
@@ -411,6 +422,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                   options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                   completionHandler: @escaping (Error?) -> Void) -> Progress {
     let progress = Progress(totalUnitCount: 1)
+    KnownItems.forget([identifier])
     run(progress, {
       guard let ref = ItemRef(identifier) else { return }
       switch ref {

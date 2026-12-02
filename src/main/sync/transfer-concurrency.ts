@@ -35,9 +35,14 @@ export const TINY_TRANSFER_CONCURRENCY_CAP = 16;
  * size-homogeneous: a chunk of tiny files spends its whole life waiting on
  * round-trips, not the pipe, and can safely run a pipeline twice as deep.
  */
-export function directConcurrencyFor(base: number, chunkMaxBytes: number): number {
+export function directConcurrencyFor(base: number, chunkMaxBytes: number, ceiling?: number): number {
   const b = Number.isFinite(base) && base >= 1 ? Math.floor(base) : 1;
   const std = Math.min(TRANSFER_CONCURRENCY_CAP, Math.max(2, b * 2));
   if (chunkMaxBytes > TINY_FILE_MAX_BYTES) return std;
-  return Math.min(TINY_TRANSFER_CONCURRENCY_CAP, std * 2);
+  const tiny = Math.min(TINY_TRANSFER_CONCURRENCY_CAP, std * 2);
+  // The resource budget's transfer ceiling bounds the deeper tiny pipeline
+  // too: twice the ceiling at most, so a low-memory machine with a ceiling
+  // of 3 runs 6 tiny PUTs, not 12.
+  const c = ceiling !== undefined && Number.isFinite(ceiling) && ceiling >= 1 ? Math.floor(ceiling) : Infinity;
+  return Math.max(std, Math.min(tiny, c * 2));
 }

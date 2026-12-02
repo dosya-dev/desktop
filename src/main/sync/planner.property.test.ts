@@ -234,3 +234,84 @@ test("P7 no lost edits under concurrent saves: every content ever written locall
     }
   }
 });
+
+// ── Mixed-case keys (S3) ─────────────────────────────────────────────
+//
+// On a case-folding disk every view is keyed by the folded path while each
+// entry keeps its display spelling. After a converged world, random
+// case-only respellings (on either side) must never plan a delete, a
+// download, an upload or a conflict for the respelled file: the only legal
+// outcomes are a rename (move-remote for a local respelling, move-local for
+// a server one) or nothing. Before the reconciler and planner shared one key
+// function, a local respelling planned delete-remote.
+
+const fold = (p: string): string => p.normalize("NFC").toLowerCase();
+
+function respell(name: string, rng: () => number): string {
+  let out = "";
+  for (const ch of name) out += rng() < 0.5 ? ch.toUpperCase() : ch.toLowerCase();
+  if (out !== name) return out;
+  // Guaranteed different: swap the case of every letter.
+  return [...name].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
+}
+
+function foldedViews(world: SimWorld): ReturnType<SimWorld["views"]> {
+  const v = world.views();
+  const baseList = [...world.base.values()];
+  return {
+    local: { files: new Map([...v.local.files.values()].map((f) => [fold(f.relPath), f])), folders: new Set() },
+    remote: {
+      filesByPath: new Map([...v.remote.filesById.values()].map((r) => [fold(r.relPath), r])),
+      filesById: v.remote.filesById,
+      foldersByPath: new Map(),
+    },
+    base: {
+      ...v.base,
+      fileByPath: (k: string) => baseList.find((b) => fold(b.localPath) === k),
+    },
+  };
+}
+
+test("P-case: case-only respellings plan a rename or nothing, never a delete or a transfer", () => {
+  for (const strategy of ["keep-both", "last-write-wins"] as Strategy[]) {
+    for (const seed of seeds()) {
+      // Mixed-case names, so display paths and keys differ from the start.
+      const world = new SimWorld(strategy);
+      world.applyRandomEvents(makeRng(seed), EVENTS, ["Ab", "cD", "EF", "gh", "Ij"]);
+      const { lastOps } = syncToFixedPoint(world);
+      if (lastOps.length > 0) continue; // a world parked on a conflict has no agreed base to respell
+      const rng = makeRng(seed * 7919);
+      const respelled = new Map<string, "local" | "remote">(); // remoteId -> side
+      for (const rec of [...world.base.values()]) {
+        const roll = rng();
+        if (roll < 0.35 && world.local.has(rec.localPath)) {
+          const next = respell(rec.localPath, rng);
+          const f = world.local.get(rec.localPath)!;
+          world.local.delete(rec.localPath);
+          world.local.set(next, f);
+          respelled.set(rec.remoteId, "local");
+        } else if (roll < 0.6 && world.remote.has(rec.remoteId)) {
+          world.remote.get(rec.remoteId)!.relPath = respell(rec.localPath, rng);
+          respelled.set(rec.remoteId, "remote");
+        }
+      }
+      const v = foldedViews(world);
+      const ops = plan({ local: v.local, remote: v.remote, base: v.base, conflictStrategy: strategy, keyOf: fold });
+      for (const op of ops) {
+        const id = "remoteId" in op ? op.remoteId : "baseRemoteId" in op ? op.baseRemoteId : undefined;
+        const side = id ? respelled.get(id) : undefined;
+        if (side === "local") {
+          assert.equal(op.kind, "move-remote", `seed ${seed} ${strategy}: local respelling planned ${op.kind}`);
+        } else if (side === "remote") {
+          assert.equal(op.kind, "move-local", `seed ${seed} ${strategy}: server respelling planned ${op.kind}`);
+        }
+        assert.ok(op.kind !== "upload-new", `seed ${seed} ${strategy}: a respelled file read as new (${JSON.stringify(op)})`);
+      }
+      // And the rename IS planned: a local respelling reaches the server.
+      for (const [id, side] of respelled) {
+        if (side !== "local") continue;
+        assert.equal(ops.filter((o) => o.kind === "move-remote" && o.remoteId === id).length, 1, `seed ${seed} ${strategy}: local respelling of ${id} not mirrored`);
+      }
+    }
+  }
+});

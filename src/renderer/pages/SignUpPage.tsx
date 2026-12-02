@@ -10,6 +10,7 @@ import { Logo } from "@/components/Logo";
 import { LegalConsent, LegalNotice } from "@/components/LegalNotice";
 import { useAuthDirection } from "@/lib/auth-direction";
 import { useT } from "@/lib/i18n";
+import { computeDeviceSignal } from "@/lib/device-signal";
 import { passwordError as checkPassword } from "@/lib/password-error";
 import { useOnClosedToTray } from "@/lib/use-closed-to-tray";
 
@@ -185,7 +186,12 @@ export function SignUpPage() {
     try {
       // `terms` is required by the endpoint, which records the acceptance
       // against the new user row. Submission is gated on the checkbox above.
-      await api.post("/api/auth/signup", { name, email, password, terms: true });
+      // `device_id` feeds the sign-up cooldown (lib/device-signal.ts).
+      const deviceId = await computeDeviceSignal();
+      await api.post("/api/auth/signup", {
+        name, email, password, terms: true,
+        ...(deviceId ? { device_id: deviceId } : {}),
+      });
       navigate("/verify", { state: { email } });
     } catch (err) {
       // QA TC-009: a request that never got a readable answer used to land in

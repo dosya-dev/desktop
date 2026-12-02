@@ -130,7 +130,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     const { engine, rt, action, abs, files, errors } = await fixture(true);
     await engine.executeActions(rt, [action]);
     expect(await readFile(abs, "utf8")).toBe(localEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(files.get("file").remoteVersion).toBe(1); // record not advanced
     expect(errors.get("report.txt")).toBeUndefined(); // a conflict, not a retry
     await expect(stat(`${abs}.dosya-sync-tmp`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -147,7 +147,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     const { engine, rt, action, abs, files, errors } = await fixture(true, "two-way", "new");
     await engine.executeActions(rt, [action]);
     expect(await readFile(abs, "utf8")).toBe(localEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(files.size).toBe(0); // no record written for bytes we did not place
     expect(errors.get("report.txt")).toBeUndefined();
     await expect(stat(`${abs}.dosya-sync-tmp`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -164,7 +164,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     const { engine, abs, files, errors, remoteFile } = await fixture(true, "pull");
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
     expect(await readFile(abs, "utf8")).toBe(localEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(files.get("file").remoteVersion).toBe(1);
     expect(errors.get("report.txt")).toBeUndefined();
     await expect(stat(`${abs}.dosya-sync-tmp`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -177,7 +177,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     await engine.executeActions(rt, [action]);
     expect(await readFile(abs, "utf8")).toBe(remoteBytes);
     expect(files.get("file").remoteVersion).toBe(2);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBe(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBe(0);
     expect(errors.get("report.txt")).toBeUndefined();
   });
 
@@ -187,7 +187,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     });
     await engine.executeActions(rt, [action]);
     expect(await readFile(abs, "utf8")).toBe(localEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(files.get("file").remoteVersion).toBe(1);
     expect(errors.get("report.txt")).toBeUndefined();
   });
@@ -199,7 +199,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     await engine.executeActions(rt, [action]);
     expect(await readFile(abs, "utf8")).toBe(remoteBytes);
     expect(files.get("file").remoteVersion).toBe(2);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBe(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBe(0);
     expect(errors.get("report.txt")).toBeUndefined();
   });
 
@@ -208,7 +208,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
     expect(await readFile(abs, "utf8")).toBe(remoteBytes);
     expect(files.get("file").remoteVersion).toBe(2);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBe(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBe(0);
   });
 
   it("handleRemoteChanges under last-write-wins replaces a file edited before the poll decided", async () => {
@@ -218,14 +218,14 @@ describe("download-update refuses to overwrite a local edit", () => {
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
     expect(await readFile(abs, "utf8")).toBe(remoteBytes);
     expect(files.get("file").remoteVersion).toBe(2);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBe(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBe(0);
   });
 
   it("handleRemoteChanges under keep-both raises a conflict for a file edited since the last sync and downloads nothing", async () => {
     const { engine, abs, files, errors, remoteFile, client } = await fixture(false, "pull", "update", { editBeforeScan: true });
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
     expect(await readFile(abs, "utf8")).toBe(preScanEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(client.downloadFile).not.toHaveBeenCalled();
     expect(client.downloadFromPresignedUrl).not.toHaveBeenCalled();
     expect(files.get("file").remoteVersion).toBe(1);
@@ -236,7 +236,7 @@ describe("download-update refuses to overwrite a local edit", () => {
     const { engine, abs, files, errors, remoteFile } = await fixture(false, "pull", "new", { untrackedLocal: true });
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
     expect(await readFile(abs, "utf8")).toBe(localEdit);
-    expect(engine.conflicts.length + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
+    expect(engine.conflicts.size + engine.resolveConflict.mock.calls.length).toBeGreaterThan(0);
     expect(files.size).toBe(0);
     expect(errors.get("report.txt")).toBeUndefined();
     await expect(stat(`${abs}.dosya-sync-tmp`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -282,7 +282,7 @@ describe("download-update refuses to overwrite a local edit", () => {
       expect(copy).toBeDefined();
       expect(await readFile(join(root, copy!), "utf8")).toBe(localEdit);
       await expect(stat(abs)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(engine.conflicts.length).toBe(0);
+      expect(engine.conflicts.size).toBe(0);
       // The vacated path is filled by a fresh poll once this run ends.
       expect(triggerNow).toHaveBeenCalled();
     },

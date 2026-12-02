@@ -42,6 +42,15 @@ let installNow: () => void = () => {};
 /** Asked before the install quits the app; see installDownloadedUpdate's confirmQuit. */
 let installQuitGate: ((proceed: () => void) => boolean) | null = null;
 export function setInstallQuitGate(gate: (proceed: () => void) => boolean): void { installQuitGate = gate; }
+/** What clicking the "update ready" notification does (index.ts shows the window). */
+let onReadyNotificationClick: () => void = () => {};
+export function setUpdateNotificationClick(fn: () => void): void { onReadyNotificationClick = fn; }
+/**
+ * The "update ready" notification, held until clicked or closed (a collected
+ * Notification loses its click handler). Only the latest is kept: a newer
+ * download closes and replaces the previous one instead of stacking up.
+ */
+let readyNote: Notification | null = null;
 /** Help/app menu "Check for Updates…". No-op on a store build. */
 export function checkForUpdatesNow(): Promise<void> { return checkNow(); }
 /** "Restart to Update…" once a download is ready. */
@@ -192,7 +201,7 @@ function markStableLaunch(): void {
  * missing, or the real updater - and each returns after registering its set,
  * so the 17 call sites are 8 channels registered once per process.
  */
-export async function initAutoUpdater(gate: IpcGate): Promise<void> {
+export async function initAutoUpdater(gate: IpcGate, opts: { startedHidden?: boolean } = {}): Promise<void> {
   // Always register IPC so the renderer doesn't error in dev mode
   gate.handle("app:get-version", () => app.getVersion());
   gate.handle("updater:get-status", () => updateStatus);
@@ -230,147 +239,190 @@ export async function initAutoUpdater(gate: IpcGate): Promise<void> {
   // After 60s of stable running, clear the crash counter
   setTimeout(() => markStableLaunch(), 60_000);
 
-  try {
-    const { autoUpdater } = await import("electron-updater");
-
-    // Use dosya.dev's own update feed instead of GitHub Releases.
-    // Builds are uploaded to R2 and served via /api/desktop/latest.
-    //
-    // Must be api.dosya.dev, NOT dosya.dev: the apex domain is the Astro
-    // marketing site and serves no /api routes. This was previously pointed at
-    // https://dosya.dev/api/desktop, which meant every update check fetched a
-    // 404 for latest-*.yml and silently reported "no update available" - so
-    // installed clients could never auto-update at all.
-    autoUpdater.setFeedURL({
-      provider: "generic",
-      url: "https://api.dosya.dev/api/desktop",
-    });
-
-    // Electron's quitAndInstall() closes every window before before-quit
-    // fires, and the window close handler hides to the tray unless a quit is
-    // marked. electron-updater reaches the native quitAndInstall() on its own
-    // too, so mark the quit on the native event as well as in installNow.
-    if (process.platform === "darwin" || process.platform === "win32") {
-      nativeUpdater.on("before-quit-for-update", markQuitting);
-      // Electron emits this on macOS from its own quitAndInstall();
-      // electron-updater's BaseUpdater emits it on the same native emitter on
-      // Windows, just before app.quit(). Either way the quit for the install
-      // is now under way.
-      nativeUpdater.on("before-quit-for-update", onQuitForUpdate);
-    }
-
-    autoUpdater.autoDownload = !isCrashLoop;
-    autoUpdater.autoInstallOnAppQuit = !isCrashLoop;
-
-    autoUpdater.on("checking-for-update", () => {
-      broadcastStatus({ state: "checking" });
-    });
-
-    autoUpdater.on("update-available", (info: any) => {
-      console.log("[updater] Update available:", info.version);
-      broadcastStatus({ state: "downloading", percent: 0 });
-    });
-
-    autoUpdater.on("update-not-available", () => {
-      broadcastStatus({ state: "not-available" });
-    });
-
-    autoUpdater.on("download-progress", (progress: any) => {
-      broadcastStatus({ state: "downloading", percent: Math.round(progress.percent) });
-    });
-
-    autoUpdater.on("update-downloaded", (info: any) => {
-      const filePath: string | undefined = info.downloadedFile;
-      broadcastStatus({ state: "ready", version: info.version, filePath });
-
-      const isLinux = process.platform === "linux";
-      new Notification({
-        title: isLinux ? t("updater.notificationTitle.updateDownloaded") : t("updater.notificationTitle.updateReady"),
-        body: isLinux
-          ? t("updater.message.dosyaVersionHasBeenDownloadedReplaceTheCurrentAppImage", { version: info.version })
-          : t("updater.message.dosyaVersionIsReadyToInstallRestartToUpdate", { version: info.version }),
-      }).show();
-    });
-
-    autoUpdater.on("error", (err: Error) => {
-      console.error("[updater] Error:", err.message);
-      broadcastStatus({ state: "error", message: err.message });
-    });
-
-    checkNow = async () => {
-      broadcastStatus({ state: "checking" });
-      try {
-        await autoUpdater.checkForUpdates();
-      } catch (err: any) {
-        broadcastStatus({ state: "error", message: err.message ?? t("updater.error.checkFailed") });
-      }
-    };
-    gate.handle("updater:check", () => checkNow());
-
-    installNow = () =>
-      installDownloadedUpdate(process.platform, {
-        announceInstalling,
-        markQuitting,
-        // isForceRunAfter MUST be true on Windows: false leaves the app closed
-        // after the installer runs, the user double-clicks it mid-install, and
-        // the install breaks (the 2.4.9 story). On macOS electron-updater
-        // ignores both arguments and relaunches per autoRunAppAfterInstall
-        // (default true) - which only ever happened once the window could
-        // actually close, see installDownloadedUpdate.
-        quitAndInstall: () => autoUpdater.quitAndInstall(false, true),
-        // Unsaved text-editor changes: ask before the restart throws them away.
-        confirmQuit: (proceed) => (installQuitGate ? installQuitGate(proceed) : true),
-        showDownloadedFile: () => {
-          const st = updateStatus;
-          if (st.state === "ready" && st.filePath) shell.showItemInFolder(st.filePath);
-        },
+  // electron-updater is ~230 KB of bundled code that nothing needs until the
+  // first check, so it is loaded then (UPDATER_FIRST_CHECK_MS after launch),
+  // or earlier when the user asks for a check. The IPC channels exist from
+  // the start either way.
+  let loading: Promise<UpdaterModule["autoUpdater"] | null> | null = null;
+  const loadUpdater = (): Promise<UpdaterModule["autoUpdater"] | null> => {
+    loading ??= import("electron-updater")
+      .then(({ autoUpdater }) => {
+        setUpUpdater(autoUpdater, isCrashLoop);
+        return autoUpdater;
+      })
+      .catch((err) => {
+        // electron-updater missing from the bundle: checks become no-ops.
+        console.error("[updater] electron-updater could not load:", err?.message ?? err);
+        return null;
       });
-    // Renderer-requested restart into a new build: the main process asks
-    // first (confirm-action.ts). Linux only reveals the downloaded AppImage,
-    // which needs no question. The tray/menu path (installUpdateNow) is main-
-    // originated and unchanged.
-    gate.handle("updater:install", async (event) => {
-      if (process.platform !== "linux") {
-        const st = updateStatus;
-        const version = st.state === "ready" ? st.version : undefined;
-        if (!(await confirmDangerousAction({ kind: "install-update", version }, event.sender))) return;
-      }
-      installNow();
-    });
+    return loading;
+  };
 
-    // On Linux, also expose a dedicated handler to reveal the file
-    gate.handle("updater:show-file", () => {
-      const st = updateStatus;
-      if (st.state === "ready" && st.filePath) {
-        shell.showItemInFolder(st.filePath);
-      }
-    });
-
-    discardStaleShipItState({
-      platform: process.platform,
-      isPackaged: app.isPackaged,
-      cachesDir: join(app.getPath("home"), "Library", "Caches"),
-      uid: process.getuid?.() ?? null,
-      // Fire-and-forget: a non-loaded job answers "Bad request", which is fine.
-      bootoutJob: (target) => void execFile("launchctl", ["bootout", target], () => {}),
-    });
-
-    // Check for updates after a short delay to avoid blocking startup
-    setTimeout(() => {
-      autoUpdater.checkForUpdates().catch(() => {});
-    }, 5_000);
-
-    // Tray-resident machines stay up for weeks; a single check per process
-    // lifetime left them on stale builds indefinitely.
-    if (!isCrashLoop) {
-      setInterval(() => {
-        autoUpdater.checkForUpdates().catch(() => {});
-      }, 4 * 60 * 60 * 1000);
+  checkNow = async () => {
+    broadcastStatus({ state: "checking" });
+    const autoUpdater = await loadUpdater();
+    if (!autoUpdater) {
+      broadcastStatus({ state: "error", message: t("updater.error.checkFailed") });
+      return;
     }
-  } catch {
-    // electron-updater not installed - register no-op handlers
-    gate.handle("updater:check", () => {});
-    gate.handle("updater:install", () => {});
-    gate.handle("updater:show-file", () => {});
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (err: any) {
+      broadcastStatus({ state: "error", message: err.message ?? t("updater.error.checkFailed") });
+    }
+  };
+  gate.handle("updater:check", () => checkNow());
+
+  // Renderer-requested restart into a new build: the main process asks
+  // first (confirm-action.ts). Linux only reveals the downloaded AppImage,
+  // which needs no question. The tray/menu path (installUpdateNow) is main-
+  // originated and unchanged. installNow stays a no-op until the updater
+  // has loaded, which it has by the time anything is downloaded.
+  gate.handle("updater:install", async (event) => {
+    if (process.platform !== "linux") {
+      const st = updateStatus;
+      const version = st.state === "ready" ? st.version : undefined;
+      if (!(await confirmDangerousAction({ kind: "install-update", version }, event.sender))) return;
+    }
+    installNow();
+  });
+
+  // On Linux, also expose a dedicated handler to reveal the file
+  gate.handle("updater:show-file", () => {
+    const st = updateStatus;
+    if (st.state === "ready" && st.filePath) {
+      shell.showItemInFolder(st.filePath);
+    }
+  });
+
+  discardStaleShipItState({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    cachesDir: join(app.getPath("home"), "Library", "Caches"),
+    uid: process.getuid?.() ?? null,
+    // Fire-and-forget: a non-loaded job answers "Bad request", which is fine.
+    bootoutJob: (target) => void execFile("launchctl", ["bootout", target], () => {}),
+  });
+
+  // Check for updates after a short delay to avoid blocking startup. This is
+  // also where electron-updater is first loaded.
+  setTimeout(() => {
+    void loadUpdater().then((autoUpdater) => autoUpdater?.checkForUpdates().catch(() => {}));
+  }, opts.startedHidden ? UPDATER_FIRST_CHECK_HIDDEN_MS : UPDATER_FIRST_CHECK_MS);
+
+  // Tray-resident machines stay up for weeks; a single check per process
+  // lifetime left them on stale builds indefinitely.
+  if (!isCrashLoop) {
+    setInterval(() => {
+      void loadUpdater().then((autoUpdater) => autoUpdater?.checkForUpdates().catch(() => {}));
+    }, 4 * 60 * 60 * 1000);
   }
+}
+
+type UpdaterModule = typeof import("electron-updater");
+
+/** First update check (and the electron-updater load) this long after launch. */
+const UPDATER_FIRST_CHECK_MS = 5_000;
+/**
+ * The same after a hidden login launch: nobody is waiting on the result, and
+ * the first seconds after login are when the machine is busiest starting
+ * everything else.
+ */
+const UPDATER_FIRST_CHECK_HIDDEN_MS = 2 * 60_000;
+
+/** Wire a freshly loaded electron-updater: feed, events, install path. */
+function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: boolean): void {
+  // Use dosya.dev's own update feed instead of GitHub Releases.
+  // Builds are uploaded to R2 and served via /api/desktop/latest.
+  //
+  // Must be api.dosya.dev, NOT dosya.dev: the apex domain is the Astro
+  // marketing site and serves no /api routes. This was previously pointed at
+  // https://dosya.dev/api/desktop, which meant every update check fetched a
+  // 404 for latest-*.yml and silently reported "no update available" - so
+  // installed clients could never auto-update at all.
+  autoUpdater.setFeedURL({
+    provider: "generic",
+    url: "https://api.dosya.dev/api/desktop",
+  });
+
+  // Electron's quitAndInstall() closes every window before before-quit
+  // fires, and the window close handler hides to the tray unless a quit is
+  // marked. electron-updater reaches the native quitAndInstall() on its own
+  // too, so mark the quit on the native event as well as in installNow.
+  if (process.platform === "darwin" || process.platform === "win32") {
+    nativeUpdater.on("before-quit-for-update", markQuitting);
+    // Electron emits this on macOS from its own quitAndInstall();
+    // electron-updater's BaseUpdater emits it on the same native emitter on
+    // Windows, just before app.quit(). Either way the quit for the install
+    // is now under way.
+    nativeUpdater.on("before-quit-for-update", onQuitForUpdate);
+  }
+
+  autoUpdater.autoDownload = !isCrashLoop;
+  autoUpdater.autoInstallOnAppQuit = !isCrashLoop;
+
+  autoUpdater.on("checking-for-update", () => {
+    broadcastStatus({ state: "checking" });
+  });
+
+  autoUpdater.on("update-available", (info: any) => {
+    console.log("[updater] Update available:", info.version);
+    broadcastStatus({ state: "downloading", percent: 0 });
+  });
+
+  autoUpdater.on("update-not-available", () => {
+    broadcastStatus({ state: "not-available" });
+  });
+
+  autoUpdater.on("download-progress", (progress: any) => {
+    broadcastStatus({ state: "downloading", percent: Math.round(progress.percent) });
+  });
+
+  autoUpdater.on("update-downloaded", (info: any) => {
+    const filePath: string | undefined = info.downloadedFile;
+    broadcastStatus({ state: "ready", version: info.version, filePath });
+
+    const isLinux = process.platform === "linux";
+    const note = new Notification({
+      title: isLinux ? t("updater.notificationTitle.updateDownloaded") : t("updater.notificationTitle.updateReady"),
+      body: isLinux
+        ? t("updater.message.dosyaVersionHasBeenDownloadedReplaceTheCurrentAppImage", { version: info.version })
+        : t("updater.message.dosyaVersionIsReadyToInstallRestartToUpdate", { version: info.version }),
+    });
+    const previous = readyNote;
+    readyNote = note;
+    previous?.close();
+    note.on("click", () => {
+      if (readyNote === note) readyNote = null;
+      onReadyNotificationClick();
+    });
+    note.on("close", () => {
+      if (readyNote === note) readyNote = null;
+    });
+    note.show();
+  });
+
+  autoUpdater.on("error", (err: Error) => {
+    console.error("[updater] Error:", err.message);
+    broadcastStatus({ state: "error", message: err.message });
+  });
+
+  installNow = () =>
+    installDownloadedUpdate(process.platform, {
+      announceInstalling,
+      markQuitting,
+      // isForceRunAfter MUST be true on Windows: false leaves the app closed
+      // after the installer runs, the user double-clicks it mid-install, and
+      // the install breaks (the 2.4.9 story). On macOS electron-updater
+      // ignores both arguments and relaunches per autoRunAppAfterInstall
+      // (default true) - which only ever happened once the window could
+      // actually close, see installDownloadedUpdate.
+      quitAndInstall: () => autoUpdater.quitAndInstall(false, true),
+      // Unsaved text-editor changes: ask before the restart throws them away.
+      confirmQuit: (proceed) => (installQuitGate ? installQuitGate(proceed) : true),
+      showDownloadedFile: () => {
+        const st = updateStatus;
+        if (st.state === "ready" && st.filePath) shell.showItemInFolder(st.filePath);
+      },
+    });
 }

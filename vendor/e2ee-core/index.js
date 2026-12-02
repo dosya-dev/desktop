@@ -53270,8 +53270,13 @@ var require_ed448 = __commonJS({
       }
     };
     exports.DecafPoint = (() => {
-      if (!DcfPoint.BASE)
-        DcfPoint.BASE = new DcfPoint(exports.ed448.ExtendedPoint.BASE).multiply(_2n3);
+      if (!Object.getOwnPropertyDescriptor(DcfPoint, "BASE")) {
+        let base;
+        Object.defineProperty(DcfPoint, "BASE", {
+          configurable: true,
+          get: () => base ??= new DcfPoint(exports.ed448.ExtendedPoint.BASE).multiply(_2n3)
+        });
+      }
       if (!DcfPoint.ZERO)
         DcfPoint.ZERO = new DcfPoint(exports.ed448.ExtendedPoint.ZERO);
       return DcfPoint;

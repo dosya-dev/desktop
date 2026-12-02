@@ -30,6 +30,21 @@ export function hashFile(filePath: string): Promise<string> {
 }
 
 /**
+ * MD5 (the engine's content identity) and SHA-256 (what the server stores as
+ * files.content_hash) in ONE read, for checks against the server's record.
+ */
+export function hashFileDigests(filePath: string): Promise<{ md5: string; sha256: string }> {
+  return new Promise((resolve, reject) => {
+    const md5 = createHash("md5");
+    const sha256 = createHash("sha256");
+    const stream = createReadStream(longPath(filePath));
+    stream.on("data", (chunk) => { md5.update(chunk); sha256.update(chunk); });
+    stream.on("end", () => resolve({ md5: md5.digest("hex"), sha256: sha256.digest("hex") }));
+    stream.on("error", reject);
+  });
+}
+
+/**
  * Hash multiple files in parallel (up to `concurrency` at a time).
  * Returns a Map of filePath → hash.
  */

@@ -13,12 +13,25 @@ export function shouldShowOnReady(input: { openedAsHidden: boolean }): boolean {
 }
 
 /**
- * macOS reports a hidden login launch through getLoginItemSettings()
- * (`wasOpenedAsHidden`); Windows has no such flag, so the login item is
- * registered with `--hidden` and the argument is the signal (see ipc.ts).
+ * Whether this launch came from the login item, which the app always
+ * registers to open hidden (ipc.ts passes openAsHidden: true, and --hidden
+ * on Windows): a login launch belongs in the tray.
+ *
+ * - Windows: the login item carries --hidden; the argument is the signal.
+ * - macOS 12 and older: `wasOpenedAsHidden`.
+ * - macOS 13 and up: `wasOpenedAsHidden` is never reported (the login item is
+ *   an SMAppService, which has no "hidden" flag), so `wasOpenedAtLogin`, the
+ *   one login signal Electron still documents there, stands in for it. A
+ *   launch it misses just shows the window, as before.
  */
-export function launchedHidden(input: { argv: readonly string[]; wasOpenedAsHidden: boolean | undefined }): boolean {
+export function launchedHidden(input: {
+  argv: readonly string[];
+  wasOpenedAsHidden: boolean | undefined;
+  wasOpenedAtLogin?: boolean | undefined;
+  platform?: string;
+}): boolean {
   if (input.wasOpenedAsHidden === true) return true;
+  if (input.platform === "darwin" && input.wasOpenedAtLogin === true) return true;
   return input.argv.includes("--hidden");
 }
 

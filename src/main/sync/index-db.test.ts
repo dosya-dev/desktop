@@ -348,3 +348,65 @@ test("1,000 upsertFile calls inside one transaction all land, and a throw rolls 
     db2.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("applyResourceLimits sets the page cache, mmap window and temp store, and can be re-applied", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-limits-"));
+  const db = SyncIndex.open(join(dir, "index.db"));
+  try {
+    db.applyResourceLimits({ cacheKiB: 8 * 1024, mmapBytes: 32 * 1024 * 1024 });
+    let now = db.resourceLimits();
+    assert.equal(now.cacheKiB, 8 * 1024);
+    assert.equal(now.tempStore, 2); // 2 = MEMORY
+    // mmap may be capped by the build's SQLITE_MAX_MMAP_SIZE; never above the ask.
+    assert.ok(now.mmapBytes <= 32 * 1024 * 1024);
+    // Critical pressure: smaller cache, mmap off.
+    db.applyResourceLimits({ cacheKiB: 2 * 1024, mmapBytes: 0 });
+    now = db.resourceLimits();
+    assert.equal(now.cacheKiB, 2 * 1024);
+    assert.equal(now.mmapBytes, 0);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("findHashedFilesBySize returns only hashed rows of that size, capped, through the new indexes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-size-"));
+  let db = SyncIndex.open(join(dir, "index.db"));
+  try {
+    db.upsertFile("p", rec({ remoteId: "a", localPath: "a", localSizeBytes: 500, contentHash: "h1" }));
+    const unhashed = rec({ remoteId: "b", localPath: "b", localSizeBytes: 500 });
+    delete unhashed.contentHash;
+    db.upsertFile("p", unhashed);
+    db.upsertFile("p", rec({ remoteId: "c", localPath: "c", localSizeBytes: 500, contentHash: "h2" }));
+    db.upsertFile("p", rec({ remoteId: "d", localPath: "d", localSizeBytes: 501, contentHash: "h3" }));
+    assert.deepEqual(db.findHashedFilesBySize("p", 500, 10).map((r) => r.remoteId).sort(), ["a", "c"]);
+    assert.equal(db.findHashedFilesBySize("p", 500, 1).length, 1);
+    // Reopening an existing database re-runs the migration idempotently.
+    db.close();
+    db = SyncIndex.open(join(dir, "index.db"));
+    assert.equal(db.getMeta("schema_version"), "9");
+    assert.deepEqual(db.findFilesByContentHash("p", "h3", 501).map((r) => r.remoteId), ["d"]);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("listFilesUnder / listFoldersUnder are prefix range scans that stop at the folder boundary", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-range-"));
+  const db = SyncIndex.open(join(dir, "index.db"));
+  try {
+    const paths = ["docs/a.txt", "docs/sub/b.txt", "docs-old/c.txt", "docs0/d.txt", "docsx.txt", "other/docs/e.txt"];
+    paths.forEach((p, i) => db.upsertFile("p", rec({ remoteId: `f${i}`, localPath: p })));
+    db.upsertFile("q", rec({ remoteId: "g", localPath: "docs/zz.txt" }));
+    assert.deepEqual(db.listFilesUnder("p", "docs").map((r) => r.localPath).sort(), ["docs/a.txt", "docs/sub/b.txt"]);
+    for (const f of ["docs", "docs/sub", "docs-old", "docs0", "other/docs"]) {
+      db.upsertFolder("p", { remoteId: f, remoteName: f, remoteParentId: null, localPath: f, syncedAt: 1 });
+    }
+    assert.deepEqual(db.listFoldersUnder("p", "docs"), ["docs/sub"]);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

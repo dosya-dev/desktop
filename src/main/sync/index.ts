@@ -1,10 +1,10 @@
 import { EventEmitter } from "events";
-import { access, readdir, stat, statfs, unlink, mkdir } from "fs/promises";
+import { access, lstat, readdir, stat, statfs, unlink, mkdir } from "fs/promises";
 import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
 import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, UnsafeSyncPathError } from "./filesystem-safety";
-import { isProtectedName, isRemotePathIgnored } from "./ignore-rules";
+import { isProtectedName, isRemotePathIgnored, isSyncTrashName, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
 import type { SyncIndex, PairMeta } from "./index-db";
 import { migrateJsonStateIfNeeded } from "./index-migrate";
@@ -13,34 +13,45 @@ import { toFileErrorStatus, pendingFileCount, assembleSyncStatus, FILE_ERROR_LIS
 import { plan, filterOpsForMode, type BaseView, type LocalFile, type PlanOp } from "./planner";
 import { Backpressure } from "./async-queue";
 import type { QueuedOp } from "./index-db";
+import { indexPathKey } from "./index-db";
 import { forbiddenSyncRootReason } from "./system-paths";
-import { homedir, tmpdir, hostname } from "os";
-import { RemoteClient, RateLimitError, MaintenanceError, RemoteRefusedError } from "./remote-client";
+import { homedir, tmpdir, hostname, totalmem, cpus } from "os";
+import { RemoteClient, RateLimitError, MaintenanceError, RemoteRefusedError, UploadNotCleanError } from "./remote-client";
 import { directConcurrencyFor } from "./transfer-concurrency";
-import { LocalWatcher, type WatchEvent, shouldIgnoreEntry, ignoreReason } from "./local-watcher";
-import { RemotePoller, type RemoteSnapshot } from "./remote-poller";
-import { reconcile, reconcileRemoteOnly } from "./reconciler";
+import { Semaphore, runPool } from "./pool";
+import { LocalWatcher, MAX_PENDING_EVENTS, MAX_WATCHED_DIRS, MAX_WATCHED_FILES, NATIVE_MAX_RAW_PATHS, NATIVE_MAX_WALK_EVENTS, NATIVE_RESOLVE_PARALLEL, type WatchEvent, shouldIgnoreEntry, ignoreReason } from "./local-watcher";
+import type { MissingDescription } from "./native-watcher";
+import { RemotePoller, SnapshotUnavailableError, TruncatedListingError, type RemoteSnapshot } from "./remote-poller";
+import { SqliteRemoteStore, toListing, isRemoteListing, type ListedFile, type RemoteListing } from "./remote-store";
+import { pullCollisions, pullDelta, pullNotListedCount, pullNotListedPages, pullOutOfStep, type PullBase } from "./pull-plan";
+import { reconcileWindowed, reconcileIncremental, reconcileRemoteOnly, isSyncTempFile, removeStaleSyncTemp, type WindowedIo } from "./reconciler";
 import {
   collectLocalDeletions, deletionDecision, exceedsDeletionThreshold, removeLocalFile,
-  trackedSnapshot, deletionSuppressedNotice, type SuppressionReason,
+  deletionSuppressedNotice, type SuppressionReason, type TrackedSnapshot,
+  HELD_SAMPLE_MAX, heldStillMissing, neverMaterialisedLocally, isAdoptedRecord, DELETION_NOT_SENT_MESSAGE,
+  type LocalDeletionEvent,
 } from "./deletion-guard";
 import { applyDownloadedMtime, expectedVersionFor, isVersionConflict, shouldSendVersionGuard, sourceMtimeSeconds } from "./upload-metadata";
 import { OFFLINE_MESSAGE, isNetworkErrorMessage, isOfflineError } from "./network-errors";
 import {
-  buildRemotePaths, unknownParentError, isUnknownParentError,
+  unknownParentError, isUnknownParentError,
   resolveParentFolderId, missingParentError,
 } from "./remote-paths";
-import { FOLDS_CASE, findCaseCollisions, isCaseCollisionError } from "./case-collisions";
+import { FOLDS_CASE, isCaseCollisionError } from "./case-collisions";
 import { syncDirectory } from "./dir-sync";
-import { hashFile } from "./hash";
+import { syncRootProblem, SyncRootUnavailableError } from "./sync-root-check";
+import { hashFile, hashFileDigests } from "./hash";
 import { chunkFile } from "./chunker";
+import { markRenameCandidates as markRenameCandidatesIn, selectRenameCandidates, pairRenamesAfterWalk } from "./rename-candidates";
 import { blockTrackingApplies, shouldAttemptDelta, deltaIsWorthIt } from "./delta-eligibility";
 import { conflictCopyName, mayAutoKeepBoth, AUTO_KEEP_BOTH_COOLDOWN_MS } from "./conflict-name";
 import { createOpCountCache } from "./op-count-cache";
+import { ConflictStore } from "./conflict-store";
 import type { EnvProvider } from "./env-provider";
 import type { AccessHandle } from "./bookmarks";
 import { createElectronEnv } from "./electron-env";
 import { existsSync } from "fs";
+import { computeBudget, type ResourceBudget } from "../resource-budget";
 import type {
   SyncConfig,
   SyncPair,
@@ -63,55 +74,72 @@ import type {
   ConflictResolution,
 } from "./types";
 
-// ── Concurrency semaphore ───��───────────────────────────────────────
-
-class Semaphore {
-  private queue: (() => void)[] = [];
-  private active = 0;
-  constructor(private max: number) {}
-
-  async acquire(): Promise<void> {
-    if (this.active < this.max) {
-      this.active++;
-      return;
-    }
-    return new Promise<void>((r) => this.queue.push(r));
-  }
-
-  release(): void {
-    this.active--;
-    const next = this.queue.shift();
-    if (next) {
-      this.active++;
-      next();
-    }
-  }
-
-  updateMax(newMax: number): void {
-    this.max = newMax;
-    while (this.active < this.max && this.queue.length > 0) {
-      this.active++;
-      this.queue.shift()!();
-    }
-  }
-}
-
 // ── Constants ───────��────────────────────────────────���──────────────
 
 const RECENT_DOWNLOAD_TTL_MS = 120_000; // suppress watcher events for 2 min after download (large files can take >10s)
 const SESSION_RECOVERY_MS = 30_000; // check for session recovery every 30s
-/** Scanner stops enqueueing at this depth and resumes once drained to LOW. */
-const OPS_QUEUE_HIGH_WATER = 20_000;
-const OPS_QUEUE_LOW_WATER = 5_000;
 /** Ops claimed per drain cycle. */
 const OPS_BATCH = 200;
 /** Completed ops are kept this long for resume clarity, then swept. */
-const OPS_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const OPS_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** How often a running engine sweeps them (it used to happen only at start). */
+const OPS_SWEEP_EVERY_MS = 60 * 60 * 1000;
 /** Files given a content hash per idle pass. Bounded so it never competes. */
 const HASH_BACKFILL_BATCH = 500;
 const MAX_FILE_RETRIES = 5; // max retry attempts per persistently failing file
+/** A ledger row not attempted for this long is dropped (pruneStaleErrors). */
+const ERROR_PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Immediate re-sends of an upload the server committed while the file was still changing. */
+const UNCLEAN_UPLOAD_RETRIES = 2;
+/** tryDeltaUpload's answer when a pause or stop interrupted it: do not upload at all. */
+const DELTA_STOPPED = Symbol("delta-stopped");
+/** Index meta key prefix: this pair's first sync after a folder move runs keep-both. */
+const KEEP_BOTH_UNTIL_SYNCED = "keep_both_until_synced:";
 /** Rescan interval when live watching was abandoned (tree too big - EMFILE). */
-const DEGRADED_RESCAN_MS = 10 * 60 * 1000;
+const DEGRADED_RESCAN_MS = 15 * 60 * 1000;
+
+// Two-way incremental planning (reconcileIncremental).
+/** Safety walk of the whole tree even when nothing says it is needed. */
+const TWO_WAY_SAFETY_FULL_MS = 6 * 60 * 60 * 1000;
+/**
+ * How long to wait before the next full walk of a tree nobody watches live
+ * (a degraded watcher), push and two-way alike. 15 minutes, doubling with
+ * each walk to an hour while the app is visible; two hours while hidden.
+ * A degraded tree is a big one: a walk every five minutes was a steady
+ * share of a core spent finding nothing.
+ */
+export function unwatchedWalkIntervalMs(walksSoFar: number, visible: boolean): number {
+  if (!visible) return 2 * 60 * 60 * 1000;
+  return Math.min(DEGRADED_RESCAN_MS * 2 ** Math.max(0, Math.min(walksSoFar, 8)), 60 * 60 * 1000);
+}
+/** Pull modes: a full out-of-step selection at least every this many passes. */
+const PULL_FULL_SELECTION_EVERY = 20;
+/** Pull modes: a change set larger than this is selected in full instead. */
+const PULL_MAX_DELTA_CHANGES = 5_000;
+
+/** After a full walk withheld deletions, walk again this soon. */
+const TWO_WAY_RETRY_FULL_MS = 5 * 60 * 1000;
+/** More pending watcher paths than this: walk instead of planning each (by device tier). */
+const TWO_WAY_MAX_PENDING_PATHS = { standard: 20_000, low: 8_000 } as const;
+/** More remote changes than this: walk instead of planning each (by device tier). */
+const TWO_WAY_MAX_REMOTE_CHANGES = { standard: 20_000, low: 8_000 } as const;
+/** Push walk: rename candidates held until the walk ends (by device tier). */
+const MAX_HELD_RENAME_CANDIDATES = { standard: 20_000, low: 8_000 } as const;
+
+/** Why live watching stopped, for the Activity log. */
+function degradedWatchCause(reason?: string): string {
+  if (reason === "watch-errors") return "Live folder watching kept failing";
+  if (reason === "dir-cap") return "Folder has more subfolders than live watching allows";
+  if (reason === "file-cap") return "Folder has more files than live watching allows";
+  return "Folder too large to watch live";
+}
+
+/** Why live watching stopped, for the notice on the Sync page. */
+function degradedWatchNotice(reason?: string): string {
+  if (reason === "watch-errors") return "This computer stopped reporting changes in this folder.";
+  if (reason === "file-cap") return "This folder has too many files to watch live.";
+  return "This folder has too many subfolders to watch live.";
+}
 
 /**
  * Whether an upload failure is worth giving up on immediately, or should be
@@ -182,6 +210,15 @@ interface PairRuntime {
   /** A pull-mode keep-both vacated a path during a run; poll again when the
    *  run ends so the server copy lands there. */
   repollAfterSync?: boolean;
+  /** Pull modes: the newest snapshot that arrived while a run was in
+   *  flight. Applied as soon as that run ends instead of being dropped. */
+  remotePending?: RemoteSnapshot | SqliteRemoteStore | null;
+  /**
+   * Pull modes: whether the next pass may plan from the store's change set
+   * (see handleRemoteChanges). lastGen is the full listing the last
+   * successful full selection saw; needsFull is set by any failed pass.
+   */
+  pullPlan?: { lastGen: number; deltaPasses: number; needsFull: boolean };
   /** Download batches still collecting landings, so stop() can flush them. */
   pendingLanded?: Set<LandedBatch>;
   queuedSync: boolean;
@@ -195,6 +232,8 @@ interface PairRuntime {
   rateLimitResumeTimer: ReturnType<typeof setTimeout> | null;
   /** Periodic rescan timer used when the watcher degraded (tree too large). */
   rescanTimer: ReturnType<typeof setInterval> | null;
+  /** Full walks since live watching stopped; spaces the next one out. */
+  unwatchedWalks?: number;
   /** Non-fatal conditions surfaced to the UI, keyed by kind so a repeating
    *  condition updates its notice instead of stacking duplicates. */
   notices: Map<SyncNotice["kind"], SyncNotice>;
@@ -223,8 +262,24 @@ interface PairRuntime {
   scannedFolders: number;
   /** Human-readable status text. */
   statusText: string;
-  /** True if the watcher has detected local changes since the last reconcile. */
+  /**
+   * True when the next two-way reconcile must walk the whole tree: at start,
+   * after "Sync now", resume, a watcher overflow or degradation, a failed
+   * cycle. Watcher batches no longer set it; they fill pendingPaths instead.
+   */
   localDirty: boolean;
+  /**
+   * Two-way: paths the watcher reported since the last plan that consumed
+   * them (relative path -> true for a folder whose subtree is in scope).
+   * Planned incrementally (reconcileIncremental) instead of by a full walk.
+   */
+  pendingPaths?: Map<string, boolean>;
+  /** Two-way: a full plan withheld deletions; walk again from this time. */
+  retryFullAt?: number;
+  /** Two-way: the last full walk could not read everything. */
+  lastFullScanIncomplete?: boolean;
+  /** Two-way: the once-per-session safety walk while hidden was spent. */
+  hiddenSafetyScanDone?: boolean;
   /** Timestamp of the last full local scan (for periodic consistency checks). */
   lastFullLocalScanAt: number;
   /** When the current sync cycle began (prep phases included). 0 when idle. */
@@ -236,17 +291,58 @@ interface PairRuntime {
 }
 
 /** A held local deletion: what would be removed from the cloud on confirm. */
+/** Files per window of a two-way full plan, by device tier (see fullPlanWindow). */
+const FULL_PLAN_WINDOW = { standard: 50_000, low: 20_000 } as const;
+
 interface PendingDeletion {
-  files: { remoteId: string; localPath: string }[];
-  /** Tracked folder rel paths under the deleted trees, dropped with the files. */
-  folders: string[];
+  /** Files the user is asked about: the count shown. */
+  count: number;
+  /** The first HELD_SAMPLE_MAX of them, for display only. */
+  sample: { remoteId: string; localPath: string }[];
   heldAt: number;
+  /**
+   * The exact set lives in the index's held_deletions table, written when
+   * the hold is made; confirm deletes only rows of it that are still
+   * missing. Never re-derived from folders: a folder holds rows the user
+   * never deleted (downloads that never happened), and re-deriving swept
+   * them in.
+   */
 }
 
 /** One file the push scan queued for upload. */
-type UploadEntry = { absPath: string; relPath: string; isNew: boolean; sizeBytes: number };
+type UploadEntry = {
+  absPath: string; relPath: string; isNew: boolean; sizeBytes: number;
+  /** A server file this upload replaces although no base record ties the two
+   *  (a manifest-skipped name whose bytes did not match), and the version
+   *  read from the server for its guard. */
+  existingFileId?: string;
+  expectedVersion?: number | null;
+};
 /** A tracked file whose mtime changed but size didn't - hash to decide. */
 type NeedsHashEntry = { absPath: string; relPath: string; sizeBytes: number; record: import("./types").SyncFileRecord };
+
+/** The relative path a step-5 action is about, for its ledger row. */
+function actionRelPath(root: string, action: SyncAction): string | null {
+  switch (action.type) {
+    case "move-local": return toRelPath(root, action.newLocalPath);
+    case "move-remote": return toRelPath(root, action.newLocalPath);
+    case "delete-local": return action.record.localPath;
+    case "delete-remote": return action.record.localPath;
+    case "conflict": return toRelPath(root, action.conflict.localPath);
+    default: return null;
+  }
+}
+
+function actionLabel(type: SyncAction["type"]): string {
+  switch (type) {
+    case "move-local": return "Moving the local file";
+    case "move-remote": return "Renaming on the server";
+    case "delete-local": return "Removing the local file";
+    case "delete-remote": return "Deleting on the server";
+    case "conflict": return "Keeping both versions";
+    default: return "Sync";
+  }
+}
 
 /**
  * Helper: check if an error is a rate limit error.
@@ -288,7 +384,7 @@ export class SyncEngine extends EventEmitter {
   private runtimes = new Map<string, PairRuntime>();
   private activeTransfers = new Set<ActiveTransfer>();
   private started = false;
-  private conflicts: SyncConflict[] = [];
+  private conflicts = new ConflictStore();
   /** When each "pairId\0localPath" was last kept-both automatically. A path
    *  that comes straight back as a conflict is left for the user (see
    *  mayAutoKeepBoth) instead of being copied on every cycle. */
@@ -310,6 +406,10 @@ export class SyncEngine extends EventEmitter {
 
   /** Limits concurrent uploads/downloads across all pairs. */
   private transferSemaphore: Semaphore;
+  /** Live resource ceilings from main (resource-budget.ts). Starts from this machine's own facts. */
+  /** Whether the app window is visible (the two-way safety walk waits while hidden). */
+  private appVisible = true;
+  protected budget: ResourceBudget = computeBudget({ totalMemBytes: totalmem(), cpuCount: cpus().length });
 
   /** Periodic timer to recover pairs stuck in SESSION_EXPIRED or RATE_LIMITED error. */
   private recoveryTimer: ReturnType<typeof setInterval> | null = null;
@@ -372,7 +472,46 @@ export class SyncEngine extends EventEmitter {
    * directConcurrencyFor per chunk to run tiny-file chunks deeper.
    */
   private directTransferConcurrency(): number {
-    return directConcurrencyFor(this.config?.maxConcurrentTransfers || 3, Number.POSITIVE_INFINITY);
+    return directConcurrencyFor(this.transferLimit(), Number.POSITIVE_INFINITY);
+  }
+
+  /**
+   * Transfers allowed at once: the user's setting, never above the resource
+   * budget's ceiling. Every transfer path sizes itself from this (the
+   * semaphore, the presigned worker pools, the large-file workers), so a
+   * budget pushed under memory pressure narrows all of them together.
+   */
+  private transferLimit(): number {
+    const user = this.config?.maxConcurrentTransfers || 3;
+    const ceiling = this.budget.transferCeiling >= 1 ? Math.floor(this.budget.transferCeiling) : 1;
+    return Math.max(1, Math.min(user, ceiling));
+  }
+
+  /**
+   * Files (tracked + listed) a two-way full plan takes per window
+   * (reconcileWindowed): the walk's and the planner's memory follow this,
+   * not the tree. A tree within it is planned in one walk, as before.
+   */
+  private fullPlanWindow(): number {
+    return FULL_PLAN_WINDOW[this.budget.tier];
+  }
+
+  /** The index reads a windowed full plan makes. */
+  private windowIo(rt: PairRuntime): WindowedIo {
+    const pairId = rt.pair.id;
+    return {
+      baseAtKey: (key) => this.index.listFilesAtPath(pairId, key),
+      baseUnder: (dir) => this.index.listFilesUnder(pairId, dir),
+      baseFoldersUnder: (dir) => this.index.listFoldersUnder(pairId, dir),
+      basePathsUnder: (dir) => this.index.iterRelPathsUnder(pairId, dir),
+      baseAtKeys: (keys) => this.index.listFilesAtPathKeys(pairId, keys),
+      baseByIds: (ids) => this.index.getFilesByIds(pairId, ids),
+    };
+  }
+
+  /** Concurrent whole-file hash reads, from the budget. */
+  private hashConcurrency(): number {
+    return Math.max(1, Math.floor(this.budget.hashConcurrency) || 1);
   }
 
   // ── Write-through persistence ─────────────────────────────────────
@@ -389,7 +528,25 @@ export class SyncEngine extends EventEmitter {
 
   /** The process-wide index. Lazily resolved so construction order is free. */
   private get index(): SyncIndex {
-    return openSyncIndex();
+    const idx = openSyncIndex();
+    // The connection is opened lazily (and reopened after a close), so the
+    // budget's SQLite limits are applied the first time each one is seen.
+    if (idx !== this.limitedIndex) {
+      this.limitedIndex = idx;
+      this.applyIndexLimits(idx);
+    }
+    return idx;
+  }
+  private limitedIndex: SyncIndex | null = null;
+
+  private applyIndexLimits(idx: SyncIndex): void {
+    try {
+      idx.applyResourceLimits({ cacheKiB: this.budget.sqliteCacheKiB, mmapBytes: this.budget.sqliteMmapBytes });
+    } catch (err) {
+      // A connection that refuses a PRAGMA keeps SQLite's own defaults,
+      // which are smaller than any budget; sync carries on.
+      this.logSwallowed("apply SQLite limits", err);
+    }
   }
 
   private putFile(rt: PairRuntime, record: SyncFileRecord): void {
@@ -429,10 +586,35 @@ export class SyncEngine extends EventEmitter {
       const names = group.map((g) => `"${g.relPath}"`).join(" and ");
       const message = `${names} differ only by letter case. This device cannot keep both, so neither is synced until one of them is renamed on the web.`;
       for (const g of group) {
-        this.putError(rt, { filePath: g.relPath, error: message, retryCount: 0, lastAttemptAt: Date.now(), permanent: true });
+        this.putError(rt, { filePath: g.relPath, error: message, retryCount: 0, lastAttemptAt: Date.now(), permanent: true, kind: "case-collision" });
       }
       this.log(rt.pair.id, message);
     }
+  }
+
+  /**
+   * The deletion gate kept a cloud copy (neverMaterialisedLocally): say so
+   * where the Sync page lists failed files, once. The row keeps the open
+   * error's kind and last attempt time, so the gate's reason is unchanged
+   * and the 7-day prune still retires it; with no open error the reason was
+   * an adopted row, and "deletion-held" adds no protection of its own.
+   */
+  private recordDeletionNotSent(rt: PairRuntime, relPath: string, openErr: SyncFileError | undefined): void {
+    if (openErr?.error === DELETION_NOT_SENT_MESSAGE) return;
+    this.putError(rt, {
+      filePath: relPath,
+      error: DELETION_NOT_SENT_MESSAGE,
+      retryCount: openErr?.retryCount ?? 0,
+      lastAttemptAt: openErr?.lastAttemptAt ?? Date.now(),
+      permanent: openErr?.permanent ?? false,
+      ...(openErr ? (openErr.kind ? { kind: openErr.kind } : {}) : { kind: "deletion-held" as const }),
+    });
+    this.log(rt.pair.id, `Kept "${relPath}" on the server - it was never fully downloaded to this computer, so it was not deleted there`);
+  }
+
+  /** Drop ledger rows not attempted for 7 days (both modes, every pass). */
+  private pruneStaleErrors(rt: PairRuntime): void {
+    this.index.pruneErrors(rt.pair.id, Date.now() - ERROR_PRUNE_AGE_MS);
   }
 
   private dropError(rt: PairRuntime, relPath: string): void {
@@ -454,6 +636,7 @@ export class SyncEngine extends EventEmitter {
       retryCount: (existing?.retryCount ?? 0) + 1,
       lastAttemptAt: Date.now(),
       permanent: isPermissionRefusal(err) || isPermanentUploadError(message),
+      kind: "refusal",
     });
     console.error(`[sync] ${what} refused for ${relPath}: ${message}`);
     this.log(rt.pair.id, `Could not ${what.toLowerCase()} "${relPath}" on the server: ${message}`);
@@ -493,7 +676,9 @@ export class SyncEngine extends EventEmitter {
   private backpressure(rt: PairRuntime): Backpressure {
     let bp = this.backpressures.get(rt.pair.id);
     if (!bp) {
-      bp = new Backpressure({ high: OPS_QUEUE_HIGH_WATER, low: OPS_QUEUE_LOW_WATER });
+      // The scanner stops enqueueing at the budget's high mark and resumes
+      // once drained to its low mark; setResourceBudget moves both live.
+      bp = new Backpressure({ high: this.budget.opsHighWater, low: this.budget.opsLowWater });
       this.backpressures.set(rt.pair.id, bp);
     }
     return bp;
@@ -513,11 +698,40 @@ export class SyncEngine extends EventEmitter {
       files: () => idx.iterFiles(pairId),
       folderByPath: (key) => idx.getFolder(pairId, key),
       folders: () => idx.iterFolders(pairId),
+      filesByContent: (hash, size) => idx.findFilesByContentHash(pairId, hash, size),
+      count: () => idx.countFiles(pairId),
     };
+  }
+
+  /**
+   * baseViewFor, with path lookups answered from rows already read for a
+   * window (every row at each of its keys); other keys still go to the index.
+   */
+  private baseViewWithRows(rt: PairRuntime, rowsAt: Map<string, SyncFileRecord[]>): BaseView {
+    const view = this.baseViewFor(rt);
+    return {
+      ...view,
+      fileByPath: (key) => {
+        const k = indexPathKey(key);
+        return rowsAt.has(k) ? rowsAt.get(k)![0] : view.fileByPath(key);
+      },
+    };
+  }
+
+  private groupByKey(rows: SyncFileRecord[]): Map<string, SyncFileRecord[]> {
+    const out = new Map<string, SyncFileRecord[]>();
+    for (const r of rows) {
+      const k = indexPathKey(r.localPath);
+      const list = out.get(k);
+      if (list) list.push(r); else out.set(k, [r]);
+    }
+    return out;
   }
 
   /** Update pair-level markers in both the working copy and the index. */
   private putPairMeta(rt: PairRuntime, meta: Partial<PairMeta>): void {
+    // A completed full sync ends a reset pair's keep-both first sync.
+    if (meta.lastFullSyncAt !== undefined) this.endFirstSyncKeepBoth(rt);
     if (meta.lastRemotePollAt !== undefined) rt.state.lastRemotePollAt = meta.lastRemotePollAt;
     if (meta.lastFullSyncAt !== undefined) rt.state.lastFullSyncAt = meta.lastFullSyncAt;
     if (meta.rootFolderCreated !== undefined) rt.state.rootFolderCreated = meta.rootFolderCreated;
@@ -539,7 +753,7 @@ export class SyncEngine extends EventEmitter {
     // file under it.
     if (env.userDataDir) setSyncDataDir(env.userDataDir);
     this.client = new RemoteClient(apiBase, env);
-    this.transferSemaphore = new Semaphore(3);
+    this.transferSemaphore = new Semaphore(this.transferLimit());
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
@@ -572,6 +786,13 @@ export class SyncEngine extends EventEmitter {
     // (the 2026-08-20 crash left an empty Sync tab that still refused
     // re-adding the folder because only the duplicate check saw the config).
     this.config = await loadConfig();
+    // Remote listings of pairs that no longer exist (an older build's
+    // deletePair did not know the remote tables). A cache, so dropping is safe.
+    try {
+      this.index.pruneRemoteListings(this.config.pairs.map((p) => p.id));
+    } catch (err) {
+      console.error("[sync] Could not prune stale remote listings:", err);
+    }
 
     // A timed pause ("snooze") persists its deadline. Expired while the app
     // was closed → clear it; still in the future → re-arm the auto-resume a
@@ -601,7 +822,7 @@ export class SyncEngine extends EventEmitter {
     }
 
     this.started = true;
-    this.transferSemaphore.updateMax(this.config.maxConcurrentTransfers || 3);
+    this.transferSemaphore.updateMax(this.transferLimit());
     this.client.setBandwidthLimits(this.config.maxUploadBytesPerSec || 0, this.config.maxDownloadBytesPerSec || 0);
 
     // Detect account switch: fetch current user ID and compare to stored config.
@@ -633,24 +854,15 @@ export class SyncEngine extends EventEmitter {
       // API call failed - continue with existing config (user might be offline)
     }
 
-    // Start session recovery loop
-    this.recoveryTimer = setInterval(() => this.checkRecovery(), SESSION_RECOVERY_MS);
-
-    // Periodically evict stale entries from recentDownloads to prevent unbounded growth
-    this.recentDownloadsCleanupTimer = setInterval(() => {
-      const now = Date.now();
-      for (const [path, ts] of this.recentDownloads) {
-        if (now - ts > RECENT_DOWNLOAD_TTL_MS) this.recentDownloads.delete(path);
-      }
-    }, 5 * 60 * 1000); // every 5 minutes
+    // The recovery tick and the recentDownloads sweep only matter while a pair
+    // runs; armIdleTimers starts them with the first runtime and stops them
+    // with the last, so an engine with no pairs never wakes up on its own.
+    this.armIdleTimers();
 
     // Completed ops are kept briefly so a resume can show what happened, then
     // dropped - without this the table grows forever.
-    try {
-      this.index.sweepDoneOps(Date.now() - OPS_RETENTION_MS);
-    } catch (err: any) {
-      console.error("[sync] Ops sweep failed:", err?.message ?? err);
-    }
+    this.lastOpsSweepAt = 0;
+    this.maybeSweepDoneOps();
 
     for (const pair of this.config.pairs) {
       // Anything left "running" belongs to a process that is gone. Return it
@@ -748,9 +960,10 @@ export class SyncEngine extends EventEmitter {
     }
     this.runtimes.clear();
     this.activeTransfers.clear();
-    this.conflicts = [];
+    this.conflicts.clear();
     this.pendingSyncFlagIds = [];
     this.recentDownloads.clear();
+    this.blockQueue.clear();
     this.opCounts.clear();
     try { this.emitStatus(); } catch {}
   }
@@ -761,6 +974,33 @@ export class SyncEngine extends EventEmitter {
   }
 
   // ── Session & rate-limit recovery ────────────────────────────────
+
+  /** Start the 30s recovery tick and the 5-minute recentDownloads sweep while
+   *  at least one pair runtime exists; stop both when the last one goes. */
+  private armIdleTimers(): void {
+    const want = this.started && this.runtimes.size > 0;
+    if (want && !this.recoveryTimer) {
+      this.recoveryTimer = setInterval(() => this.checkRecovery(), SESSION_RECOVERY_MS);
+    }
+    if (want && !this.recentDownloadsCleanupTimer) {
+      this.recentDownloadsCleanupTimer = setInterval(() => {
+        const now = Date.now();
+        for (const [path, ts] of this.recentDownloads) {
+          if (now - ts > RECENT_DOWNLOAD_TTL_MS) this.recentDownloads.delete(path);
+        }
+      }, 5 * 60 * 1000);
+    }
+    if (!want) {
+      if (this.recoveryTimer) {
+        clearInterval(this.recoveryTimer);
+        this.recoveryTimer = null;
+      }
+      if (this.recentDownloadsCleanupTimer) {
+        clearInterval(this.recentDownloadsCleanupTimer);
+        this.recentDownloadsCleanupTimer = null;
+      }
+    }
+  }
 
   private async checkRecovery(): Promise<void> {
     for (const [pairId, rt] of this.runtimes) {
@@ -930,9 +1170,22 @@ export class SyncEngine extends EventEmitter {
     this.leaveOffline(rt); // also clears the engine-level maintenance flag
     rt.watcher?.start();
     rt.poller?.start();
+    this.catchUpAfterGap(rt);
+  }
+
+  /**
+   * After a stretch nobody watched (recovery, rate-limit expiry, resume):
+   * two-way plans one full walk through the poller, as "Sync now" does.
+   * It used to run push's scan-and-upload first and then that walk too,
+   * two passes over the tree. Push modes rescan as before.
+   */
+  private catchUpAfterGap(rt: PairRuntime): void {
     const mode = rt.pair.syncMode || "push-safe";
-    if (["two-way", "push", "push-safe"].includes(mode)) {
-      this.runInitialScan(pairId);
+    if (mode === "two-way" && rt.poller) {
+      rt.localDirty = true;
+      rt.poller.triggerNow();
+    } else if (["two-way", "push", "push-safe"].includes(mode)) {
+      this.runInitialScan(rt.pair.id);
     }
   }
 
@@ -1005,6 +1258,10 @@ export class SyncEngine extends EventEmitter {
     const resumeInSec = Math.ceil(retryAfterMs / 1000);
     rt.status = "rate-limited";
     rt.errorMessage = `Rate limit reached. Resuming in ${resumeInSec}s.`;
+    // Stopping the watcher drops its debounced events and nothing watches
+    // until the resume: the first two-way plan after it walks the tree.
+    // (Push modes rescan on resume below.)
+    rt.localDirty = true;
     await rt.watcher?.stop();
     rt.poller?.stop();
     rt.syncing = false;
@@ -1021,10 +1278,7 @@ export class SyncEngine extends EventEmitter {
       rt.watcher?.start();
       rt.poller?.start();
       this.emitStatus();
-      const mode = rt.pair.syncMode || "push-safe";
-      if (["two-way", "push", "push-safe"].includes(mode)) {
-        this.runInitialScan(rt.pair.id);
-      }
+      this.catchUpAfterGap(rt);
     }, retryAfterMs + 1000); // +1s buffer
   }
 
@@ -1084,21 +1338,163 @@ export class SyncEngine extends EventEmitter {
   // ── Local removal (trash first) ───────────────────────────────────
 
   /**
-   * Remove a local file the plan says is gone on the server. Trash first so a
-   * wrong decision is recoverable; unlink only when the trash refuses. The
-   * trash call is the env's (shell.trashItem in-process, a host RPC in the
-   * utility process); the unlink gets the long-path form Windows needs.
+   * Remove a local file the plan says is gone on the server. The OS trash
+   * first so a wrong decision is recoverable; when the trash refuses, the
+   * sync root's own trash folder (SYNC_TRASH_DIR) - never a permanent unlink,
+   * see deletion-guard.ts removeLocalFile for why. The trash call is the
+   * env's (shell.trashItem in-process, a host RPC in the utility process).
    */
-  private async removeLocalFile(rt: PairRuntime, absPath: string): Promise<"trashed" | "unlinked" | "missing"> {
+  private async removeLocalFile(rt: PairRuntime, absPath: string): Promise<"trashed" | "quarantined" | "missing"> {
     const relPath = toRelPath(rt.pair.localPath, absPath);
     const safePath = await prepareSafeSyncPath(rt.pair.localPath, relPath, {
       kind: "file", createParents: false, allowMissingParents: true,
     });
     if (safePath === null) return "missing";
-    return removeLocalFile(safePath, {
+    const how = await removeLocalFile(safePath, {
       trash: (p) => this.env.trashItem(p),
-      unlink: (p) => unlink(longPath(p)),
+      quarantine: (p) => this.quarantineLocalFile(rt, p, relPath),
     });
+    if (how === "quarantined") {
+      this.addNotice(rt, "sync-trash",
+        `Files removed from the cloud could not go to this computer's trash, so they were moved to the "${SYNC_TRASH_DIR}" folder inside this sync folder. Delete them from there once you are sure.`);
+      this.log(rt.pair.id, `Moved "${relPath}" to ${SYNC_TRASH_DIR} (the system trash refused it)`);
+    }
+    return how;
+  }
+
+  /**
+   * Look at a tracked file right before a server deletion removes it. The
+   * path is resolved through the same safety check removal uses first, so a
+   * path that crosses a symlink is refused (and ledgered) before anything is
+   * read through it; then the file is compared with its record.
+   */
+  /**
+   * Whether nothing is at this path any more, asked right before a server
+   * delete. Only a clean ENOENT / ENOTDIR counts as gone (unreadable is
+   * not), plus a symlink, which the scanner never syncs either, so the
+   * plan and this check agree and the same delete is not re-planned forever.
+   */
+  private async provenAbsent(rt: PairRuntime, relPath: string): Promise<boolean> {
+    return lstat(longPath(join(rt.pair.localPath, relPath))).then(
+      (s) => s.isSymbolicLink(),
+      (err: NodeJS.ErrnoException) => err?.code === "ENOENT" || err?.code === "ENOTDIR",
+    );
+  }
+
+  /**
+   * Whether the path, or a folder on the way down to it from the root, is
+   * a symlink. A missing segment answers false: the caller's own stat
+   * reports that.
+   */
+  private async crossesSymlink(root: string, relPath: string): Promise<boolean> {
+    let cur = root;
+    for (const seg of relPath.split("/").filter(Boolean)) {
+      cur = join(cur, seg);
+      const st = await lstat(longPath(cur)).catch(() => null);
+      if (!st) return false;
+      if (st.isSymbolicLink()) return true;
+    }
+    return false;
+  }
+
+  /** How long a batch with deletions waits before re-checking them. Tests shorten it. */
+  private unlinkSettleMs = 1500;
+
+  /**
+   * The spelling the disk holds for a path, segment by segment (a case-
+   * folding disk answers stat for any spelling). null when a segment is
+   * not found or a directory cannot be listed.
+   */
+  private async diskSpelling(root: string, relPath: string): Promise<string | null> {
+    let dir = root;
+    const out: string[] = [];
+    for (const seg of relPath.split("/").filter(Boolean)) {
+      const names = await readdir(longPath(dir)).catch(() => null);
+      if (!names) return null;
+      const want = pathKey(seg);
+      const exact = names.find((n) => n === seg) ?? names.find((n) => pathKey(n) === want);
+      if (exact === undefined) return null;
+      out.push(exact);
+      dir = join(dir, exact);
+    }
+    return out.join("/");
+  }
+
+  /**
+   * A watcher unlink whose path is still there under another spelling of
+   * its NAME (Foo.txt -> foo.txt on a case-folding disk): rename the server
+   * copy and move the record, never delete. Returns true when it handled
+   * the path. A spelling change in a parent folder is one folder on this
+   * disk; the file itself needs nothing and is left to the change path.
+   */
+  private async applyCaseOnlyRename(rt: PairRuntime, relPath: string): Promise<boolean> {
+    if (!FOLDS_CASE) return false;
+    const found = this.lookupByPath(rt, relPath);
+    if (!found) return false;
+    const onDisk = await this.diskSpelling(rt.pair.localPath, relPath);
+    if (!onDisk || onDisk === found.record.localPath) return false;
+    const parentOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf("/")));
+    const newName = onDisk.split("/").pop()!;
+    const oldName = found.record.localPath.split("/").pop()!;
+    if (newName === oldName || parentOf(onDisk) !== parentOf(found.record.localPath)) return false;
+    if (this.index.getError(rt.pair.id, onDisk)?.permanent) return true;
+    try {
+      await this.client.renameFile(found.remoteId, newName);
+    } catch (err: any) {
+      if (err?.message === "SESSION_EXPIRED" || isRateLimitError(err)) throw err;
+      this.recordRemoteRefusal(rt, onDisk, "Rename", err);
+      return true;
+    }
+    await this.recordRenamedRecord(rt, found.record, onDisk, newName, found.record.remoteFolderId);
+    this.dropError(rt, found.record.localPath);
+    this.log(rt.pair.id, `Renamed "${found.record.localPath}" to "${onDisk}" on the server`);
+    return true;
+  }
+
+  private async checkBeforeLocalDelete(
+    rt: PairRuntime, record: SyncFileRecord,
+  ): Promise<"missing" | "unchanged" | "changed" | "unreadable" | "unsafe"> {
+    let safePath: string | null;
+    try {
+      safePath = await prepareSafeSyncPath(rt.pair.localPath, record.localPath, {
+        kind: "file", createParents: false, allowMissingParents: true,
+      });
+    } catch (error) {
+      this.recordLocalDeletionFailure(rt, record.localPath, error);
+      return "unsafe";
+    }
+    if (safePath === null) return "missing";
+    const current = await stat(longPath(safePath)).then(
+      (st) => ({ st, ok: true as const }),
+      (err: NodeJS.ErrnoException) => ({ st: null, ok: err?.code === "ENOENT" }),
+    );
+    if (!current.ok) return "unreadable";
+    if (!current.st) return "missing";
+    return localMatchesRecord(current.st, record) ? "unchanged" : "changed";
+  }
+
+  /**
+   * Move a file into <sync root>/.dosya-trash/<its relative path>, never
+   * replacing anything already there (a numbered name is picked instead).
+   * Same volume as the file, so this is a rename: no bytes are copied.
+   */
+  private async quarantineLocalFile(rt: PairRuntime, absPath: string, relPath: string): Promise<void> {
+    const trashRoot = join(rt.pair.localPath, SYNC_TRASH_DIR);
+    const target = join(trashRoot, relPath);
+    await mkdir(longPath(dirname(target)), { recursive: true });
+    const dot = basename(target).lastIndexOf(".");
+    const stem = dot > 0 ? target.slice(0, target.length - (basename(target).length - dot)) : target;
+    const ext = dot > 0 ? basename(target).slice(dot) : "";
+    for (let n = 0; n < 1000; n++) {
+      const candidate = n === 0 ? target : `${stem} (${n})${ext}`;
+      try {
+        await moveNoReplace(longPath(absPath), longPath(candidate));
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+    }
+    throw new Error(`No free name for "${relPath}" in ${SYNC_TRASH_DIR}`);
   }
 
   // ── Path safety ───────────────────────────────────────────────────
@@ -1110,6 +1506,7 @@ export class SyncEngine extends EventEmitter {
       retryCount: 0,
       lastAttemptAt: Date.now(),
       permanent: false,
+      kind: "unsafe-path",
     });
     this.log(rt.pair.id, `Skipped unsafe sync path: ${relPath}`);
   }
@@ -1127,6 +1524,7 @@ export class SyncEngine extends EventEmitter {
       retryCount: (existing?.retryCount ?? 0) + 1,
       lastAttemptAt: Date.now(),
       permanent: false,
+      kind: "local",
     });
     console.error(`[sync] Could not remove local ${relPath}:`, message);
   }
@@ -1177,6 +1575,28 @@ export class SyncEngine extends EventEmitter {
    * case-folded key. Holding a second copy of every path in RAM was a
    * meaningful share of the memory that killed a 500K-file sync.
    */
+  /**
+   * What a path the native watcher saw vanish used to be, from the index: a
+   * tracked file, or a folder (with every tracked file and folder under it,
+   * which chokidar used to report one unlink at a time). The native watcher
+   * keeps no names in memory, so this is its only memory of the tree.
+   */
+  private describeMissingPath(pairId: string, root: string, absPath: string): MissingDescription {
+    const relPath = toRelPath(root, absPath);
+    if (!relPath || relPath.startsWith("..")) return { kind: "unknown" };
+    const folder = this.index.getFolder(pairId, relPath);
+    const files = this.index.listFilesUnder(pairId, relPath);
+    if (folder || files.length > 0) {
+      return {
+        kind: "dir",
+        files: files.map((f) => join(root, f.localPath)),
+        dirs: this.index.listFoldersUnder(pairId, relPath).map((d) => join(root, d)),
+      };
+    }
+    if (this.index.getFileByPath(pairId, relPath)) return { kind: "file" };
+    return { kind: "unknown" };
+  }
+
   private lookupByPath(rt: PairRuntime, relPath: string): { remoteId: string; record: SyncFileRecord } | undefined {
     const record = this.index.getFileByPath(rt.pair.id, relPath);
     return record ? { remoteId: record.remoteId, record } : undefined;
@@ -1253,6 +1673,7 @@ export class SyncEngine extends EventEmitter {
       return;
     }
     if (this.runtimes.has(pair.id)) return;
+    pair = this.pairForRuntime(pair);
     console.log("[sync] startPair:", pair.id, "mode:", pair.syncMode, "path:", pair.localPath);
 
     // Hoisted so the catch below can release a grant taken earlier in the
@@ -1286,14 +1707,20 @@ export class SyncEngine extends EventEmitter {
           "macOS needs permission to this folder again. Reselect it to restore sync.",
         );
         this.runtimes.set(pair.id, deniedRt);
+        this.armIdleTimers();
         this.emitStatus();
         return;
       }
 
-      // Clean up orphaned .dosya-sync-tmp files from crashed downloads
-      try {
-        await this.cleanupTempFiles(pair.localPath, pair.excludedPatterns);
-      } catch {}
+      // Orphaned .dosya-sync-tmp files from crashed downloads. Two-way and
+      // push pairs delete them during their first scan walk (reconciler.ts
+      // scanLocal, scanAndUpload), so only the download-only modes, which
+      // never walk the tree, pay for a separate pass.
+      if (pair.syncMode === "pull" || pair.syncMode === "pull-safe") {
+        try {
+          await this.cleanupTempFiles(pair.localPath, pair.excludedPatterns);
+        } catch {}
+      }
 
       try {
         await access(pair.localPath);
@@ -1303,6 +1730,7 @@ export class SyncEngine extends EventEmitter {
           releaseFolderAccess: grant.release,
         };
         this.runtimes.set(pair.id, notFoundRt);
+        this.armIdleTimers();
         this.emitStatus();
         return;
       }
@@ -1369,12 +1797,30 @@ export class SyncEngine extends EventEmitter {
         const trackedFiles = this.index.countFiles(pair.id);
         const debounceMs = trackedFiles > 5000 ? 2000 : 1000;
         const maxWaitMs = trackedFiles > 5000 ? 8000 : 5000;
-        watcher = new LocalWatcher(pair.localPath, debounceMs, maxWaitMs, pair.excludedPatterns);
+        watcher = new LocalWatcher(pair.localPath, debounceMs, maxWaitMs, pair.excludedPatterns, {
+          describeMissing: (absPath) => this.describeMissingPath(pair.id, pair.localPath, absPath),
+          maxWatchedDirs: MAX_WATCHED_DIRS[this.budget.tier],
+          maxWatchedFiles: MAX_WATCHED_FILES[this.budget.tier],
+          nativeMaxRawPaths: NATIVE_MAX_RAW_PATHS[this.budget.tier],
+          nativeResolveParallel: NATIVE_RESOLVE_PARALLEL[this.budget.tier],
+          nativeMaxWalkEvents: NATIVE_MAX_WALK_EVENTS[this.budget.tier],
+          maxPendingEvents: MAX_PENDING_EVENTS[this.budget.tier],
+          trackedFiles,
+        });
       }
       if (needsRemotePoll) {
-        poller = new RemotePoller(this.client, pair);
+        // Every polling mode keeps the remote listing on disk
+        // (remote-store.ts): two-way plans from its change set, the pull
+        // modes read it through indexed queries (pull-plan.ts).
+        poller = new RemotePoller(
+          this.client,
+          pair,
+          new SqliteRemoteStore(this.index, pair.id, pair.remoteFolderId),
+        );
       }
 
+      // A hold never outlives the process that made it (see pendingDeletion).
+      this.index.clearHeldDeletions(pair.id);
       rt = {
         pair, state, watcher, poller,
         releaseFolderAccess: grant.release,
@@ -1405,6 +1851,7 @@ export class SyncEngine extends EventEmitter {
       };
 
       this.runtimes.set(pair.id, rt);
+      this.armIdleTimers();
     } catch (err) {
       // Nothing between taking the grant and storing the runtime may leak
       // it: loadPairState, countFiles and `new LocalWatcher` can all throw,
@@ -1423,7 +1870,7 @@ export class SyncEngine extends EventEmitter {
       // 1. Run initial reconcile immediately (downloads + uploads)
       // 2. Then start watcher + poller for ongoing changes
       if (poller) {
-        poller.on("snapshot", (snapshot: RemoteSnapshot) => {
+        poller.on("snapshot", (snapshot: RemoteSnapshot | RemoteListing) => {
           this.clearOffline(rt); // a snapshot arrived, so the server is reachable
           this.runReconcile(pair.id, snapshot);
         });
@@ -1445,8 +1892,8 @@ export class SyncEngine extends EventEmitter {
         });
       }
       if (watcher) {
-        watcher.on("batch", () => {
-          rt.localDirty = true;
+        watcher.on("batch", (events: WatchEvent[]) => {
+          this.notePendingPaths(rt, events);
           if (poller) poller.triggerNow();
         });
         watcher.on("error", (err: Error) => {
@@ -1454,11 +1901,17 @@ export class SyncEngine extends EventEmitter {
         });
         // In two-way mode the poller already does a full local scan on its own
         // schedule, so losing the watcher degrades latency, not correctness.
-        watcher.on("degraded", () => {
-          this.log(pair.id, "Folder too large to watch live - relying on periodic reconcile scans");
+        watcher.on("degraded", (reason?: string) => {
+          this.log(pair.id, `${degradedWatchCause(reason)} - relying on periodic reconcile scans`);
           this.addNotice(rt, "degraded-watch",
-            "This folder has too many subfolders to watch live. Changes are picked up by periodic scans instead, so they may take a few minutes to sync.");
+            `${degradedWatchNotice(reason)} Changes are picked up by periodic scans instead, so they may take a few minutes to sync.`);
           rt.localDirty = true;
+        });
+        // Events were lost (or a burst too large to plan path by path): the
+        // next reconcile walks the whole tree.
+        watcher.on("overflow", () => {
+          rt.localDirty = true;
+          if (poller) poller.triggerNow();
         });
       }
 
@@ -1482,17 +1935,31 @@ export class SyncEngine extends EventEmitter {
         // Tree too large to watch live (EMFILE) - the watcher is the only
         // change trigger in push modes, so fall back to periodic full rescans
         // so nothing is missed.
-        watcher.on("degraded", () => {
-          this.log(pair.id, "Folder too large to watch live - switching to periodic rescans");
+        watcher.on("degraded", (reason?: string) => {
+          this.log(pair.id, `${degradedWatchCause(reason)} - switching to periodic rescans`);
           this.addNotice(rt, "degraded-watch",
-            `This folder has too many subfolders to watch live. It is rescanned every ${Math.round(DEGRADED_RESCAN_MS / 60000)} minutes instead, so changes may take that long to sync.`);
+            `${degradedWatchNotice(reason)} It is rescanned every ${Math.round(DEGRADED_RESCAN_MS / 60000)} minutes to an hour instead, so changes may take that long to sync.`);
           this.startPeriodicRescan(pair.id);
+        });
+        // The watcher lost events (a kernel queue overflow, a broken native
+        // stream, a folder moved in too large to report entry by entry). The
+        // watcher is the only change trigger here, so rescan the whole tree.
+        // A batch that merely hit the pending cap was delivered whole and
+        // needs nothing more.
+        watcher.on("overflow", (kind?: string) => {
+          if (kind !== "lost") return;
+          if (rt.syncing) {
+            rt.queuedOverflow = true;
+            rt.queuedSync = true;
+            return;
+          }
+          this.runInitialScan(pair.id);
         });
         // Deferred: watcher starts after initial scan (see runInitialScan)
       }
       // ── Pull / pull-safe modes: poller handles downloads ─��
       if (poller && !needsLocalWatch) {
-        poller.on("snapshot", (snapshot: RemoteSnapshot) => {
+        poller.on("snapshot", (snapshot: RemoteSnapshot | SqliteRemoteStore) => {
           this.clearOffline(rt);
           this.handleRemoteChanges(pair.id, snapshot);
         });
@@ -1529,12 +1996,22 @@ export class SyncEngine extends EventEmitter {
   private startPeriodicRescan(pairId: string): void {
     const rt = this.runtimes.get(pairId);
     if (!rt || rt.rescanTimer) return;
-    rt.rescanTimer = setInterval(() => {
-      const cur = this.runtimes.get(pairId);
-      if (!cur || this.stopped) return;
-      if (cur.status === "paused" || cur.status === "rate-limited" || cur.status === "needs-confirmation" || cur.status === "needs-permission" || cur.syncing) return;
-      this.runInitialScan(pairId);
-    }, DEGRADED_RESCAN_MS);
+    rt.unwatchedWalks = 0;
+    const arm = (): void => {
+      // One timer at a time, re-armed after each tick with the backed-off
+      // interval (unwatchedWalkIntervalMs). stopPair / stop clear it.
+      rt.rescanTimer = setTimeout(() => {
+        const cur = this.runtimes.get(pairId);
+        if (!cur || cur !== rt || this.stopped || rt.rescanTimer === null) return;
+        const busy = cur.status === "paused" || cur.status === "rate-limited" || cur.status === "needs-confirmation" || cur.status === "needs-permission" || cur.syncing;
+        if (!busy) {
+          rt.unwatchedWalks = (rt.unwatchedWalks ?? 0) + 1;
+          this.runInitialScan(pairId);
+        }
+        arm();
+      }, unwatchedWalkIntervalMs(rt.unwatchedWalks ?? 0, this.appVisible));
+    };
+    arm();
   }
 
   private async stopPair(pairId: string): Promise<void> {
@@ -1560,12 +2037,13 @@ export class SyncEngine extends EventEmitter {
     rt.releaseFolderAccess?.();
     rt.releaseFolderAccess = null;
     this.runtimes.delete(pairId);
+    this.armIdleTimers();
     this.opCounts.drop(pairId);
   }
 
   // ── Reconcile (two-way mode) ──────────────────────────────────────
 
-  private async runReconcile(pairId: string, snapshot: RemoteSnapshot): Promise<void> {
+  private async runReconcile(pairId: string, snapshot: RemoteSnapshot | RemoteListing): Promise<void> {
     const rt = this.runtimes.get(pairId);
     if (!rt || rt.status === "paused" || rt.status === "rate-limited" || rt.status === "needs-confirmation" || rt.status === "needs-permission") return;
     if (rt.syncing) { rt.queuedSync = true; return; }
@@ -1575,33 +2053,110 @@ export class SyncEngine extends EventEmitter {
     this.beginSyncCycle(rt);
     this.emitStatus();
 
+    // Two-way pairs with a remote store plan incrementally between full
+    // walks; a plain snapshot (anything else) keeps the older full / remote-
+    // only split.
+    const store = snapshot instanceof SqliteRemoteStore ? snapshot : null;
+    let afterSuccess: (() => void) | null = null;
+    let afterFailure: (() => void) | null = null;
+    let executionStarted = false;
+
     try {
+      // No plan at all while the root is gone or unreadable (an unplugged
+      // drive, a trashed folder): every tracked file would read as deleted
+      // here, and downloads would recreate the root on the wrong volume.
+      const rootProblem = await syncRootProblem(rt.pair.localPath);
+      if (rootProblem) throw new SyncRootUnavailableError(rootProblem);
+
       // Skip expensive local filesystem scan if:
       // 1. Watcher hasn't reported any local changes (localDirty = false)
       // 2. A full scan was done within the last 5 minutes
       // This saves 15+ seconds of I/O on every 30s poll cycle for 150K files.
       const FULL_SCAN_INTERVAL = 5 * 60 * 1000; // 5 minutes
-      const needsFullScan = rt.localDirty || Date.now() - rt.lastFullLocalScanAt > FULL_SCAN_INTERVAL;
+      const planMode = store
+        ? this.twoWayPlanMode(rt, store)
+        : rt.localDirty || Date.now() - rt.lastFullLocalScanAt > FULL_SCAN_INTERVAL ? "full" : "remote-only";
 
       let actions: SyncAction[];
       this.clearUnknownParentErrors(rt);
       this.clearCaseCollisionErrors(rt);
-      // Re-raised below if this cycle withholds deletions too.
-      rt.notices.delete("deletions-held");
-      if (needsFullScan) {
+      // Re-raised below if this cycle withholds deletions too. An incremental
+      // cycle leaves a full walk's held deletions on screen until that walk
+      // runs again.
+      if (planMode !== "incremental" || !rt.retryFullAt) rt.notices.delete("deletions-held");
+      let suppressed = false;
+      const onSuppressed = (count: number, reason: SuppressionReason) => {
+        suppressed = true;
+        this.reportSuppressedDeletions(rt, count, reason);
+      };
+      if (planMode === "full") {
         rt.statusText = "Scanning for changes...";
         this.emitStatus();
-        actions = await reconcile(rt.pair, snapshot, this.baseViewFor(rt), (files, folders) => {
+        // Changes that arrive while this walk runs stay pending for the next plan.
+        const seq = store?.maxChangeSeq() ?? 0;
+        const wasAllDirty = store?.allDirty() ?? false;
+        const pendingAtStart = rt.pendingPaths;
+        rt.pendingPaths = new Map();
+        afterFailure = () => this.restorePendingPaths(rt, pendingAtStart);
+        let scanIncomplete = false;
+        actions = await reconcileWindowed(rt.pair, snapshot, this.baseViewFor(rt), this.windowIo(rt), this.fullPlanWindow(), (files, folders) => {
           rt.scannedFiles = files;
           rt.scannedFolders = folders;
           this.markProgress(rt, `Scanned ${files.toLocaleString()} local files, ${folders.toLocaleString()} folders...`);
           this.emitStatus();
         }, (skipped) => this.reportSkippedTooLarge(rt, skipped), (files) => this.recordUnknownParents(rt, files),
-           (count, reason) => this.reportSuppressedDeletions(rt, count, reason),
+           onSuppressed,
            (ids) => ids.forEach(id => this.dropFile(rt, id)),
-           (groups) => this.recordCaseCollisions(rt, groups));
+           (groups) => this.recordCaseCollisions(rt, groups),
+           (scan) => { scanIncomplete = scan.incomplete; });
         rt.localDirty = false;
         rt.lastFullLocalScanAt = Date.now();
+        if (store) {
+          rt.lastFullScanIncomplete = scanIncomplete;
+          // Withheld deletions get another walk soon, as the 5-minute cadence
+          // used to give them, instead of waiting for the safety interval.
+          rt.retryFullAt = suppressed ? Date.now() + TWO_WAY_RETRY_FULL_MS : 0;
+          afterSuccess = () => store.consumeChanges(seq, wasAllDirty);
+        }
+      } else if (planMode === "incremental" && store) {
+        const pending = rt.pendingPaths ?? new Map<string, boolean>();
+        rt.pendingPaths = new Map();
+        const changes = store.changes(TWO_WAY_MAX_REMOTE_CHANGES[this.budget.tier] + 1);
+        const maxSeq = changes.reduce((m, c) => Math.max(m, c.seq), 0);
+        const paths: string[] = [];
+        const trees: string[] = [];
+        for (const [relPath, isTree] of pending) (isTree ? trees : paths).push(relPath);
+        // Files that failed last time are re-planned until they succeed: a
+        // failure is recorded in the ledger, not in the watcher.
+        for (const err of this.index.iterErrors(pairId)) {
+          if (!isUnknownParentError(err) && !isCaseCollisionError(err)) paths.push(err.filePath);
+        }
+        const pairIdx = pairId;
+        actions = await reconcileIncremental(rt.pair, store, this.baseViewFor(rt), {
+          paths,
+          trees,
+          remoteFileIds: changes.filter((c) => c.kind === "file").map((c) => c.remoteId),
+          remoteFolders: changes.filter((c) => c.kind === "folder").map((c) => ({ remoteId: c.remoteId, oldPath: c.oldPath })),
+          baseAtKey: (key) => this.index.listFilesAtPath(pairIdx, key),
+          baseUnder: (dir) => this.index.listFilesUnder(pairIdx, dir),
+          baseFoldersUnder: (dir) => this.index.listFoldersUnder(pairIdx, dir),
+          baseAtKeys: (keys) => this.index.listFilesAtPathKeys(pairIdx, keys),
+          baseByIds: (ids) => this.index.getFilesByIds(pairIdx, ids),
+          assumeIncomplete: rt.lastFullScanIncomplete === true,
+        }, (skipped) => this.reportSkippedTooLarge(rt, skipped), (files) => this.recordUnknownParents(rt, files),
+           onSuppressed,
+           (ids) => ids.forEach(id => this.dropFile(rt, id)),
+           (groups) => this.recordCaseCollisions(rt, groups));
+        afterFailure = () => this.restorePendingPaths(rt, pending);
+        afterSuccess = () => {
+          if (suppressed) {
+            // Held deletions are re-planned next cycle (and re-reported),
+            // as a full walk would keep doing, so nothing is consumed.
+            this.restorePendingPaths(rt, pending);
+          } else {
+            store.consumeChanges(maxSeq);
+          }
+        };
       } else {
         // Remote-only diff: only check for new/changed/deleted remote files
         // against stored state. No local filesystem walk.
@@ -1611,15 +2166,33 @@ export class SyncEngine extends EventEmitter {
           (groups) => this.recordCaseCollisions(rt, groups));
       }
 
+      executionStarted = true;
       await this.executeActions(rt, actions);
 
-      if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
+      if (this.stopped || (rt.status as SyncPairStatus) === "paused") {
+        afterFailure?.();
+        return;
+      }
 
       await this.flushSyncFlags();
 
+      afterSuccess?.();
+      // Two-way never reaches the push scan's prune, so a row for a file no
+      // pass retries (an upload that failed before the file was deleted)
+      // would otherwise stay forever. One indexed DELETE per pass.
+      this.pruneStaleErrors(rt);
       rt.status = "idle";
       this.putPairMeta(rt, { lastFullSyncAt: Date.now(), lastRemotePollAt: Date.now() });
     } catch (err: any) {
+      afterFailure?.();
+      // A cycle that failed part way may have applied some of its plan; the
+      // next two-way plan re-derives everything from a full walk. A failure
+      // before anything executed that is the network, the session or a rate
+      // limit lost nothing local: the pending paths and the change set were
+      // put back above, so the next incremental plan covers the same ground
+      // without walking the whole tree again.
+      const remoteOnlyFailure = isOfflineError(err) || err?.message === "SESSION_EXPIRED" || isRateLimitError(err);
+      if (store && (executionStarted || !remoteOnlyFailure)) rt.localDirty = true;
       if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
       if (err.message === "SESSION_EXPIRED") {
         this.sessionExpired(rt);
@@ -1636,10 +2209,71 @@ export class SyncEngine extends EventEmitter {
     }
   }
 
+  /**
+   * Which kind of plan a store-backed two-way cycle makes. A full walk at
+   * start, after "Sync now", resume, an overflow or a failed cycle (all of
+   * which set localDirty), when the store has no usable change set, every
+   * few minutes while live watching is off, soon after withheld deletions,
+   * and on the slow safety interval (once per session while hidden).
+   * Otherwise only what changed is planned.
+   */
+  private twoWayPlanMode(rt: PairRuntime, store: SqliteRemoteStore): "full" | "incremental" {
+    if (rt.localDirty) return "full";
+    if (store.allDirty() || store.changeCount() > TWO_WAY_MAX_REMOTE_CHANGES[this.budget.tier]) return "full";
+    const now = Date.now();
+    const watching = rt.watcher?.isWatching() === true && !rt.watcher.isDegraded();
+    if (watching) rt.unwatchedWalks = 0;
+    else if (now - rt.lastFullLocalScanAt > unwatchedWalkIntervalMs(rt.unwatchedWalks ?? 0, this.appVisible)) {
+      rt.unwatchedWalks = (rt.unwatchedWalks ?? 0) + 1;
+      return "full";
+    }
+    if (rt.retryFullAt && now >= rt.retryFullAt) return "full";
+    if (now - rt.lastFullLocalScanAt > TWO_WAY_SAFETY_FULL_MS) {
+      if (this.appVisible) return "full";
+      if (!rt.hiddenSafetyScanDone) {
+        rt.hiddenSafetyScanDone = true;
+        return "full";
+      }
+    }
+    return "incremental";
+  }
+
+  /** Two-way watcher batch: remember what changed for the next incremental plan. */
+  private notePendingPaths(rt: PairRuntime, events: WatchEvent[]): void {
+    if (!rt.pendingPaths) rt.pendingPaths = new Map();
+    for (const ev of events) {
+      const rel = toRelPath(rt.pair.localPath, ev.path);
+      if (!rel || rel.startsWith("..")) continue;
+      const tree = ev.type === "addDir" || ev.type === "unlinkDir";
+      if (tree || !rt.pendingPaths.has(rel)) rt.pendingPaths.set(rel, tree || rt.pendingPaths.get(rel) === true);
+    }
+    if (rt.pendingPaths.size > TWO_WAY_MAX_PENDING_PATHS[this.budget.tier]) {
+      // More than an incremental plan is worth: one walk instead.
+      rt.pendingPaths.clear();
+      rt.localDirty = true;
+    }
+  }
+
+  /** Put paths a cycle took back, when that cycle did not finish. */
+  private restorePendingPaths(rt: PairRuntime, taken: Map<string, boolean> | undefined): void {
+    if (!taken || taken.size === 0) return;
+    if (!rt.pendingPaths) rt.pendingPaths = new Map();
+    for (const [rel, tree] of taken) {
+      if (tree || !rt.pendingPaths.has(rel)) rt.pendingPaths.set(rel, tree || rt.pendingPaths.get(rel) === true);
+    }
+    if (rt.pendingPaths.size > TWO_WAY_MAX_PENDING_PATHS[this.budget.tier]) {
+      rt.pendingPaths.clear();
+      rt.localDirty = true;
+    }
+  }
+
   private requestQueuedReconcile(rt: PairRuntime): void {
     if (!rt.queuedSync || rt.pair.syncMode !== "two-way" || this.stopped || rt.status !== "idle") return;
     rt.queuedSync = false;
-    rt.localDirty = true;
+    // A store-backed pair knows what the queued request was about: watcher
+    // paths wait in pendingPaths and "Sync now" / retry set localDirty
+    // themselves. Without a store the next plan has to walk.
+    if (!rt.poller?.isStoreBacked()) rt.localDirty = true;
     rt.poller?.triggerNow();
   }
 
@@ -1682,7 +2316,7 @@ export class SyncEngine extends EventEmitter {
     const remoteFolderActions = actions.filter(a => a.type === "create-remote-folder");
     const uploadActions = actions.filter(a => a.type === "upload-new" || a.type === "upload-update");
     const otherActions = actions.filter(a =>
-      a.type === "move-local" || a.type === "delete-local" || a.type === "delete-remote" || a.type === "conflict"
+      a.type === "move-local" || a.type === "move-remote" || a.type === "delete-local" || a.type === "delete-remote" || a.type === "conflict"
     );
 
     // Step 1: Create local folders (parallel, local I/O only)
@@ -1733,122 +2367,126 @@ export class SyncEngine extends EventEmitter {
         this.log(rt.pair.id, "Presigned download not available, using fallback");
       }
 
-      const DOWNLOAD_CONCURRENCY = presignedMap.size > 0 ? this.directTransferConcurrency() : 8;
+      // The Worker-proxied fallback acquires the transfer semaphore per file,
+      // so its pool never needs to be wider than the transfer limit (the
+      // runPool call below); the direct door uses the presigned sizing.
       const landed = this.openLandedBatch(rt);
-      let dlIdx = 0;
       let dlFatalErr: Error | null = null;
 
-      const dlWorker = async (): Promise<void> => {
-        while (dlIdx < downloadActions.length) {
-          if (this.stopped || (rt.status as SyncPairStatus) === "paused" || dlFatalErr) return;
-          const i = dlIdx++;
-          const action = downloadActions[i];
+      // One download. Sized live by runPool, so a budget that drops under
+      // memory pressure narrows the pool between files.
+      const dlOne = async (action: SyncAction): Promise<void> => {
+        let absPath: string;
+        let relPath: string;
+        if (action.type === "download-new") {
+          absPath = join(action.localDir, action.remoteFile.name);
+          relPath = toRelPath(rt.pair.localPath, absPath);
+        } else if (action.type === "download-update") {
+          absPath = action.localPath;
+          relPath = toRelPath(rt.pair.localPath, absPath);
+        } else return;
 
-          let absPath: string;
-          let relPath: string;
-          if (action.type === "download-new") {
-            absPath = join(action.localDir, action.remoteFile.name);
-            relPath = toRelPath(rt.pair.localPath, absPath);
-          } else if (action.type === "download-update") {
-            absPath = action.localPath;
-            relPath = toRelPath(rt.pair.localPath, absPath);
-          } else continue;
+        const dlErr = this.index.getError(rt.pair.id, relPath);
+        if (dlErr?.permanent) return;
+        if (dlErr && dlErr.retryCount >= MAX_FILE_RETRIES) { this.putError(rt, { ...dlErr, permanent: true }); return; }
 
-          const dlErr = this.index.getError(rt.pair.id, relPath);
-          if (dlErr?.permanent) continue;
-          if (dlErr && dlErr.retryCount >= MAX_FILE_RETRIES) { this.putError(rt, { ...dlErr, permanent: true }); continue; }
-
-          // download-update may replace the local file only if nothing changed
-          // since the plan looked at it (the scan-time view, or the base
-          // record when the plan never scanned). A planned last-write-wins
-          // overwrite proceeds; an edit saved after the scan is refused. A
-          // path that is now empty is safe to fill.
-          // download-new expects NO file at the target; one that appeared since
-          // the scan is the user's and must not be renamed over.
-          const beforeReplace = action.type === "download-update"
-            ? async () => {
-                const now = await stat(longPath(absPath)).catch(() => null);
-                if (!updateMayReplace(now, baselineFor(action))) {
-                  throw new LocalChangedDuringDownloadError(relPath);
-                }
-              }
-            : async () => {
-                const now = await stat(longPath(absPath)).catch(() => null);
-                if (now) throw new LocalChangedDuringDownloadError(relPath);
-              };
-
-          try {
-            const destination = await this.prepareDownloadTarget(rt, relPath);
-            absPath = destination.absPath;
-            const presigned = presignedMap.get(action.remoteFile.id);
-            if (presigned) {
-              // Direct download from R2 via presigned URL - no Worker proxy
-              await this.client.downloadFromPresignedUrl(
-                presigned.url, absPath, action.remoteFile.size_bytes, undefined,
-                destination.assertPathSafe, beforeReplace,
-              );
-              // Give the file its real date (Contract 2), then record THAT
-              // mtime so the next scan does not read the touch as an edit.
-              const s = await applyDownloadedMtime(longPath(absPath), action.remoteFile.source_modified_at);
-              this.markRecentDownload(absPath);
-              // Recorded by flushLanded() with its slice, once the directory
-              // holding it has been fsynced.
-              await this.noteLanded(rt, landed, dirname(absPath), {
-                remoteId: action.remoteFile.id,
-                remoteName: action.remoteFile.name,
-                remoteFolderId: action.remoteFile.folder_id,
-                remoteSizeBytes: action.remoteFile.size_bytes,
-                remoteUpdatedAt: action.remoteFile.updated_at,
-                remoteVersion: action.remoteFile.current_version,
-                localPath: relPath,
-                localSizeBytes: s.size,
-                localMtimeMs: s.mtimeMs,
-                syncedAt: Date.now(),
-              });
-            } else {
-              // Fallback: download through Worker
-              await this.downloadRemoteFile(rt, action.remoteFile, absPath, relPath, beforeReplace, landed);
-            }
-          } catch (dlE: any) {
-            if (dlE.message === "SESSION_EXPIRED") { dlFatalErr = dlE; return; }
-            if (isRateLimitError(dlE)) { dlFatalErr = dlE; return; }
-            if (dlE instanceof UnsafeSyncPathError) {
-              this.recordUnsafePath(rt, relPath, dlE);
-              continue;
-            }
-            if (dlE instanceof LocalChangedDuringDownloadError) {
-              this.log(rt.pair.id, `"${relPath}" was ${action.type === "download-new" ? "created" : "edited"} here while the server copy was downloading - keeping your ${action.type === "download-new" ? "file" : "edit"} and treating it as a conflict`);
+        // download-update may replace the local file only if nothing changed
+        // since the plan looked at it (the scan-time view, or the base
+        // record when the plan never scanned). A planned last-write-wins
+        // overwrite proceeds; an edit saved after the scan is refused. A
+        // path that is now empty is safe to fill.
+        // download-new expects NO file at the target; one that appeared since
+        // the scan is the user's and must not be renamed over.
+        const beforeReplace = action.type === "download-update"
+          ? async () => {
               const now = await stat(longPath(absPath)).catch(() => null);
-              await this.raiseConflict(rt, {
-                id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-                pairId: rt.pair.id,
-                localPath: absPath,
-                remoteName: action.remoteFile.name,
-                remoteId: action.remoteFile.id,
-                localMtimeMs: now?.mtimeMs ?? (action.type === "download-update" ? action.existingRecord.localMtimeMs : 0),
-                remoteUpdatedAt: action.remoteFile.updated_at,
-                localSizeBytes: now?.size ?? (action.type === "download-update" ? action.existingRecord.localSizeBytes : 0),
-                remoteSizeBytes: action.remoteFile.size_bytes,
-                detectedAt: Date.now(),
-              });
-              continue;
+              if (!updateMayReplace(now, baselineFor(action))) {
+                throw new LocalChangedDuringDownloadError(relPath);
+              }
             }
-            const prev = this.index.getError(rt.pair.id, relPath);
-            this.putError(rt, {
-              filePath: relPath, error: dlE.message,
-              retryCount: (prev?.retryCount ?? 0) + 1, lastAttemptAt: Date.now(),
-              permanent: dlE.message.includes("404") || dlE.message.includes("not found"),
+          : async () => {
+              const now = await stat(longPath(absPath)).catch(() => null);
+              if (now) throw new LocalChangedDuringDownloadError(relPath);
+            };
+
+        try {
+          const destination = await this.prepareDownloadTarget(rt, relPath);
+          absPath = destination.absPath;
+          const presigned = presignedMap.get(action.remoteFile.id);
+          if (presigned) {
+            // Direct download from R2 via presigned URL - no Worker proxy
+            await this.client.downloadFromPresignedUrl(
+              presigned.url, absPath, action.remoteFile.size_bytes, undefined,
+              destination.assertPathSafe, beforeReplace,
+            );
+            // Give the file its real date (Contract 2), then record THAT
+            // mtime so the next scan does not read the touch as an edit.
+            const s = await applyDownloadedMtime(longPath(absPath), action.remoteFile.source_modified_at);
+            this.markRecentDownload(absPath);
+            // Recorded by flushLanded() with its slice, once the directory
+            // holding it has been fsynced.
+            await this.noteLanded(rt, landed, dirname(absPath), {
+              remoteId: action.remoteFile.id,
+              remoteName: action.remoteFile.name,
+              remoteFolderId: action.remoteFile.folder_id,
+              remoteSizeBytes: action.remoteFile.size_bytes,
+              remoteUpdatedAt: action.remoteFile.updated_at,
+              remoteVersion: action.remoteFile.current_version,
+              localPath: relPath,
+              localSizeBytes: s.size,
+              localMtimeMs: s.mtimeMs,
+              onDisk: true,
+              syncedAt: Date.now(),
             });
+          } else {
+            // Fallback: download through Worker
+            await this.downloadRemoteFile(rt, action.remoteFile, absPath, relPath, beforeReplace, landed);
           }
-          rt.completedFilesInBatch++;
-          rt.completedBytesInBatch += action.remoteFile.size_bytes;
-          this.markProgress(rt);
-          this.emitStatus();
+        } catch (dlE: any) {
+          if (dlE.message === "SESSION_EXPIRED") { dlFatalErr = dlE; return; }
+          if (isRateLimitError(dlE)) { dlFatalErr = dlE; return; }
+          if (dlE instanceof UnsafeSyncPathError) {
+            this.recordUnsafePath(rt, relPath, dlE);
+            return;
+          }
+          if (dlE instanceof LocalChangedDuringDownloadError) {
+            this.log(rt.pair.id, `"${relPath}" was ${action.type === "download-new" ? "created" : "edited"} here while the server copy was downloading - keeping your ${action.type === "download-new" ? "file" : "edit"} and treating it as a conflict`);
+            const now = await stat(longPath(absPath)).catch(() => null);
+            await this.raiseConflict(rt, {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+              pairId: rt.pair.id,
+              localPath: absPath,
+              remoteName: action.remoteFile.name,
+              remoteId: action.remoteFile.id,
+              localMtimeMs: now?.mtimeMs ?? (action.type === "download-update" ? action.existingRecord.localMtimeMs : 0),
+              remoteUpdatedAt: action.remoteFile.updated_at,
+              localSizeBytes: now?.size ?? (action.type === "download-update" ? action.existingRecord.localSizeBytes : 0),
+              remoteSizeBytes: action.remoteFile.size_bytes,
+              detectedAt: Date.now(),
+            });
+            return;
+          }
+          const prev = this.index.getError(rt.pair.id, relPath);
+          this.putError(rt, {
+            filePath: relPath, error: dlE.message,
+            retryCount: (prev?.retryCount ?? 0) + 1, lastAttemptAt: Date.now(),
+            permanent: dlE.message.includes("404") || dlE.message.includes("not found"),
+            kind: "download",
+          });
         }
+        rt.completedFilesInBatch++;
+        rt.completedBytesInBatch += action.remoteFile.size_bytes;
+        this.markProgress(rt);
+        this.emitStatus();
       };
 
       try {
-        await Promise.all(Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, downloadActions.length) }, () => dlWorker()));
+        await runPool(
+          downloadActions,
+          () => (presignedMap.size > 0 ? this.directTransferConcurrency() : this.transferLimit()),
+          dlOne,
+          () => this.stopped || (rt.status as SyncPairStatus) === "paused" || dlFatalErr !== null,
+        );
       } finally {
         // Whatever landed is made durable and recorded, even when a fatal
         // error (session, rate limit) cut the phase short.
@@ -1857,25 +2495,59 @@ export class SyncEngine extends EventEmitter {
       if (dlFatalErr) throw dlFatalErr;
     }
 
-    // Step 3: Create remote folders (batch API)
+    // Step 3: Create remote folders, parent before child: one depth level at
+    // a time, each level in parallel (bounded). They used to be created one
+    // by one, a round trip each.
     if (remoteFolderActions.length > 0) {
       rt.statusText = `Creating ${remoteFolderActions.length} remote folders...`;
       this.emitStatus();
+      const wanted = new Set<string>();
       for (const action of remoteFolderActions) {
-        if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
         if (action.type !== "create-remote-folder") continue;
-        const relPath = toRelPath(rt.pair.localPath, action.localPath);
-        await this.ensureRemoteFolder(rt, relPath);
+        // Every ancestor the server does not have yet is created in its own
+        // level too, so two siblings never race to create a shared parent.
+        const parts = toRelPath(rt.pair.localPath, action.localPath).split("/");
+        for (let i = 1; i <= parts.length; i++) {
+          const p = parts.slice(0, i).join("/");
+          if (!this.index.getFolder(rt.pair.id, p)) wanted.add(p);
+        }
+      }
+      const levels = new Map<number, string[]>();
+      for (const p of wanted) {
+        const depth = p.split("/").length;
+        const level = levels.get(depth);
+        if (level) level.push(p);
+        else levels.set(depth, [p]);
+      }
+      for (const depth of [...levels.keys()].sort((a, b) => a - b)) {
+        if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
+        await runPool(levels.get(depth)!, () => this.transferLimit(), async (relPath) => {
+          try {
+            await this.ensureRemoteFolder(rt, relPath);
+            this.dropError(rt, relPath);
+          } catch (folderErr: any) {
+            if (folderErr?.message === "SESSION_EXPIRED" || isRateLimitError(folderErr)) throw folderErr;
+            // One folder the server refused must not end the cycle before
+            // step 5's deletes; its files defer on the missing parent.
+            const existing = this.index.getError(rt.pair.id, relPath);
+            this.putError(rt, {
+              filePath: relPath, error: `Could not create the folder on the server: ${folderErr?.message ?? folderErr}`,
+              retryCount: (existing?.retryCount ?? 0) + 1, lastAttemptAt: Date.now(), permanent: false, kind: "upload",
+            });
+          }
+        }, () => this.stopped || (rt.status as SyncPairStatus) === "paused");
       }
     }
 
-    // Step 4: Concurrent uploads
+    // Step 4: Concurrent uploads, a bounded pool sized by the transfer limit
+    // (each upload still takes a transfer permit). They used to run one at a
+    // time, so a cycle with many small edits was one round trip per file.
     if (uploadActions.length > 0) {
       rt.statusText = `Uploading ${uploadActions.length.toLocaleString()} files...`;
       this.emitStatus();
-      for (const action of uploadActions) {
-        if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
-        if (action.type !== "upload-new" && action.type !== "upload-update") continue;
+      if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
+      await runPool(uploadActions, () => this.transferLimit(), async (action) => {
+        if (action.type !== "upload-new" && action.type !== "upload-update") return;
         const relPath = toRelPath(rt.pair.localPath, action.localPath);
         try {
           await this.uploadLocalFile(rt, action.localPath, relPath);
@@ -1896,12 +2568,14 @@ export class SyncEngine extends EventEmitter {
             retryCount: (existing?.retryCount ?? 0) + 1,
             lastAttemptAt: Date.now(),
             permanent: isPermanentUploadError(upErr.message),
+            kind: "upload",
           });
         }
         rt.completedFilesInBatch++;
-        rt.completedBytesInBatch += action.type === "upload-new" ? action.stat.sizeBytes : action.stat.sizeBytes;
+        rt.completedBytesInBatch += action.stat.sizeBytes;
         this.emitStatus();
-      }
+      }, () => this.stopped || (rt.status as SyncPairStatus) === "paused");
+      if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
     }
 
     // Step 5: Sequential actions (moves, deletes, conflicts)
@@ -1961,10 +2635,28 @@ export class SyncEngine extends EventEmitter {
                 }
                 throw moveError;
               }
-              action.record.localPath = newRelPath;
-              action.record.remoteName = action.remoteFile.name;
-              action.record.remoteFolderId = action.remoteFile.folder_id;
-              this.putFile(rt, action.record);
+              // The server's own answer for this file (the snapshot) is what
+              // the record must carry now: the rename bumped its updated_at,
+              // and a record left with the old one reads as "changed on the
+              // server" next cycle - a pointless re-download, or a false
+              // conflict / last-write-wins overwrite if the file was edited
+              // here meanwhile. Only a PURE rename adopts it: when the
+              // version or size moved too, the old values stay so the next
+              // cycle still downloads the new bytes.
+              const pureRename = action.remoteFile.current_version === action.record.remoteVersion
+                && action.remoteFile.size_bytes === action.record.remoteSizeBytes;
+              const landedStat = await stat(longPath(newPath)).catch(() => null);
+              this.putFile(rt, {
+                ...action.record,
+                localPath: newRelPath,
+                remoteName: action.remoteFile.name,
+                remoteFolderId: action.remoteFile.folder_id,
+                ...(pureRename ? { remoteUpdatedAt: action.remoteFile.updated_at, remoteVersion: action.remoteFile.current_version } : {}),
+                ...(landedStat && landedStat.size === action.record.localSizeBytes
+                  ? { localMtimeMs: landedStat.mtimeMs, onDisk: true }
+                  : { localMtimeMs: action.record.localMtimeMs }),
+              });
+              this.dropError(rt, oldRelPath);
               this.markRecentDownload(newPath);
               this.dropError(rt, newRelPath);
             } catch (error) {
@@ -1980,9 +2672,48 @@ export class SyncEngine extends EventEmitter {
             }
             break;
           }
-          case "delete-local": {
+          case "move-remote": {
+            // A case-only rename made on this disk (planner case 5): rename
+            // the server copy to the new spelling. A folder whose spelling
+            // changed is left alone - it is one folder on this disk and the
+            // server's name for it does no harm.
+            const oldRelPath = toRelPath(rt.pair.localPath, action.oldLocalPath);
+            const newRelPath = toRelPath(rt.pair.localPath, action.newLocalPath);
+            const parentOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf("/")));
+            if (parentOf(oldRelPath) !== parentOf(newRelPath)) break;
+            if (this.index.getError(rt.pair.id, newRelPath)?.permanent) break;
+            const newName = newRelPath.split("/").pop()!;
             try {
-              await this.removeLocalFile(rt, action.localPath);
+              await this.client.renameFile(action.record.remoteId, newName);
+            } catch (renameErr: any) {
+              if (renameErr?.message === "SESSION_EXPIRED" || isRateLimitError(renameErr)) throw renameErr;
+              this.recordRemoteRefusal(rt, newRelPath, "Rename", renameErr);
+              break;
+            }
+            await this.recordRenamedRecord(rt, action.record, newRelPath, newName, action.record.remoteFolderId);
+            this.dropError(rt, oldRelPath);
+            this.log(rt.pair.id, `Renamed "${oldRelPath}" to "${newRelPath}" on the server`);
+            break;
+          }
+          case "delete-local": {
+            // The plan judged the file as it was at scan time; downloads,
+            // other actions and the user's own saves have run since. Look
+            // again right before removing it: a file that no longer matches
+            // its record is someone's newer work and is left alone (the next
+            // cycle re-plans it, as an upload or a conflict). Unreadable is
+            // not absent either.
+            const check = await this.checkBeforeLocalDelete(rt, action.record);
+            if (check === "unsafe") break; // ledgered by the check
+            if (check === "unreadable") {
+              this.log(rt.pair.id, `Kept "${action.record.localPath}" - it could not be read, so it was not removed`);
+              break;
+            }
+            if (check === "changed") {
+              this.log(rt.pair.id, `Kept "${action.record.localPath}" - it changed here after the server deleted it, so it was not removed`);
+              break;
+            }
+            try {
+              if (check === "unchanged") await this.removeLocalFile(rt, action.localPath);
               this.dropFile(rt, action.record.remoteId);
               this.dropError(rt, action.record.localPath);
             } catch (error) {
@@ -1996,7 +2727,25 @@ export class SyncEngine extends EventEmitter {
             // and was re-uploaded: a delete that quietly undid itself. The
             // row is kept until the server actually deletes, and a refusal
             // already on the ledger is not asked again.
-            if (this.index.getError(rt.pair.id, action.record.localPath)?.permanent) break;
+            const openErr = this.index.getError(rt.pair.id, action.record.localPath);
+            if (openErr?.permanent) break;
+            // The last gate for every planner (full, windowed, incremental,
+            // push): a row whose file never reached this computer is a
+            // download not yet made, never a deletion to mirror.
+            const current = this.index.getFileById(rt.pair.id, action.remoteId) ?? action.record;
+            if (neverMaterialisedLocally(current, openErr)) {
+              this.recordDeletionNotSent(rt, action.record.localPath, openErr);
+              break;
+            }
+            // The plan may be minutes old. If the root went away since (an
+            // unplugged drive), stop the whole batch; if the file is back
+            // (or cannot be read), it is not gone, so leave the server copy.
+            const rootGone = await syncRootProblem(rt.pair.localPath);
+            if (rootGone) throw new SyncRootUnavailableError(rootGone);
+            if (!(await this.provenAbsent(rt, action.record.localPath))) {
+              this.log(rt.pair.id, `Kept "${action.record.localPath}" on the server - it is on this computer again`);
+              break;
+            }
             try {
               await this.client.deleteFile(action.remoteId);
             } catch (delErr: any) {
@@ -2010,6 +2759,7 @@ export class SyncEngine extends EventEmitter {
             break;
           }
           case "conflict": {
+            if (await this.adoptIdenticalConflict(rt, action.conflict)) break;
             await this.raiseConflict(rt, action.conflict);
             break;
           }
@@ -2018,11 +2768,59 @@ export class SyncEngine extends EventEmitter {
         // Save state periodically (not just at end of batch)
       } catch (err: any) {
         if (err.message === "SESSION_EXPIRED") throw err;
+        if (err instanceof SyncRootUnavailableError) throw err;
         // Propagate rate limit errors to break out of the action loop
         if (isRateLimitError(err)) throw err;
         console.error(`[sync] Action ${action.type} failed:`, err.message);
+        // Visible where the Sync page lists failed files, not only on the
+        // console: a move or delete that did not happen is unsynced state.
+        const relPath = actionRelPath(rt.pair.localPath, action);
+        if (relPath) {
+          const existing = this.index.getError(rt.pair.id, relPath);
+          this.putError(rt, {
+            filePath: relPath,
+            error: `${actionLabel(action.type)} failed: ${err?.message ?? err}`,
+            retryCount: (existing?.retryCount ?? 0) + 1,
+            lastAttemptAt: Date.now(),
+            permanent: false,
+            kind: "other",
+          });
+        }
       }
     }
+  }
+
+  /**
+   * Record a server-side rename or move we just made. The server bumped the
+   * file's updated_at (and the response does not carry it), so the record is
+   * refreshed from the server's own metadata; with the old timestamp the next
+   * cycle would see a "remote change" and re-download, or raise a false
+   * conflict. If the refetch fails the old values stay, which costs at most
+   * that one redundant download.
+   */
+  private async recordRenamedRecord(
+    rt: PairRuntime, record: SyncFileRecord, newRelPath: string, newName: string, folderId: string | null,
+  ): Promise<void> {
+    const fresh = await this.client.getFileIntegrity(record.remoteId).catch((err: any) => {
+      if (err?.message === "SESSION_EXPIRED") throw err;
+      return null;
+    });
+    const sameBytes = !!fresh && fresh.version === record.remoteVersion && fresh.sizeBytes === record.remoteSizeBytes;
+    const local = await stat(longPath(join(rt.pair.localPath, newRelPath))).catch(() => null);
+    this.index.transaction(() => {
+      this.putFile(rt, {
+        ...record,
+        localPath: newRelPath,
+        remoteName: newName,
+        remoteFolderId: folderId,
+        ...(sameBytes ? { remoteUpdatedAt: fresh!.updatedAt } : {}),
+        ...(local && local.size === record.localSizeBytes
+          ? { localMtimeMs: local.mtimeMs, onDisk: true }
+          : { localMtimeMs: record.localMtimeMs }),
+        syncedAt: Date.now(),
+      });
+      this.dropError(rt, newRelPath);
+    });
   }
 
   /**
@@ -2041,12 +2839,54 @@ export class SyncEngine extends EventEmitter {
    * keep-both is that neither is thrown away. What happened is reported as a
    * notice, so the second file in the folder is never a mystery.
    */
+  /**
+   * A "conflict" whose two sides hold the same bytes is not one. The common
+   * case: a download landed (renamed into place) but the app quit or crashed
+   * before flushLanded wrote its record, so the base still describes the old
+   * version on both sides. The server's sha256 is compared with the file's,
+   * read while it holds still (the manifest-skip check's rule); a match
+   * records the pair as synced instead of making a conflict copy.
+   */
+  private async adoptIdenticalConflict(rt: PairRuntime, conflict: SyncConflict): Promise<boolean> {
+    if (conflict.localSizeBytes !== conflict.remoteSizeBytes) return false;
+    const record = this.index.getFileById(rt.pair.id, conflict.remoteId);
+    if (!record) return false;
+    const abs = conflict.localPath;
+    const pre = await stat(longPath(abs)).catch(() => null);
+    if (!pre || !pre.isFile() || pre.size !== conflict.remoteSizeBytes) return false;
+    let meta: Awaited<ReturnType<RemoteClient["getFileIntegrity"]>> = null;
+    try {
+      meta = await this.client.getFileIntegrity(conflict.remoteId);
+    } catch (err: any) {
+      if (err?.message === "SESSION_EXPIRED" || isRateLimitError(err)) throw err;
+      return false;
+    }
+    if (!meta?.contentHash || meta.sizeBytes !== pre.size) return false;
+    const digests = await hashFileDigests(abs).catch(() => null);
+    const post = digests ? await stat(longPath(abs)).catch(() => null) : null;
+    if (!digests || !post || post.size !== pre.size || post.mtimeMs !== pre.mtimeMs) return false;
+    if (digests.sha256 !== meta.contentHash) return false;
+    const relPath = toRelPath(rt.pair.localPath, abs);
+    this.putFile(rt, {
+      ...record,
+      remoteName: conflict.remoteName,
+      remoteSizeBytes: meta.sizeBytes,
+      remoteUpdatedAt: Number.isFinite(meta.updatedAt) ? meta.updatedAt : conflict.remoteUpdatedAt,
+      remoteVersion: Number.isFinite(meta.version) ? meta.version : record.remoteVersion,
+      localPath: relPath,
+      localSizeBytes: pre.size,
+      localMtimeMs: pre.mtimeMs,
+      onDisk: true,
+      contentHash: digests.md5,
+      syncedAt: Date.now(),
+    });
+    this.dropError(rt, relPath);
+    this.log(rt.pair.id, `"${relPath}" already matches the server - recorded it as synced`);
+    return true;
+  }
+
   private async raiseConflict(rt: PairRuntime, conflict: SyncConflict): Promise<void> {
-    const already = this.conflicts.some(
-      (c) => c.pairId === conflict.pairId && c.localPath === conflict.localPath,
-    );
-    if (already) return;
-    this.conflicts.push(conflict);
+    if (!this.conflicts.add(conflict)) return; // already listed for this path
     this.emit("conflict-detected", conflict);
     console.log(`[sync] Conflict detected: ${conflict.remoteName}`);
 
@@ -2096,6 +2936,7 @@ export class SyncEngine extends EventEmitter {
         if (!isStillSynced) {
           console.log("[sync] Sync disabled from web for pair:", pairId);
           this.setError(rt, "Sync was disabled from the web. Remove and re-add to resume.");
+          rt.localDirty = true; // unwatched from here on
           await rt.watcher?.stop();
           rt.poller?.stop();
           this.emitStatus();
@@ -2155,10 +2996,7 @@ export class SyncEngine extends EventEmitter {
       rt.phase = null;
       rt.scannedFiles = 0;
       // Prune stale file errors older than 7 days to prevent unbounded growth
-      const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-      for (const [path, err] of [...this.index.iterErrors(rt.pair.id)].map((e) => [e.filePath, e] as const)) {
-        if (err.lastAttemptAt < weekAgo) this.dropError(rt, path);
-      }
+      this.pruneStaleErrors(rt);
       rt.scannedFolders = 0;
       rt.statusText = "";
       this.putPairMeta(rt, { lastFullSyncAt: Date.now() });
@@ -2207,6 +3045,21 @@ export class SyncEngine extends EventEmitter {
     // don't consume local disk. Backing up from a nearly-full disk must work.
     // Disk space is guarded on the download paths via ensureDiskSpace().
 
+    // Read before the pre-population below: rows seeded from a snapshot carry
+    // no hash, so they could never prove a rename anyway.
+    const indexEmptyAtStart = this.index.countFiles(pair.id) === 0;
+    /**
+     * Rename detection (see rename-candidates.ts). The walk stamps every
+     * tracked row it finds with this generation, and each window's rename
+     * candidates are held here instead of planned; they are paired once the
+     * walk is over, against the rows it did not see. Bounded: past
+     * MAX_HELD_RENAME_CANDIDATES the rest are planned as ordinary uploads
+     * (a missed rename costs one upload, never data).
+     */
+    const scanGen = indexEmptyAtStart ? 0 : this.index.nextScanGen(pair.id);
+    const heldCandidates = new Map<string, LocalFile>();
+    const candidateSizes = new Map<number, boolean>();
+
     // Pre-populate state from remote if empty (reinstall / fresh pair)
     try {
       await this.prePopulateStateFromRemote(rt);
@@ -2241,10 +3094,7 @@ export class SyncEngine extends EventEmitter {
     let depthSkipped = 0;
     // Running totals for the scan-complete log - the arrays above are cleared
     // every window, so they can't be counted at the end anymore.
-    let totalNew = 0;
-    let totalModified = 0;
-    let totalToVerify = 0;
-    let totalNewFolders = 0;
+    const totals = { new: 0, modified: 0, verify: 0, folders: 0 };
 
     // ── Scanning phase: walk the tree, report discovered counts to the UI ──
     rt.phase = "scanning";
@@ -2281,66 +3131,40 @@ export class SyncEngine extends EventEmitter {
       // while this one is decided and uploaded.
       const files = new Map(windowFiles);
       const folders = new Set(windowFolders);
-      const absPaths = new Map(windowAbsPaths);
       windowFiles.clear();
       windowFolders.clear();
       windowAbsPaths.clear();
-      const absOf = (relPath: string): string => absPaths.get(relPath) ?? join(pair.localPath, relPath);
 
       // Rename candidates: a local file with no base record whose SIZE matches
-      // a base row that is no longer at its own path. Only those get hashed -
-      // a handful of files, not the tree - and the hash is what lets the
-      // planner turn a 2 GB rename into a server-side move instead of a 2 GB
-      // upload. Skipped entirely when the pair has no hashed history to match.
-      await this.markRenameCandidates(rt, files);
-
-      // State repair, not a decision: a record pre-populated from a remote
-      // snapshot (reinstall) carries localMtimeMs === 0 as "match by size".
-      // Adopt the real mtime once the size confirms it, or the sentinel sticks
-      // forever and a later same-size edit becomes invisible.
-      for (const [relPath, file] of files) {
-        const record = this.index.getFileByPath(pair.id, relPath);
-        if (record && record.localMtimeMs === 0 && record.localSizeBytes === file.sizeBytes) {
-          this.putFile(rt, { ...record, localMtimeMs: file.mtimeMs });
+      // hashed base rows. They are held, not planned, until the walk is over
+      // (see heldCandidates): only then is it known which tracked rows the
+      // walk did not find, and only those can have moved. The hash is what
+      // lets the planner turn a 2 GB rename into a server-side move instead
+      // of a 2 GB upload. Every path in the window is stamped as seen first.
+      // A first sync (empty index at scan start) has nothing to match: every
+      // row in the index was written by this very scan, at a path the scan
+      // has already seen, so the step is skipped outright.
+      // The window's rows are read ONCE, by the stamp itself (UPDATE ...
+      // RETURNING), and that one read answers the candidate check, the state
+      // repair and the planner's path lookups.
+      const keys = [...files.keys()];
+      const rowsAt = indexEmptyAtStart
+        ? this.groupByKey(this.index.listFilesAtPathKeys(pair.id, keys.map(indexPathKey)))
+        : this.index.stampScanGenRows(pair.id, keys, scanGen);
+      // A window key with no row is known to have none (no second lookup).
+      for (const k of keys) { const pk = indexPathKey(k); if (!rowsAt.has(pk)) rowsAt.set(pk, []); }
+      if (!indexEmptyAtStart) {
+        const windowIdx = {
+          getFileByPath: (_pairId: string, key: string) => rowsAt.get(indexPathKey(key))?.[0],
+          countHashedFilesBySize: (pairId: string, size: number, limit: number) => this.index.countHashedFilesBySize(pairId, size, limit),
+        };
+        for (const key of selectRenameCandidates(windowIdx, pair.id, files, { sizeMemo: candidateSizes })) {
+          if (heldCandidates.size >= MAX_HELD_RENAME_CANDIDATES[this.budget.tier]) break;
+          heldCandidates.set(key, files.get(key)!);
+          files.delete(key);
         }
       }
-
-      // ONE decision point for the whole engine. localScanIncomplete is true by
-      // construction here: a window is a slice of the tree, so "absent locally"
-      // cannot be concluded from it - without this the planner would read every
-      // file outside the current window as deleted.
-      const ops = filterOpsForMode(
-        plan({
-          local: { files, folders },
-          remote: null,
-          base: this.baseViewFor(rt),
-          conflictStrategy: pair.conflictStrategy || "last-write-wins",
-          localScanIncomplete: true,
-        }),
-        pair.syncMode || "push-safe",
-      );
-
-      // The window's decisions are PERSISTED rather than executed inline. A
-      // crash now resumes from these rows instead of re-walking the tree to
-      // reach the same conclusions - three hours of decided work used to die
-      // with the process (2026-08-20 stress test).
-      if (ops.length > 0) {
-        for (const op of ops) {
-          if (op.kind === "create-remote-folder") totalNewFolders++;
-          else if (op.kind === "check-content") totalToVerify++;
-          else if (op.kind === "upload-new") totalNew++;
-          else if (op.kind === "upload-update") totalModified++;
-          if (op.kind === "upload-new" || op.kind === "upload-update") {
-            rt.totalBytesInBatch += op.sizeBytes;
-          }
-        }
-        // Absolute paths are resolvable from the pair root, so the queued op
-        // stays a plain PlanOp and survives a restart with no side table.
-        this.index.enqueueOps(pair.id, ops.map((op) => ({ kind: op.kind, payload: op })), Date.now());
-        if (!rt.batchStartedAt) rt.batchStartedAt = Date.now();
-        this.backpressure(rt).add(ops.length);
-      }
-      void absOf; // paths are rebuilt from the pair root at execution time
+      await this.planAndEnqueueScanWindow(rt, files, folders, new Set<string>(), totals, rowsAt);
 
       // Wait here if the executors are behind. This is not a stall: it means
       // uploads are running at full speed, which is the only way to reach the
@@ -2370,6 +3194,13 @@ export class SyncEngine extends EventEmitter {
       for (const entry of entries) {
         const absPath = join(dir, entry.name);
         const relPath = toRelPath(pair.localPath, absPath);
+
+        // A crashed download's temp file: removed here, during the walk the
+        // scan makes anyway, instead of by a second full walk at pair start.
+        if (entry.isFile() && isSyncTempFile(entry.name)) {
+          await removeStaleSyncTemp(absPath);
+          continue;
+        }
 
         const skipReason = ignoreReason(entry.name, entry.isDirectory(), pair.excludedPatterns, absPath);
         if (skipReason) {
@@ -2437,6 +3268,16 @@ export class SyncEngine extends EventEmitter {
       await walk(pair.localPath, 0);
       // Final partial window.
       await drainWindow();
+      // The held rename candidates, now that the walk is over.
+      if (heldCandidates.size > 0 && !this.stopped && (rt.status as SyncPairStatus) !== "paused") {
+        // Only a walk that read every folder may call an unseen row missing.
+        const complete = deniedDirs === 0 && depthSkipped === 0;
+        const confirmedMissing = await this.pairHeldRenames(rt, heldCandidates, complete ? scanGen : null);
+        if (!this.stopped && (rt.status as SyncPairStatus) !== "paused") {
+          await this.planAndEnqueueScanWindow(rt, heldCandidates, new Set<string>(), confirmedMissing, totals);
+        }
+        heldCandidates.clear();
+      }
     } finally {
       scanFinished = true;
       // Never leave the executor waiting on a scan that threw.
@@ -2447,8 +3288,8 @@ export class SyncEngine extends EventEmitter {
     if (skipsTotal > skipsLogged) {
       this.log(pair.id, `Skipped ${(skipsTotal - skipsLogged).toLocaleString()} more excluded entries this scan (see the pair's excluded patterns)`);
     }
-    this.log(pair.id, `Scan complete: ${totalNew.toLocaleString()} new, ${totalModified.toLocaleString()} modified, ${totalToVerify.toLocaleString()} verified, ${totalNewFolders.toLocaleString()} new folders`);
-    if (totalNew + totalModified === 0) {
+    this.log(pair.id, `Scan complete: ${totals.new.toLocaleString()} new, ${totals.modified.toLocaleString()} modified, ${totals.verify.toLocaleString()} verified, ${totals.folders.toLocaleString()} new folders`);
+    if (totals.new + totals.modified === 0) {
       this.log(pair.id, "Everything up to date - nothing to upload");
     }
 
@@ -2496,6 +3337,7 @@ export class SyncEngine extends EventEmitter {
         // would park the walk forever.
         this.backpressure(rt).remove(batch.length);
         this.refreshQueueProgress(rt);
+        this.maybeSweepDoneOps();
         this.emitStatus();
       }
     }
@@ -2515,7 +3357,11 @@ export class SyncEngine extends EventEmitter {
     if (folderEntries.length > 0) {
       const relPaths = folderEntries.map((e) => (e.op as Extract<PlanOp, { kind: "create-remote-folder" }>).relPath);
       await this.createNewFolders(rt, relPaths);
-      for (const e of folderEntries) this.index.completeOp(e.queued.id, now());
+      // One transaction for the batch: at synchronous=FULL each autocommitted
+      // completeOp was an fsync of its own.
+      this.index.transaction(() => {
+        for (const e of folderEntries) this.index.completeOp(e.queued.id, now());
+      });
     }
 
     // check-content: hash, then either drop it (bytes unchanged, adopt the new
@@ -2524,21 +3370,39 @@ export class SyncEngine extends EventEmitter {
     // lose the follow-up work.
     const checkEntries = entries.filter((e) => e.op.kind === "check-content");
     const promoted: UploadEntry[] = [];
-    for (const e of checkEntries) {
-      const op = e.op as Extract<PlanOp, { kind: "check-content" }>;
-      const record = this.index.getFileById(pair.id, op.baseRemoteId);
-      if (!record) { this.index.completeOp(e.queued.id, now()); continue; }
-      const toUpload: UploadEntry[] = [];
-      await this.hashCandidates(rt, [{ absPath: absOf(op.relPath), relPath: op.relPath, sizeBytes: op.sizeBytes, record }], toUpload);
-      if (toUpload.length === 0) {
-        const stat = await this.statOrNull(absOf(op.relPath));
-        this.index.completeOp(e.queued.id, now(), () => {
-          if (stat) this.index.upsertFile(pair.id, { ...record, localMtimeMs: stat.mtimeMs });
-        });
-      } else {
-        promoted.push(...toUpload);
-        this.index.completeOp(e.queued.id, now());
+    if (checkEntries.length > 0) {
+      // The whole batch goes to hashCandidates at once, so its bounded pool
+      // actually runs in parallel (one call per entry ran them one by one),
+      // and the outcomes are written in one transaction.
+      const orphaned: number[] = [];
+      const needs: (NeedsHashEntry & { opId: number })[] = [];
+      for (const e of checkEntries) {
+        const op = e.op as Extract<PlanOp, { kind: "check-content" }>;
+        const record = this.index.getFileById(pair.id, op.baseRemoteId);
+        if (!record) { orphaned.push(e.queued.id); continue; }
+        needs.push({ absPath: absOf(op.relPath), relPath: op.relPath, sizeBytes: op.sizeBytes, record, opId: e.queued.id });
       }
+      const changed: UploadEntry[] = [];
+      const verified = await this.hashCandidates(rt, needs, changed);
+      const changedPaths = new Set(changed.map((u) => u.relPath));
+      // Only a hash that MATCHED proves "unchanged". An entry the pool never
+      // reached (pause, stop) proves nothing and goes back to the queue.
+      const unchanged = needs.filter((n) => verified.has(n.relPath));
+      const unreached = needs.filter((n) => !changedPaths.has(n.relPath) && !verified.has(n.relPath));
+      const stats = await Promise.all(unchanged.map((n) => this.statOrNull(n.absPath)));
+      promoted.push(...changed);
+      this.index.transaction(() => {
+        for (const id of orphaned) this.index.completeOp(id, now());
+        for (const n of needs) if (changedPaths.has(n.relPath)) this.index.completeOp(n.opId, now());
+        for (const n of unreached) this.index.failOp(n.opId, now(), false);
+        unchanged.forEach((n, i) => {
+          const st = stats[i];
+          // Bytes unchanged: adopt the new mtime so it is not hashed again.
+          this.index.completeOp(n.opId, now(), () => {
+            if (st) this.index.upsertFile(pair.id, { ...n.record, localMtimeMs: st.mtimeMs, onDisk: true });
+          });
+        });
+      });
     }
 
     // Backfill: give an older file the content hash it never got, so it can
@@ -2548,6 +3412,10 @@ export class SyncEngine extends EventEmitter {
       const op = e.op as unknown as { remoteId: string; relPath: string };
       const record = this.index.getFileById(pair.id, op.remoteId);
       if (!record) { this.index.completeOp(e.queued.id, now()); continue; }
+      // Deferred by the budget: the row is retired unread. The file still
+      // has no hash, so the next backfill slice (queued again once the
+      // budget clears) picks it up; requeueing it here would spin the drain.
+      if (this.budget.deferBackgroundWork) { this.index.completeOp(e.queued.id, now()); continue; }
       const hash = await hashFile(longPath(absOf(op.relPath))).catch(() => undefined);
       this.index.completeOp(e.queued.id, now(), () => {
         // No hash (deleted, unreadable) still completes: retrying forever
@@ -2593,7 +3461,7 @@ export class SyncEngine extends EventEmitter {
             remoteName: newName,
             remoteFolderId: targetFolderId,
             localPath: op.toRelPath,
-            localMtimeMs: stat?.mtimeMs ?? record.localMtimeMs,
+            ...(stat ? { localMtimeMs: stat.mtimeMs, onDisk: true } : { localMtimeMs: record.localMtimeMs }),
             syncedAt: Date.now(),
           });
         });
@@ -2643,15 +3511,17 @@ export class SyncEngine extends EventEmitter {
     // are completed once their batch has been through the transfer paths. A
     // file that failed carries its own fileErrors row and is retried by the
     // next scan's plan.
-    for (const e of uploadEntries) this.index.completeOp(e.queued.id, now());
-    for (const e of entries) {
-      const kind = (e.op as { kind: string }).kind;
-      if (kind !== "create-remote-folder" && kind !== "check-content" && kind !== "upload-new" && kind !== "upload-update" && kind !== "move-remote" && kind !== "hash-backfill") {
-        // Kinds the push path does not execute (deletes are filtered out for
-        // push-safe, and two-way still runs through executeActions).
-        this.index.completeOp(e.queued.id, now());
+    this.index.transaction(() => {
+      for (const e of uploadEntries) this.index.completeOp(e.queued.id, now());
+      for (const e of entries) {
+        const kind = (e.op as { kind: string }).kind;
+        if (kind !== "create-remote-folder" && kind !== "check-content" && kind !== "upload-new" && kind !== "upload-update" && kind !== "move-remote" && kind !== "hash-backfill") {
+          // Kinds the push path does not execute (deletes are filtered out for
+          // push-safe, and two-way still runs through executeActions).
+          this.index.completeOp(e.queued.id, now());
+        }
       }
-    }
+    });
   }
 
   /**
@@ -2670,6 +3540,23 @@ export class SyncEngine extends EventEmitter {
   }
 
   /**
+   * Retention sweep for completed ops, at most once per OPS_SWEEP_EVERY_MS.
+   * It used to run only at engine start, so a machine that stays up for
+   * weeks kept every done row of every scan, and the progress counts above
+   * (done rows since the run began) had ever more history to step over.
+   */
+  private lastOpsSweepAt = 0;
+  private maybeSweepDoneOps(now = Date.now()): void {
+    if (now - this.lastOpsSweepAt < OPS_SWEEP_EVERY_MS) return;
+    this.lastOpsSweepAt = now;
+    try {
+      this.index.sweepDoneOps(now - OPS_RETENTION_MS);
+    } catch (err) {
+      this.logSwallowed("ops sweep", err);
+    }
+  }
+
+  /**
    * Queue a bounded slice of hash-backfill work, but only when the pair has
    * nothing else to do. It is strictly an optimization for later syncs, so it
    * must never compete with real transfers - and the batch is capped so the
@@ -2677,6 +3564,9 @@ export class SyncEngine extends EventEmitter {
    */
   private enqueueHashBackfill(rt: PairRuntime): void {
     const pairId = rt.pair.id;
+    // Optional work: under memory pressure it waits for the budget to clear
+    // (resumeBackgroundWork queues it then).
+    if (this.budget.deferBackgroundWork) return;
     try {
       if (this.index.countOpsByState(pairId, "pending") > 0) return;
       const remaining = this.index.countFilesWithoutHash(pairId);
@@ -2694,36 +3584,132 @@ export class SyncEngine extends EventEmitter {
   }
 
   /**
-   * Attach content hashes to the files in a window that could be renames.
-   *
-   * A rename looks like "a new local file appeared" plus "a tracked file went
-   * missing". Confirming it needs the content hash of the new file - which is
-   * I/O, so it cannot happen inside the pure planner. The candidate set is
-   * kept tiny: only files with no base record whose exact size matches a
-   * hashed base row that is not at its own path any more.
+   * One push-scan window's decision: repair pre-populated mtimes, plan with
+   * the planner (the engine's one decision point), and persist the ops.
+   * `confirmedMissing` is what rename detection proved gone (empty for an
+   * ordinary window, whose rename candidates are held for the walk's end).
    */
-  private async markRenameCandidates(rt: PairRuntime, files: Map<string, LocalFile>): Promise<void> {
-    const pairId = rt.pair.id;
-    const candidates: LocalFile[] = [];
-    for (const [key, file] of files) {
-      if (this.index.getFileByPath(pairId, key)) continue; // already tracked here
-      const bySize = this.index.findFilesBySize(pairId, file.sizeBytes);
-      const missing = bySize.some((r) => r.contentHash && !files.has(r.localPath));
-      if (missing) candidates.push(file);
-    }
-    if (candidates.length === 0) return;
-
-    const HASH_CONCURRENCY = 4;
-    let idx = 0;
-    const worker = async (): Promise<void> => {
-      while (idx < candidates.length) {
-        if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
-        const file = candidates[idx++];
-        const hash = await hashFile(longPath(join(rt.pair.localPath, file.relPath))).catch(() => undefined);
-        if (hash) file.contentHash = hash;
+  private async planAndEnqueueScanWindow(
+    rt: PairRuntime,
+    files: Map<string, LocalFile>,
+    folders: Set<string>,
+    confirmedMissing: Set<string>,
+    totals: { new: number; modified: number; verify: number; folders: number },
+    /** Every base row at the window's keys, already read (see drainWindow). */
+    rowsAt?: Map<string, SyncFileRecord[]>,
+  ): Promise<void> {
+    const { pair } = rt;
+    const at = (relPath: string): SyncFileRecord | undefined =>
+      rowsAt ? rowsAt.get(indexPathKey(relPath))?.[0] : this.index.getFileByPath(pair.id, relPath);
+    // State repair, not a decision: a record pre-populated from a remote
+    // snapshot (reinstall) is adopted (isAdoptedRecord), "match by size".
+    // Adopt the real mtime once the size confirms it, or the sentinel sticks
+    // forever and a later same-size edit becomes invisible. A real 1970 file
+    // (mtime 0, onDisk) is not adopted, so it is never "repaired" here and
+    // its edits go through the ordinary mtime and hash path.
+    for (const [relPath, file] of files) {
+      const record = at(relPath);
+      if (record && isAdoptedRecord(record) && record.localSizeBytes === file.sizeBytes) {
+        const repaired: SyncFileRecord = { ...record, localMtimeMs: file.mtimeMs, onDisk: true };
+        this.putFile(rt, repaired);
+        const list = rowsAt?.get(indexPathKey(relPath));
+        if (list) list[list.indexOf(record)] = repaired; // the planner reads the repaired row
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(HASH_CONCURRENCY, candidates.length) }, () => worker()));
+    }
+
+    // ONE decision point for the whole engine. localScanIncomplete is true by
+    // construction here: a window is a slice of the tree, so "absent locally"
+    // cannot be concluded from it - without this the planner would read every
+    // file outside the current window as deleted.
+    //
+    // Consequence, kept deliberately: in push mode a full scan never applies
+    // a deletion made while the app was closed (only the live watcher's
+    // unlink events delete on the server). Concluding "gone" needs the whole
+    // tree walked without a single unreadable folder, and acting on it from a
+    // windowed walk is how an unmounted drive or a permission flip would
+    // empty the cloud copy. Offline deletions stay on the server until the
+    // user removes them there or a watcher event reports them.
+    const ops = filterOpsForMode(
+      plan({
+        local: { files, folders },
+        remote: null,
+        base: rowsAt ? this.baseViewWithRows(rt, rowsAt) : this.baseViewFor(rt),
+        conflictStrategy: pair.conflictStrategy || "keep-both",
+        localScanIncomplete: true,
+        confirmedMissing,
+      }),
+      pair.syncMode || "push-safe",
+    );
+
+    // The window's decisions are PERSISTED rather than executed inline. A
+    // crash now resumes from these rows instead of re-walking the tree to
+    // reach the same conclusions - three hours of decided work used to die
+    // with the process (2026-08-20 stress test).
+    if (ops.length > 0) {
+      for (const op of ops) {
+        if (op.kind === "create-remote-folder") totals.folders++;
+        else if (op.kind === "check-content") totals.verify++;
+        else if (op.kind === "upload-new") totals.new++;
+        else if (op.kind === "upload-update") totals.modified++;
+        if (op.kind === "upload-new" || op.kind === "upload-update") {
+          rt.totalBytesInBatch += op.sizeBytes;
+        }
+      }
+      // Absolute paths are resolvable from the pair root, so the queued op
+      // stays a plain PlanOp and survives a restart with no side table.
+      this.index.enqueueOps(pair.id, ops.map((op) => ({ kind: op.kind, payload: op })), Date.now());
+      if (!rt.batchStartedAt) rt.batchStartedAt = Date.now();
+      this.backpressure(rt).add(ops.length);
+    }
+  }
+
+  /**
+   * The rows a push scan's held rename candidates may pair with, hashes
+   * attached to the candidates. After a COMPLETE walk (`gen` set) the rows
+   * the walk did not stamp are matched by (size, hash) through the index and
+   * only those are stat'd; after an incomplete one the per-row stat check
+   * (markRenameCandidates) runs over the held files instead.
+   */
+  private async pairHeldRenames(rt: PairRuntime, held: Map<string, LocalFile>, gen: number | null): Promise<Set<string>> {
+    if (gen === null) return this.markRenameCandidates(rt, held, new Map());
+    const root = rt.pair.localPath;
+    const { confirmedMissing } = await pairRenamesAfterWalk(this.index, rt.pair.id, held, gen, {
+      // Anything but a clean ENOENT counts as present: unreadable is not gone.
+      exists: (relPath) => stat(longPath(join(root, relPath))).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT"),
+      hash: (relPath) => hashFile(longPath(join(root, relPath))).catch(() => undefined),
+    }, {
+      concurrency: this.hashConcurrency(),
+      shouldStop: () => this.stopped || (rt.status as SyncPairStatus) === "paused",
+    });
+    return confirmedMissing;
+  }
+
+  /**
+   * Attach content hashes to the files in a window that could be renames,
+   * and return the base rows proven gone from disk. The selection rules live
+   * in rename-candidates.ts; this supplies the I/O. `seen` memoizes "does
+   * this old path still exist" for the whole scan, so a tracked file is
+   * stat'd at most once however many windows ask about its size.
+   */
+  private async markRenameCandidates(
+    rt: PairRuntime, files: Map<string, LocalFile>, seen: Map<string, boolean>,
+  ): Promise<Set<string>> {
+    const root = rt.pair.localPath;
+    const { confirmedMissing } = await markRenameCandidatesIn(this.index, rt.pair.id, files, {
+      exists: async (relPath) => {
+        const memo = seen.get(relPath);
+        if (memo !== undefined) return memo;
+        // Anything but a clean ENOENT counts as present: unreadable is not gone.
+        const present = await stat(longPath(join(root, relPath))).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT");
+        seen.set(relPath, present);
+        return present;
+      },
+      hash: (relPath) => hashFile(longPath(join(root, relPath))).catch(() => undefined),
+    }, {
+      concurrency: this.hashConcurrency(),
+      shouldStop: () => this.stopped || (rt.status as SyncPairStatus) === "paused",
+    });
+    return confirmedMissing;
   }
 
   /**
@@ -2745,18 +3731,39 @@ export class SyncEngine extends EventEmitter {
     expectedVersion: number | null,
     /** Contract 2: the local mtime in unix seconds, from the caller's stat. */
     sourceModifiedAt: number | null,
+    /** The caller's stat mtime: the file the delta must describe. */
+    mtimeMs: number,
     // Same shape uploadFile returns, so the caller treats both identically.
-  ): Promise<{ fileId: string; name: string; version?: number; updatedAt?: number } | null> {
+  ): Promise<{ fileId: string; name: string; version?: number; updatedAt?: number } | null | typeof DELTA_STOPPED> {
     const pair = rt.pair;
     if (!existingFileId) return null; // a new file has nothing to diff against
-
+    // Chunking is a full extra read plus a chunk list in memory: optional
+    // work the budget defers under memory pressure. The whole-file door is
+    // always correct, so deferring costs bandwidth, never data.
+    if (this.budget.deferBackgroundWork) return null;
+    // Decide what can be decided without reading the file first. A file
+    // outside the delta size window, or one with no chunk list to diff
+    // against, would be chunked only for shouldAttemptDelta to say no.
+    if (!blockTrackingApplies(sizeBytes)) return null;
     const prior = this.index.getBlocks(pair.id, existingFileId);
+    if (prior.length === 0) return null;
+    // The chunk list must describe the bytes the PUTs send and the commit
+    // declares. A save between chunking and the commit made the server
+    // assemble chunks that do not match the declared hashes. So the file is
+    // re-stat-ed after chunking and again after the PUTs, against the stat
+    // the caller took; any change abandons the delta for the whole-file door,
+    // which reads the file afresh and has its own torn-upload guard.
+    const unchanged = async (): Promise<boolean> => {
+      const now = await stat(longPath(absPath)).catch(() => null);
+      return !!now && now.size === sizeBytes && now.mtimeMs === mtimeMs;
+    };
     let chunks;
     try {
       chunks = await chunkFile(absPath);
     } catch {
       return null;
     }
+    if (!(await unchanged())) return null;
 
     const decision = shouldAttemptDelta(sizeBytes, prior.length, chunks.length);
     if (!decision.attempt) return null;
@@ -2780,11 +3787,17 @@ export class SyncEngine extends EventEmitter {
           [...unique.values()].map((c) => ({ hash: c.hash, size: c.size })),
         );
         for (const c of unique.values()) {
-          if (this.stopped || (rt.status as SyncPairStatus) === "paused") return null;
+          // A pause stops the upload; it is not a reason to send the whole file.
+          if (this.stopped || (rt.status as SyncPairStatus) === "paused") return DELTA_STOPPED;
           const target = presigned.get(c.hash);
           if (!target) return null; // server declined this chunk - fall back
           await this.client.uploadChunkToPresignedUrl(target.url, absPath, c.offset, c.size);
         }
+      }
+      if (this.stopped || (rt.status as SyncPairStatus) === "paused") return DELTA_STOPPED;
+      if (!(await unchanged())) {
+        this.log(pair.id, `"${relPath}" changed while its changed parts were being sent - sending the whole file instead`);
+        return null;
       }
 
       const name = relPath.split("/").pop()!;
@@ -2833,9 +3846,18 @@ export class SyncEngine extends EventEmitter {
    * Very large files are chunked with a larger average size so the block
    * count stays sane (a 10 GB file at 1 MB chunks would be 10,000 rows).
    */
-  private async recordBlocks(rt: PairRuntime, remoteId: string, absPath: string, sizeBytes: number): Promise<void> {
+  private async recordBlocks(
+    rt: PairRuntime, remoteId: string, absPath: string, sizeBytes: number,
+    /** The stat the upload recorded. A file edited since is not chunked: its
+     *  blocks would describe bytes the server never received. */
+    expect?: { size: number; mtimeMs: number },
+  ): Promise<void> {
     if (!blockTrackingApplies(sizeBytes)) return;
     try {
+      if (expect) {
+        const now = await stat(longPath(absPath)).catch(() => null);
+        if (!now || now.size !== expect.size || now.mtimeMs !== expect.mtimeMs) return;
+      }
       const chunks = await chunkFile(absPath);
       this.index.setBlocks(rt.pair.id, remoteId, chunks.map((c, idx) => ({
         idx, offset: c.offset, size: c.size, hash: c.hash,
@@ -2845,18 +3867,100 @@ export class SyncEngine extends EventEmitter {
     }
   }
 
+  // ── Optional background work (resource budget) ───────────────────
+  //
+  // Block lists and hash backfill only make LATER syncs cheaper. They read
+  // whole files, so they wait behind real transfers (a permit from the
+  // transfer semaphore each) and pause entirely while the budget says
+  // deferBackgroundWork, resuming when it clears (setResourceBudget).
+
+  /** Block-list recordings waiting their turn, newest per file. */
+  private blockQueue = new Map<string, { rt: PairRuntime; remoteId: string; absPath: string; sizeBytes: number; expect: { size: number; mtimeMs: number } }>();
+  private blockQueueRunning = false;
+
+  private scheduleRecordBlocks(rt: PairRuntime, remoteId: string, absPath: string, expect: { size: number; mtimeMs: number }): void {
+    if (!blockTrackingApplies(expect.size)) return;
+    const key = `${rt.pair.id}\0${remoteId}`;
+    this.blockQueue.delete(key); // re-insert so a newer upload goes to the back
+    this.blockQueue.set(key, { rt, remoteId, absPath, sizeBytes: expect.size, expect });
+    void this.runBlockQueue();
+  }
+
+  private async runBlockQueue(): Promise<void> {
+    if (this.blockQueueRunning) return;
+    this.blockQueueRunning = true;
+    try {
+      while (this.blockQueue.size > 0) {
+        if (this.stopped) { this.blockQueue.clear(); return; }
+        // Parked, not dropped: resumeBackgroundWork restarts this loop.
+        if (this.budget.deferBackgroundWork) return;
+        const [key, job] = this.blockQueue.entries().next().value!;
+        this.blockQueue.delete(key);
+        if (this.runtimes.get(job.rt.pair.id) !== job.rt) continue; // pair stopped or replaced
+        await this.transferSemaphore.acquire();
+        try {
+          await this.recordBlocks(job.rt, job.remoteId, job.absPath, job.sizeBytes, job.expect);
+        } finally {
+          this.transferSemaphore.release();
+        }
+      }
+    } finally {
+      this.blockQueueRunning = false;
+    }
+  }
+
+  /** The budget stopped deferring: restart what it parked. */
+  private resumeBackgroundWork(): void {
+    void this.runBlockQueue();
+    for (const rt of this.runtimes.values()) {
+      const mode = rt.pair.syncMode || "push-safe";
+      if (mode !== "push" && mode !== "push-safe") continue; // backfill is a push-scan step
+      if (this.stopped || rt.syncing || rt.status !== "idle") continue;
+      void this.runBackfillPass(rt);
+    }
+  }
+
+  /** One bounded slice of hash backfill outside a scan (see resumeBackgroundWork). */
+  private async runBackfillPass(rt: PairRuntime): Promise<void> {
+    rt.syncing = true;
+    try {
+      this.enqueueHashBackfill(rt);
+      await this.drainOps(rt, () => true);
+    } catch (err) {
+      this.logSwallowed("hash backfill", err);
+    } finally {
+      rt.syncing = false;
+      this.emitStatus();
+      // Watcher events that arrived meanwhile were buffered; replay them the
+      // way handleLocalChanges does when its own run ends.
+      if (rt.queuedSync && !this.stopped && rt.status === "idle") {
+        rt.queuedSync = false;
+        const drained = [...rt.queuedEvents.values()];
+        rt.queuedEvents.clear();
+        if (rt.queuedOverflow || drained.length === 0) {
+          rt.queuedOverflow = false;
+          this.runInitialScan(rt.pair.id);
+        } else {
+          void this.handleLocalChanges(rt.pair.id, drained);
+        }
+      }
+    }
+  }
+
   private async statOrNull(absPath: string): Promise<{ mtimeMs: number } | null> {
     return stat(longPath(absPath)).catch(() => null);
   }
 
   /** Hash files whose mtime changed but size didn't; queue actual changes. */
-  private async hashCandidates(rt: PairRuntime, needsHash: NeedsHashEntry[], toUpload: UploadEntry[]): Promise<void> {
-    if (needsHash.length === 0) return;
+  private async hashCandidates(rt: PairRuntime, needsHash: NeedsHashEntry[], toUpload: UploadEntry[]): Promise<Set<string>> {
+    /** Paths whose hash matched the record: the only proof of "unchanged". */
+    const verified = new Set<string>();
+    if (needsHash.length === 0) return verified;
     const { pair } = rt;
     this.log(pair.id, `Verifying ${needsHash.length.toLocaleString()} files (mtime changed, checking content)...`);
     rt.statusText = `Checking ${needsHash.length} changed files...`;
     this.emitStatus();
-    const HASH_CONCURRENCY = 10;
+    const HASH_CONCURRENCY = this.hashConcurrency();
     let hashIdx = 0;
     let actuallyChanged = 0;
     const hashWorker = async () => {
@@ -2873,7 +3977,8 @@ export class SyncEngine extends EventEmitter {
           } else {
             // Content identical - just update mtime in state so we don't re-hash next time
             const s = await stat(longPath(entry.absPath)).catch(() => null);
-            if (s) entry.record.localMtimeMs = s.mtimeMs;
+            if (s) { entry.record.localMtimeMs = s.mtimeMs; entry.record.onDisk = true; }
+            verified.add(entry.relPath);
           }
         } catch {
           // Can't hash (permission error, etc.) - treat as changed to be safe
@@ -2883,7 +3988,8 @@ export class SyncEngine extends EventEmitter {
       }
     };
     await Promise.all(Array.from({ length: Math.min(HASH_CONCURRENCY, needsHash.length) }, () => hashWorker()));
-    this.log(pair.id, `Verification done: ${actuallyChanged} actually changed, ${needsHash.length - actuallyChanged} unchanged (content identical)`);
+    this.log(pair.id, `Verification done: ${actuallyChanged} actually changed, ${verified.size} unchanged (content identical)`);
+    return verified;
   }
 
   /**
@@ -3014,6 +4120,19 @@ export class SyncEngine extends EventEmitter {
         const err = this.index.getError(rt.pair.id, f.relPath);
         if (err?.permanent) continue;
         if (err && err.retryCount >= MAX_FILE_RETRIES) { this.putError(rt, { ...err, permanent: true }); continue; }
+        // An UPDATE never takes the manifest: the manifest is a door for new
+        // files and skips any folder:name:size the server already holds, so
+        // a same-size edit sent this way was counted as done while the cloud
+        // kept the old bytes for good. A file with a base record (or a known
+        // server id) goes to the update door instead, which sends
+        // existingFileId and the version guard, as large files always have.
+        if (f.existingFileId || this.index.getFileByPath(rt.pair.id, f.relPath)) {
+          largeFiles.push(f);
+          continue;
+        }
+        // Replaced by a symlink since the scan: never followed (the scan's
+        // walk already refused symlinked folders above it).
+        if ((await lstat(longPath(f.absPath)).catch(() => null))?.isSymbolicLink()) continue;
         const parentRelPath = f.relPath.split("/").slice(0, -1).join("/");
         // A parent with no recorded remote id means folder creation failed or
         // was skipped for it. This used to fall back to the PAIR ROOT, which
@@ -3030,6 +4149,7 @@ export class SyncEngine extends EventEmitter {
             retryCount: (existing?.retryCount ?? 0) + 1,
             lastAttemptAt: Date.now(),
             permanent: false,
+            kind: "missing-parent",
           });
           continue;
         }
@@ -3060,18 +4180,25 @@ export class SyncEngine extends EventEmitter {
         continue;
       }
 
-      // Count skipped (already exist on server)
-      rt.completedFilesInBatch += manifest.skipped;
-      rt.completedBytesInBatch += mChunk
-        .filter(f => !manifest.uploads.find(u => u.relPath === f.relPath))
-        .reduce((s, f) => s + f.size, 0);
+      // What the server did not hand a URL for: refused outright, or skipped
+      // because it already holds that folder:name:size. A skip is NOT proof
+      // the bytes are ours (every file here has no base record, see above),
+      // so it is verified before anything counts it as synced.
+      const signed = new Set(manifest.uploads.map((u) => u.relPath));
+      const refusedByPath = new Map((manifest.refused ?? []).map((r) => [r.relPath, r.error] as const));
+      for (const [relPath, error] of refusedByPath) {
+        const existing = this.index.getError(rt.pair.id, relPath);
+        this.putError(rt, { filePath: relPath, error, retryCount: (existing?.retryCount ?? 0) + 1, lastAttemptAt: Date.now(), permanent: false, kind: "upload" });
+        this.log(pair.id, `Server refused "${relPath}" - ${error}`);
+      }
+      const skipped = mChunk.filter((f) => !signed.has(f.relPath) && !refusedByPath.has(f.relPath));
+      if (skipped.length > 0) await this.verifyManifestSkips(rt, skipped, largeFiles);
       this.emitStatus();
 
       if (manifest.uploads.length === 0) continue;
 
       // Upload directly to R2 via presigned URLs - bounded worker pool
       const uploaded: typeof manifest.uploads = [];
-      let uploadIdx = 0;
       let uploadFatalErr: Error | null = null;
 
       // Built once and reused by the upload workers and the commit loop below.
@@ -3084,50 +4211,45 @@ export class SyncEngine extends EventEmitter {
       // never sent), and what the transport checks the file against after.
       const preStats = new Map<string, import("fs").Stats>();
       const md5ByPath = new Map<string, string>();
-      const uploadWorker = async (): Promise<void> => {
-        while (uploadIdx < manifest.uploads.length) {
-          if (this.stopped || (rt.status as SyncPairStatus) === "paused" || uploadFatalErr) return;
+      const uploadOne = async (upload: (typeof manifest.uploads)[number]): Promise<void> => {
+        const entry = mChunkByPath.get(upload.relPath);
+        if (!entry) return;
 
-          const i = uploadIdx++;
-          const upload = manifest.uploads[i];
-          const entry = mChunkByPath.get(upload.relPath);
-          if (!entry) continue;
+        try {
+          const pre = await stat(longPath(entry.absPath));
+          preStats.set(upload.relPath, pre);
+          const put = await this.client.uploadToPresignedUrl(
+            upload.url,
+            entry.absPath,
+            upload.size,
+            upload.contentType,
+            { expect: { size: pre.size, mtimeMs: pre.mtimeMs } },
+          );
+          md5ByPath.set(upload.relPath, put.md5);
+          uploaded.push(upload);
 
-          try {
-            const pre = await stat(longPath(entry.absPath));
-            preStats.set(upload.relPath, pre);
-            const put = await this.client.uploadToPresignedUrl(
-              upload.url,
-              entry.absPath,
-              upload.size,
-              upload.contentType,
-              { expect: { size: pre.size, mtimeMs: pre.mtimeMs } },
-            );
-            md5ByPath.set(upload.relPath, put.md5);
-            uploaded.push(upload);
-
-            // Update progress
-            rt.completedFilesInBatch++;
-            rt.completedBytesInBatch += upload.size;
-            this.markProgress(rt);
-            this.emitStatus();
-          } catch (err: any) {
-            // Same fatal classes the download loop recognises. Without this the
-            // workers drained the queue recording one per-file error after
-            // another against a session that was already gone, and the caller
-            // was never told to stop and re-auth.
-            if (err.message === "SESSION_EXPIRED") { uploadFatalErr = err; return; }
-            if (isRateLimitError(err)) { uploadFatalErr = err; return; }
-            console.error(`[sync] Presigned upload failed for ${upload.relPath}:`, err.message);
-            const existing = this.index.getError(rt.pair.id, upload.relPath);
-            this.putError(rt, {
-              filePath: upload.relPath,
-              error: err.message,
-              retryCount: (existing?.retryCount ?? 0) + 1,
-              lastAttemptAt: Date.now(),
-              permanent: false,
-            });
-          }
+          // Update progress
+          rt.completedFilesInBatch++;
+          rt.completedBytesInBatch += upload.size;
+          this.markProgress(rt);
+          this.emitStatus();
+        } catch (err: any) {
+          // Same fatal classes the download loop recognises. Without this the
+          // workers drained the queue recording one per-file error after
+          // another against a session that was already gone, and the caller
+          // was never told to stop and re-auth.
+          if (err.message === "SESSION_EXPIRED") { uploadFatalErr = err; return; }
+          if (isRateLimitError(err)) { uploadFatalErr = err; return; }
+          console.error(`[sync] Presigned upload failed for ${upload.relPath}:`, err.message);
+          const existing = this.index.getError(rt.pair.id, upload.relPath);
+          this.putError(rt, {
+            filePath: upload.relPath,
+            error: err.message,
+            retryCount: (existing?.retryCount ?? 0) + 1,
+            lastAttemptAt: Date.now(),
+            permanent: false,
+            kind: "upload",
+          });
         }
       };
 
@@ -3135,8 +4257,12 @@ export class SyncEngine extends EventEmitter {
       // size-homogeneous and a chunk of tiny files runs a deeper pipeline than
       // one of near-5MB files.
       const chunkMaxBytes = manifest.uploads.reduce((m, u) => Math.max(m, u.size), 0);
-      const uploadConcurrency = directConcurrencyFor(this.config?.maxConcurrentTransfers || 3, chunkMaxBytes);
-      await Promise.all(Array.from({ length: Math.min(uploadConcurrency, manifest.uploads.length) }, () => uploadWorker()));
+      await runPool(
+        manifest.uploads,
+        () => directConcurrencyFor(this.transferLimit(), chunkMaxBytes, this.budget.transferCeiling),
+        uploadOne,
+        () => this.stopped || (rt.status as SyncPairStatus) === "paused" || uploadFatalErr !== null,
+      );
       if (uploadFatalErr) throw uploadFatalErr;
 
       // Commit uploaded files to DB in batches
@@ -3227,6 +4353,7 @@ export class SyncEngine extends EventEmitter {
                     retryCount: (existing?.retryCount ?? 0) + 1,
                     lastAttemptAt: Date.now(),
                     permanent: false,
+                    kind: "upload",
                   });
                   continue;
                 }
@@ -3242,6 +4369,7 @@ export class SyncEngine extends EventEmitter {
                   localPath: u.relPath,
                   localSizeBytes: s?.size ?? u.size,
                   localMtimeMs: s?.mtimeMs ?? Date.now(),
+                  onDisk: true,
                   contentHash: md5ByPath.get(u.relPath),
                   syncedAt: Date.now(),
                 });
@@ -3250,12 +4378,98 @@ export class SyncEngine extends EventEmitter {
             });
           } catch (err: any) {
             if (err.message === "SESSION_EXPIRED") throw err;
+            if (isRateLimitError(err)) throw err;
+            // The bytes are in R2 but no row exists, so none of these files is
+            // synced. Each gets a ledger row (it was only a console line, and
+            // the batch then read as done in the UI); the next scan plans them
+            // again because they still have no base record.
             console.error("[sync] Commit failed:", err.message);
+            const now = Date.now();
+            this.index.transaction(() => {
+              for (const u of cChunk) {
+                const existing = this.index.getError(rt.pair.id, u.relPath);
+                this.putError(rt, {
+                  filePath: u.relPath,
+                  error: `Uploaded but not saved on the server: ${err.message}`,
+                  retryCount: (existing?.retryCount ?? 0) + 1,
+                  lastAttemptAt: now,
+                  permanent: false,
+                  kind: "upload",
+                });
+              }
+            });
+            rt.completedFilesInBatch = Math.max(0, rt.completedFilesInBatch - cChunk.length);
+            this.log(pair.id, `Could not save ${cChunk.length.toLocaleString()} uploaded file${cChunk.length === 1 ? "" : "s"} on the server (${err.message}) - will retry`);
           }
         }
       }
 
     }
+  }
+
+  /**
+   * Files the manifest skipped because the server already holds a file of
+   * that name and size in that folder. None of them has a base record, so the
+   * skip proves only a name and a size. Each is recorded as synced only when
+   * the server's SHA-256 matches the local bytes; anything else (a different
+   * file, no server hash, a failed lookup) is sent through the update door so
+   * the cloud ends up holding the local bytes. Nothing here counts a file as
+   * done without one of those two outcomes.
+   */
+  private async verifyManifestSkips(
+    rt: PairRuntime,
+    skipped: { relPath: string; name: string; size: number; folder_id: string | null; absPath: string }[],
+    largeFiles: UploadEntry[],
+  ): Promise<void> {
+    const { pair } = rt;
+    await runPool(skipped, () => this.hashConcurrency(), async (f) => {
+      const entry: UploadEntry = { absPath: f.absPath, relPath: f.relPath, isNew: true, sizeBytes: f.size };
+      let remote: RemoteFileInfo | null = null;
+      let meta: Awaited<ReturnType<RemoteClient["getFileIntegrity"]>> = null;
+      try {
+        remote = await this.client.findFileInFolder(pair.workspaceId, f.folder_id, f.name, f.size);
+        if (remote) meta = await this.client.getFileIntegrity(remote.id);
+      } catch (err: any) {
+        if (err?.message === "SESSION_EXPIRED" || isRateLimitError(err)) throw err;
+        // Unverifiable is not verified: fall through to an upload.
+      }
+      if (remote && meta?.contentHash && meta.sizeBytes === f.size) {
+        const pre = await stat(longPath(f.absPath)).catch(() => null);
+        const digests = pre ? await hashFileDigests(f.absPath).catch(() => null) : null;
+        const post = digests ? await stat(longPath(f.absPath)).catch(() => null) : null;
+        const steady = !!pre && !!post && pre.size === post.size && pre.mtimeMs === post.mtimeMs;
+        if (steady && digests!.sha256 === meta.contentHash && pre!.size === meta.sizeBytes) {
+          this.putFile(rt, {
+            remoteId: remote.id,
+            remoteName: remote.name,
+            remoteFolderId: remote.folder_id ?? f.folder_id,
+            remoteSizeBytes: meta.sizeBytes,
+            remoteUpdatedAt: Number.isFinite(meta.updatedAt) ? meta.updatedAt : remote.updated_at,
+            remoteVersion: Number.isFinite(meta.version) ? meta.version : remote.current_version,
+            localPath: f.relPath,
+            localSizeBytes: pre!.size,
+            localMtimeMs: pre!.mtimeMs,
+            onDisk: true,
+            contentHash: digests!.md5,
+            syncedAt: Date.now(),
+          });
+          this.dropError(rt, f.relPath);
+          rt.completedFilesInBatch++;
+          rt.completedBytesInBatch += f.size;
+          return;
+        }
+      }
+      if (remote) {
+        // Same name, different (or unknown) bytes: replace the server file
+        // with a new version of it, guarded by the version just read so a
+        // concurrent edit there is not overwritten blindly.
+        entry.existingFileId = remote.id;
+        entry.expectedVersion = meta && Number.isFinite(meta.version) ? meta.version : remote.current_version;
+        entry.isNew = false;
+        this.log(pair.id, `"${f.relPath}" has the same name and size as a file already on the server but not the same content - sending it as a new version`);
+      }
+      largeFiles.push(entry);
+    }, () => this.stopped || (rt.status as SyncPairStatus) === "paused");
   }
 
   /** Upload large files individually with streaming through the Worker. */
@@ -3268,61 +4482,58 @@ export class SyncEngine extends EventEmitter {
     let rateLimitErr: Error | null = null;
     let sessionExpiredErr: Error | null = null;
 
-    let fileIdx = 0;
     const paused = () => rt.status === "paused";
-    const worker = async (): Promise<void> => {
-      while (fileIdx < largeFiles.length) {
-        if (this.stopped || paused() || rateLimitErr || sessionExpiredErr) return;
+    const uploadOne = async (file: UploadEntry, idx: number): Promise<void> => {
+      const fileError = this.index.getError(rt.pair.id, file.relPath);
+      if (fileError && fileError.permanent) return;
+      if (fileError && fileError.retryCount >= MAX_FILE_RETRIES) {
+        this.putError(rt, { ...fileError, permanent: true });
+        return;
+      }
 
-        const idx = fileIdx++;
-        const file = largeFiles[idx];
-        largeFiles[idx] = null as any;
-
-        const fileError = this.index.getError(rt.pair.id, file.relPath);
-        if (fileError && fileError.permanent) continue;
-        if (fileError && fileError.retryCount >= MAX_FILE_RETRIES) {
-          this.putError(rt, { ...fileError, permanent: true });
-          continue;
+      try {
+        await this.uploadLocalFile(rt, file.absPath, file.relPath, {
+          existingFileId: file.existingFileId, expectedVersion: file.expectedVersion,
+        });
+        this.dropError(rt, file.relPath);
+        rt.completedFilesInBatch++;
+        rt.completedBytesInBatch += file.sizeBytes;
+        this.emitStatus();
+      } catch (err: any) {
+        if (err.message === "SESSION_EXPIRED") {
+          sessionExpiredErr = err;
+          return;
         }
-
-        try {
-          await this.uploadLocalFile(rt, file.absPath, file.relPath);
-          this.dropError(rt, file.relPath);
-          rt.completedFilesInBatch++;
-          rt.completedBytesInBatch += file.sizeBytes;
-          this.emitStatus();
-        } catch (err: any) {
-          if (err.message === "SESSION_EXPIRED") {
-            sessionExpiredErr = err;
-            return;
-          }
-          if (isRateLimitError(err)) {
-            rateLimitErr = err;
-            const remaining = largeFiles.length - idx - 1;
-            console.log(`[sync] Rate limited during large file upload. ${remaining} files remaining.`);
-            return;
-          }
-          console.error(`[sync] upload failed for ${file.relPath}:`, err.message);
-          const existing = this.index.getError(rt.pair.id, file.relPath);
-          this.putError(rt, {
-            filePath: file.relPath,
-            error: err.message,
-            retryCount: (existing?.retryCount ?? 0) + 1,
-            lastAttemptAt: Date.now(),
-            permanent: err.message.includes("permission") || err.message.includes("EPERM") || err.message.includes("quota"),
-          });
+        if (isRateLimitError(err)) {
+          rateLimitErr = err;
+          const remaining = largeFiles.length - idx - 1;
+          console.log(`[sync] Rate limited during large file upload. ${remaining} files remaining.`);
+          return;
         }
-
-        // Save state periodically
+        console.error(`[sync] upload failed for ${file.relPath}:`, err.message);
+        const existing = this.index.getError(rt.pair.id, file.relPath);
+        this.putError(rt, {
+          filePath: file.relPath,
+          error: err.message,
+          retryCount: (existing?.retryCount ?? 0) + 1,
+          lastAttemptAt: Date.now(),
+          permanent: err.message.includes("permission") || err.message.includes("EPERM") || err.message.includes("quota"),
+          kind: "upload",
+        });
       }
     };
 
     // Large files are bandwidth-bound: extra parallel streams don't add
     // throughput on a saturated uplink, they only add bufferbloat (the
     // 2026-08-20 stress test took a whole wifi network down with the old
-    // auto-scale to 8). The user's setting is the worker count, full stop.
-    const baseConcurrency = this.config?.maxConcurrentTransfers || 3;
-    await Promise.all(Array.from({ length: Math.min(baseConcurrency, largeFiles.length) }, () => worker()));
+    // auto-scale to 8). The user's setting, under the budget's ceiling, is
+    // the worker count, read live between files.
+    await runPool(
+      largeFiles,
+      () => this.transferLimit(),
+      uploadOne,
+      () => this.stopped || paused() || rateLimitErr !== null || sessionExpiredErr !== null,
+    );
 
     // Propagate fatal errors after all workers finish
     if (sessionExpiredErr) throw sessionExpiredErr;
@@ -3340,7 +4551,10 @@ export class SyncEngine extends EventEmitter {
     if (rt.syncing) {
       // Buffer events (deduped by path) to process AFTER the current sync so
       // deletes and moves aren't lost - a plain rescan only re-finds additions.
-      const QUEUE_CAP = 200_000;
+      // Bounded by the resource budget, like the ops queue: each buffered
+      // event holds a path string, and a low-memory machine overflowing to
+      // one full rescan is cheaper than holding 200k of them.
+      const QUEUE_CAP = Math.max(1_000, this.budget.opsHighWater);
       for (const ev of events) rt.queuedEvents.set(ev.path, ev);
       if (rt.queuedEvents.size > QUEUE_CAP) {
         // Too many buffered changes - drop detail, fall back to full rescan
@@ -3405,6 +4619,18 @@ export class SyncEngine extends EventEmitter {
       const moves = new Map<string, string>(); // oldRelPath → newRelPath
       const handledPaths = new Set<string>();
       const claimedAdds = new Set<string>();
+      // One hash per added file however many same-size unlinks ask for it:
+      // a folder of N same-size files renamed at once used to hash each new
+      // file once per unlink, N^2 reads.
+      const addHashes = new Map<string, Promise<string | null>>();
+      const hashAdd = (path: string): Promise<string | null> => {
+        let h = addHashes.get(path);
+        if (!h) {
+          h = hashFile(longPath(path)).catch(() => null);
+          addHashes.set(path, h);
+        }
+        return h;
+      };
       for (const u of trackedUnlinks) {
         if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
         const candidates = (addsBySize.get(u.size) ?? []).filter(c => !claimedAdds.has(c.relPath));
@@ -3415,7 +4641,7 @@ export class SyncEngine extends EventEmitter {
           // Prove identity by streaming content hash (low RAM) - safe at any
           // size, so small hashed files still get clean moves.
           for (const c of candidates) {
-            const h = await hashFile(longPath(c.path)).catch(() => null);
+            const h = await hashAdd(c.path);
             if (h && h === u.record.contentHash) { matched = c; break; }
           }
         } else if (
@@ -3468,10 +4694,27 @@ export class SyncEngine extends EventEmitter {
           if (oldFileName !== newFileName) {
             await this.client.renameFile(existing.remoteId, newFileName);
           }
-          // Update local state
-          existing.record.localPath = newRel;
-          existing.record.remoteFolderId = newFolderId;
-          existing.record.remoteName = newFileName;
+          // Write the moved record back. This used to mutate the object read
+          // from the index and never persist it, so the index kept the OLD
+          // path: a new file later saved at that path uploaded with this
+          // file's id as existingFileId and overwrote it on the server. The
+          // row is keyed by remote id, so one upsert moves its path key; the
+          // error ledger is keyed by path, so both paths are cleared with it
+          // (the block list is keyed by remote id and still describes these
+          // bytes). The new stat keeps the record matching the file on disk.
+          const moved = await stat(longPath(join(rt.pair.localPath, newRel))).catch(() => null);
+          this.index.transaction(() => {
+            this.putFile(rt, {
+              ...existing.record,
+              localPath: newRel,
+              remoteFolderId: newFolderId,
+              remoteName: newFileName,
+              ...(moved ? { localMtimeMs: moved.mtimeMs, onDisk: true } : { localMtimeMs: existing.record.localMtimeMs }),
+              syncedAt: Date.now(),
+            });
+            this.dropError(rt, oldRel);
+            this.dropError(rt, newRel);
+          });
           this.log(rt.pair.id, `Moved: ${oldRel} → ${newRel}`);
         } catch (e: any) {
           if (e.message === "SESSION_EXPIRED") throw e;
@@ -3492,6 +4735,37 @@ export class SyncEngine extends EventEmitter {
         }
       }
 
+      // ── Deletions are re-checked against the disk before anything else ──
+      // A watcher unlink is not proof the file is gone. An editor's save
+      // (unlink, then recreate) can straddle two batches, and on a case-
+      // folding disk a case-only rename reports the old spelling as unlink.
+      // Deleting on the server there loses version history (or the file).
+      // So: the root must be there, the batch waits out a settle window
+      // once, and each path is looked at again. Only a path still absent is
+      // a deletion; one that is back is a change (or a case-only rename).
+      const reappeared = new Set<string>();
+      {
+        const mode = rt.pair.syncMode || "push-safe";
+        if (mode === "two-way" || mode === "push") {
+          const candidates = events
+            .filter((ev) => ev.type === "unlink" || ev.type === "unlinkDir")
+            .map((ev) => toRelPath(rt.pair.localPath, ev.path))
+            .filter((rel) => !handledPaths.has(rel));
+          if (candidates.length > 0) {
+            const rootProblem = await syncRootProblem(rt.pair.localPath);
+            if (rootProblem) throw new SyncRootUnavailableError(rootProblem);
+            await new Promise((r) => setTimeout(r, this.unlinkSettleMs));
+            for (const rel of candidates) {
+              if (!(await this.provenAbsent(rt, rel))) reappeared.add(rel);
+            }
+            for (const rel of reappeared) {
+              if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
+              if (await this.applyCaseOnlyRename(rt, rel)) handledPaths.add(rel);
+            }
+          }
+        }
+      }
+
       // ── Mass-deletion valve (whole batch, before any delete is issued) ──
       // Chokidar reports a vanished tree as one unlink per file and one
       // unlinkDir per folder, in no fixed order; judging each event alone
@@ -3505,30 +4779,36 @@ export class SyncEngine extends EventEmitter {
           const deletionEvents = events
             .filter((ev): ev is Extract<WatchEvent, { type: "unlink" | "unlinkDir" }> => ev.type === "unlink" || ev.type === "unlinkDir")
             .map((ev) => ({ type: ev.type, relPath: toRelPath(rt.pair.localPath, ev.path) }))
-            .filter((ev) => !handledPaths.has(ev.relPath));
+            .filter((ev) => !handledPaths.has(ev.relPath) && !reappeared.has(ev.relPath));
           if (deletionEvents.length > 0) {
             const pairId = rt.pair.id;
             // ONE pass over the index for the whole batch. The callbacks
             // this replaced each materialised every tracked file per call,
             // so a 300-event batch over 5,000 files did ~1.5M row reads
             // before deciding anything (fix round 1, F3).
-            const held = collectLocalDeletions(
-              deletionEvents,
-              trackedSnapshot(this.index.iterFiles(pairId), [...this.index.iterFolders(pairId)].map((f) => f.localPath)),
-            );
+            const held = collectLocalDeletions(deletionEvents, this.indexSnapshot(rt));
             if (deletionDecision(held.files.length, this.index.countFiles(pairId)) === "confirm") {
               // The rest of this batch (adds, edits) is deliberately NOT
               // buffered: stopping the watcher drops its own debounced queue
               // too, so a partial replay would be a half-truth. Both decision
               // paths end in a full rescan instead, which re-derives every
               // add, edit and rename from the disk - see resumeAfterDecision.
-              this.holdPendingDeletion(rt, held).catch((e) => this.logSwallowed("holdPendingDeletion", e));
+              this.holdPendingDeletion(rt, held, deletionEvents).catch((e) => this.logSwallowed("holdPendingDeletion", e));
               return;
+            }
+            // Under the threshold: every removed folder in the batch is
+            // applied in ONE pass (one range query per top-level folder, one
+            // batch delete), not once per unlinkDir event, each of which
+            // used to read the whole index.
+            const dirEvents = deletionEvents.filter((ev) => ev.type === "unlinkDir");
+            if (dirEvents.length > 0) {
+              await this.deleteRemovedFolders(rt, collectLocalDeletions(dirEvents, this.indexSnapshot(rt)));
             }
           }
         }
       }
 
+      const pendingUploads = new Map<string, { absPath: string; relPath: string }>();
       for (const event of events) {
         if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
         const relPath = toRelPath(rt.pair.localPath, event.path);
@@ -3543,7 +4823,7 @@ export class SyncEngine extends EventEmitter {
         const isDirEvent = event.type === "addDir" || event.type === "unlinkDir";
         // Chokidar's globs are case-sensitive, so `.GIT/x` reaches here; Git
         // metadata is never synced at any depth.
-        if (relPath.split("/").some(isProtectedName)) continue;
+        if (relPath.split("/").some((seg) => isProtectedName(seg) || isSyncTrashName(seg))) continue;
         const eventSkipReason = ignoreReason(fileName, isDirEvent, rt.pair.excludedPatterns, event.path);
         if (eventSkipReason) {
           if (eventSkipReason.startsWith("excluded") || eventSkipReason.startsWith("virtual")) {
@@ -3554,9 +4834,14 @@ export class SyncEngine extends EventEmitter {
 
         const mode = rt.pair.syncMode || "push-safe";
 
+        // Back on disk after its unlink (see the re-check above): a folder
+        // that is still there needs nothing, a file is a change.
+        if (event.type === "unlinkDir" && reappeared.has(relPath)) continue;
+        const asChange = event.type === "unlink" && reappeared.has(relPath);
+
         if (event.type === "addDir") {
           await this.ensureRemoteFolder(rt, relPath);
-        } else if (event.type === "add" || event.type === "change") {
+        } else if (event.type === "add" || event.type === "change" || asChange) {
           // FIX: Suppress events triggered by our own downloads to prevent
           // download → re-upload → re-download infinite loop.
           if (this.isRecentDownload(event.path)) {
@@ -3573,33 +4858,20 @@ export class SyncEngine extends EventEmitter {
             }
           }
 
-          // Skip files that are still being written (a later change event will
-          // re-trigger once they settle) - avoids backing up partial content.
-          if (!(await this.isFileStable(event.path))) continue;
-
-          try {
-            await this.uploadLocalFile(rt, event.path, relPath);
-          } catch (upErr: any) {
-            // Don't let one file's transient upload failure abandon the rest of
-            // the batch - later unlink/delete events in this same event list
-            // would be silently dropped. Session/rate-limit errors are fatal
-            // for the cycle (re-throw so the outer handler pauses the pair);
-            // everything else is recorded per-file and we move on.
-            if (upErr.message === "SESSION_EXPIRED") throw upErr;
-            if (isRateLimitError(upErr)) throw upErr;
-            console.error(`[sync] upload failed for ${relPath}:`, upErr.message);
-            const existing = this.index.getError(rt.pair.id, relPath);
-            this.putError(rt, {
-              filePath: relPath,
-              error: upErr.message,
-              retryCount: (existing?.retryCount ?? 0) + 1,
-              lastAttemptAt: Date.now(),
-              permanent: upErr.message.includes("permission") || upErr.message.includes("EPERM") || upErr.message.includes("quota"),
-            });
-          }
+          // Queued, then run through a bounded pool after this loop: one
+          // upload at a time made a batch of many saved files one round trip
+          // per file. Last event per path wins.
+          pendingUploads.set(relPath, { absPath: event.path, relPath });
         } else if (event.type === "unlink" && (mode === "two-way" || mode === "push")) {
           // Delete from cloud only in full sync or push mode (not push-safe/backup)
           const found = this.lookupByPath(rt, relPath);
+          const openErr = found ? this.index.getError(rt.pair.id, relPath) : undefined;
+          if (found && neverMaterialisedLocally(found.record, openErr)) {
+            // Never on this computer (a download pending or failed): its
+            // absence is not the user's deletion. The cloud copy stays.
+            this.recordDeletionNotSent(rt, relPath, openErr);
+            continue;
+          }
           if (found) {
             try {
               await this.client.deleteFile(found.remoteId);
@@ -3615,44 +4887,40 @@ export class SyncEngine extends EventEmitter {
             }
           }
         } else if (event.type === "unlinkDir" && (mode === "two-way" || mode === "push")) {
-          // FIX: Handle folder deletion - delete remote folder contents.
-          // Find all tracked files under this folder and delete them remotely.
-          const prefix = relPath + "/";
-          const toDelete: { remoteId: string; localPath: string }[] = [];
-          for (const [remoteId, record] of [...this.index.iterFiles(rt.pair.id)].map((r) => [r.remoteId, r] as const)) {
-            if (record.localPath === relPath || record.localPath.startsWith(prefix)) {
-              toDelete.push({ remoteId, localPath: record.localPath });
-            }
-          }
-          // Batch delete - 500 files per request instead of 1 per file
-          if (toDelete.length > 0) {
-            try {
-              const result = await this.client.deleteFilesBatch(rt.pair.workspaceId, toDelete.map(d => d.remoteId));
-              this.reconcileBatchDelete(rt, toDelete, result);
-              this.log(rt.pair.id, result.deleted === toDelete.length
-                ? `Deleted ${toDelete.length} files remotely (folder removed)`
-                : `Deleted ${result.deleted} of ${toDelete.length} files remotely (folder removed); the rest were already gone or not yours to delete`);
-            } catch (e: any) {
-              if (isRateLimitError(e)) throw e;
-              if (e.message === "SESSION_EXPIRED") throw e;
-              // Refused as a whole (a 403 covers every id in the batch). No
-              // row is dropped, so nothing reads as new next cycle; each file
-              // carries the refusal instead, and delete-remote skips them.
-              console.error(`[sync] Batch delete failed: ${e.message}`);
-              for (const { localPath } of toDelete) this.recordRemoteRefusal(rt, localPath, "Delete", e);
-            }
-          }
-          // Clean up folder state
-          for (const folderRelPath of [...this.index.iterFolders(rt.pair.id)].map((f) => f.localPath)) {
-            if (folderRelPath === relPath || folderRelPath.startsWith(prefix)) {
-              this.dropFolder(rt, folderRelPath);
-            }
-          }
+          // Applied above for the whole batch (deleteRemovedFolders).
+          continue;
         }
         // push-safe: skip deletes (backup mode - never delete from cloud)
-
-        // Save state periodically
       }
+
+      // The batch's uploads, after its folder creations and deletions (the
+      // order the old loop effectively had for a path's own events, since an
+      // upload of a file deleted later in the batch fails on its stat).
+      await runPool([...pendingUploads.values()], () => this.transferLimit(), async ({ absPath, relPath }) => {
+        // Skip files that are still being written (a later change event will
+        // re-trigger once they settle) - avoids backing up partial content.
+        if (!(await this.isFileStable(absPath))) return;
+        try {
+          await this.uploadLocalFile(rt, absPath, relPath);
+        } catch (upErr: any) {
+          // Don't let one file's transient upload failure abandon the rest of
+          // the batch. Session/rate-limit errors are fatal for the cycle
+          // (re-thrown so the outer handler pauses the pair); everything else
+          // is recorded per-file and we move on.
+          if (upErr.message === "SESSION_EXPIRED") throw upErr;
+          if (isRateLimitError(upErr)) throw upErr;
+          console.error(`[sync] upload failed for ${relPath}:`, upErr.message);
+          const existing = this.index.getError(rt.pair.id, relPath);
+          this.putError(rt, {
+            filePath: relPath,
+            error: upErr.message,
+            retryCount: (existing?.retryCount ?? 0) + 1,
+            lastAttemptAt: Date.now(),
+            permanent: upErr.message.includes("permission") || upErr.message.includes("EPERM") || upErr.message.includes("quota"),
+            kind: "upload",
+          });
+        }
+      }, () => this.stopped || (rt.status as SyncPairStatus) === "paused");
 
       if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
 
@@ -3697,14 +4965,94 @@ export class SyncEngine extends EventEmitter {
     }
   }
 
+  /**
+   * The deletion guard's view of the tracked tree, answered by the index
+   * (path lookups and range scans) instead of a snapshot of every row.
+   */
+  private indexSnapshot(rt: PairRuntime): TrackedSnapshot {
+    const pairId = rt.pair.id;
+    const strip = (prefix: string): string => prefix.replace(/\/$/, "");
+    // A row whose file never reached this computer is not something the user
+    // deleted, so it is left out of every deletion this view feeds.
+    const errorAt = this.errorLookup(rt);
+    const local = (f: SyncFileRecord): boolean => !neverMaterialisedLocally(f, errorAt(f.localPath));
+    return {
+      fileByPath: (relPath) => {
+        const f = this.index.getFileByPath(pairId, relPath);
+        return f && local(f) ? f : undefined;
+      },
+      filesUnder: (prefix) => this.index.listFilesUnder(pairId, strip(prefix)).filter(local),
+      foldersUnder: (prefix) => this.index.listFoldersUnder(pairId, strip(prefix)),
+      hasFolder: (relPath) => this.index.getFolder(pairId, relPath) !== undefined,
+    };
+  }
+
+  /**
+   * The pair's open errors by path, read once on first use. The ledger is
+   * small (capped by retries and pruning), so one read beats a query per
+   * file in a large deletion.
+   */
+  private errorLookup(rt: PairRuntime): (relPath: string) => SyncFileError | undefined {
+    let byPath: Map<string, SyncFileError> | null = null;
+    return (relPath) => {
+      if (!byPath) {
+        byPath = new Map();
+        if (this.index.countErrors(rt.pair.id) > 0) for (const e of this.index.iterErrors(rt.pair.id)) byPath.set(e.filePath, e);
+      }
+      return byPath.get(relPath);
+    };
+  }
+
+  /** Delete the cloud copies of every file under folders removed locally. */
+  private async deleteRemovedFolders(rt: PairRuntime, held: { files: { remoteId: string; localPath: string }[]; folders: string[] }): Promise<void> {
+    // A file already refused permanently is not asked again (same rule as
+    // delete-remote); its row stays.
+    const toDelete = held.files.filter((f) => !this.index.getError(rt.pair.id, f.localPath)?.permanent);
+    if (toDelete.length > 0) {
+      try {
+        const result = await this.client.deleteFilesBatch(rt.pair.workspaceId, toDelete.map((d) => d.remoteId));
+        this.reconcileBatchDelete(rt, toDelete, result);
+        this.log(rt.pair.id, result.deleted === toDelete.length
+          ? `Deleted ${toDelete.length} files remotely (folder removed)`
+          : `Deleted ${result.deleted} of ${toDelete.length} files remotely (folder removed); the rest were already gone or not yours to delete`);
+      } catch (e: any) {
+        if (isRateLimitError(e)) throw e;
+        if (e.message === "SESSION_EXPIRED") throw e;
+        // Refused as a whole (a 403 covers every id in the batch). No row is
+        // dropped, so nothing reads as new next cycle; each file carries the
+        // refusal instead, and delete-remote skips them.
+        console.error(`[sync] Batch delete failed: ${e.message}`);
+        for (const { localPath } of toDelete) this.recordRemoteRefusal(rt, localPath, "Delete", e);
+      }
+    }
+    // Folder rows go with their tree.
+    this.index.transaction(() => {
+      for (const rel of held.folders) this.dropFolder(rt, rel);
+    });
+  }
+
   // ── Handle remote changes (pull / pull-safe modes) ────────────────
 
-  private async handleRemoteChanges(pairId: string, snapshot: RemoteSnapshot): Promise<void> {
+  private async handleRemoteChanges(pairId: string, snapshot: RemoteSnapshot | SqliteRemoteStore): Promise<void> {
     const rt = this.runtimes.get(pairId);
-    if (!rt || rt.status === "paused" || rt.status === "rate-limited" || rt.status === "needs-confirmation" || rt.status === "needs-permission" || rt.syncing) return;
+    if (!rt || rt.status === "paused" || rt.status === "rate-limited" || rt.status === "needs-confirmation" || rt.status === "needs-permission") return;
 
     const mode = rt.pair.syncMode || "push-safe";
     if (!["pull", "pull-safe"].includes(mode)) return;
+    if (rt.syncing) {
+      // A snapshot that arrives mid-run used to be dropped, and an idle
+      // poller does not send the same state twice, so a remote change could
+      // wait for the NEXT change to be applied. Keep the newest one.
+      rt.remotePending = snapshot;
+      return;
+    }
+    let failed = false;
+    const store = isRemoteListing(snapshot) && snapshot.listingKind === "sqlite" ? (snapshot as SqliteRemoteStore) : null;
+    // Changes recorded while this pass runs belong to the next one.
+    const seqAtStart = store?.maxChangeSeq() ?? 0;
+    const genAtStart = store?.listingGeneration() ?? 0;
+    let passWasFull = true;
+    let completed = false;
 
     rt.syncing = true;
     rt.status = "syncing";
@@ -3713,61 +5061,83 @@ export class SyncEngine extends EventEmitter {
 
 
     try {
-      // Build path map from remote files - the shared builder, so an unknown
-      // folder_id is reported rather than resolved to the sync root.
-      this.clearUnknownParentErrors(rt);
-      const { filePathMap, unknownParent } = buildRemotePaths(
-        snapshot.files, snapshot.folders, rt.pair.remoteFolderId, normalizeRel,
-      );
+      // The listing as paths, from either holder: the SQLite store (what the
+      // poller keeps) or a plain snapshot. Paths come from the shared
+      // builder's rules, so an unknown folder_id is reported rather than
+      // resolved to the sync root. Only listed files whose base row is
+      // missing or out of step can need anything (pull-plan.ts); every other
+      // listed file is a no-op for this pass, so it is not visited.
+      const listing = toListing(snapshot, rt.pair.remoteFolderId);
+      const pullBase: PullBase = {
+        getFileById: (id) => this.index.getFileById(rt.pair.id, id),
+        iterFiles: () => this.index.iterFiles(rt.pair.id),
+      };
+      // A delta pass plans from the change set alone. Valid only when the
+      // last pass finished with everything else in step: no failed pass
+      // since, no full listing since (a full listing can bring back or
+      // re-list anything), not the pair's first listing, and not too many
+      // passes in a row (a periodic full selection retries whatever a pass
+      // skipped without failing: a conflict, an unknown parent, a collision).
+      const plan = rt.pullPlan;
+      let changedIds: string[] | null = null;
+      if (store && plan && !plan.needsFull && plan.lastGen === genAtStart
+          && !store.allDirty() && plan.deltaPasses < PULL_FULL_SELECTION_EVERY) {
+        const changes = store.changes(PULL_MAX_DELTA_CHANGES + 1);
+        if (changes.length <= PULL_MAX_DELTA_CHANGES) {
+          changedIds = changes.filter((c) => c.kind === "file" && c.seq <= seqAtStart).map((c) => c.remoteId);
+        }
+      }
+      passWasFull = changedIds === null;
+      if (passWasFull) this.clearUnknownParentErrors(rt);
       const unresolved: RemoteFileInfo[] = [];
-      const unknownIds = new Set(unknownParent.map((f) => f.id));
       // The two-way reconciler drops excluded remote paths; this pass never
       // did, so a pull or pull-safe pair downloaded `.git/hooks/pre-commit`
       // straight into an excluded local `.git` (bounty 2026-11-07, recheck
       // 2026-11-11). Ignored files are left out of every step below.
-      const ignoredIds = new Set<string>();
-      for (const [remoteId, relPath] of filePathMap) {
-        if (this.remotePathIgnored(rt, relPath, false)) {
-          filePathMap.delete(remoteId);
-          ignoredIds.add(remoteId);
-        }
-      }
+      const isIgnored = (relPath: string): boolean => this.remotePathIgnored(rt, relPath, false);
+      const ignoredListed = (f: ListedFile): boolean => f.relPath !== null && isIgnored(f.relPath);
 
       // Remote names that fold to one local path (macOS, Windows) would land
       // on one file, the second download over the first. Same rule as the
       // reconciler: every member of a group is left alone and reported.
-      this.clearCaseCollisionErrors(rt);
-      const collisions = findCaseCollisions(
-        [...filePathMap].map(([remoteId, relPath]) => ({ remoteId, relPath })),
-        FOLDS_CASE,
-      );
+      const delta = changedIds !== null
+        ? pullDelta(store!, (ids) => this.index.getFilesByIds(rt.pair.id, ids), changedIds, isIgnored, pathKey)
+        : null;
+      // A delta pass keeps the collision errors it did not look at (it saw
+      // only its own keys); a full selection rebuilds them all.
+      if (!delta) this.clearCaseCollisionErrors(rt);
+      const collisions = delta ? delta.collisions : pullCollisions(listing, isIgnored, FOLDS_CASE);
       const collidedIds = new Set<string>();
-      for (const group of collisions.values()) for (const m of group) collidedIds.add(m.remoteId);
-      if (collisions.size > 0) this.recordCaseCollisions(rt, [...collisions.values()]);
+      for (const group of collisions) for (const m of group) collidedIds.add(m.remoteId);
+      if (collisions.length > 0) this.recordCaseCollisions(rt, collisions);
 
-      // Guard disk space up-front - pull can otherwise fill the volume.
+      // Guard disk space up-front - pull can otherwise fill the volume. A
+      // delta pass already holds its (few) files; a full selection streams
+      // the join once for the sum and once more below to download, rather
+      // than holding every out-of-step file. A SQL SUM over the join would
+      // count ignored and colliding files too, which are never downloaded,
+      // and could refuse a pass forever on a nearly full disk.
       let neededBytes = 0;
-      for (const [remoteId, file] of snapshot.files) {
-        if (collidedIds.has(remoteId) || ignoredIds.has(remoteId)) continue;
-        const existing = this.index.getFileById(rt.pair.id, remoteId);
-        if (!existing || file.updated_at !== existing.remoteUpdatedAt || file.size_bytes !== existing.remoteSizeBytes) {
-          neededBytes += file.size_bytes;
-        }
+      for (const f of delta ? delta.outOfStep : pullOutOfStep(listing, pullBase)) {
+        if (collidedIds.has(f.id) || ignoredListed(f)) continue;
+        neededBytes += f.info.size_bytes;
       }
       await this.ensureDiskSpace(rt.pair.localPath, neededBytes);
 
       // Download new/changed remote files
       const landed = this.openLandedBatch(rt);
       try {
-        for (const [remoteId, file] of snapshot.files) {
+        for (const listed of delta ? delta.outOfStep : pullOutOfStep(listing, pullBase)) {
           if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
-          if (collidedIds.has(remoteId) || ignoredIds.has(remoteId)) continue;
+          const remoteId = listed.id;
+          const file = listed.info;
+          if (collidedIds.has(remoteId) || ignoredListed(listed)) continue;
           const existing = this.index.getFileById(rt.pair.id, remoteId);
           // A file whose folder is not in this snapshot: keep a previously
           // synced copy at its last known path (content may still update in
           // place); a never-seen file waits for its folder.
-          const resolved = filePathMap.get(remoteId);
-          if (resolved === undefined || unknownIds.has(remoteId)) {
+          const resolved = listed.relPath ?? undefined;
+          if (resolved === undefined) {
             if (!existing) { unresolved.push(file); continue; }
           }
           const relPath = resolved ?? existing!.localPath;
@@ -3871,9 +5241,10 @@ export class SyncEngine extends EventEmitter {
       // state, skip deletions to avoid data loss from incomplete snapshots
       // (e.g., API pagination errors or network interruptions).
       if (mode === "pull") {
-        const remoteIds = new Set(snapshot.files.keys());
         const storedCount = this.index.countFiles(rt.pair.id);
-        const missingCount = [...this.index.iterFiles(rt.pair.id)].map((r) => r.remoteId).filter(id => !remoteIds.has(id)).length;
+        // Only the rows the listing lost: counted first (one anti-join), and
+        // read a page at a time only once the valve lets them through.
+        const missingCount = delta ? delta.notListed.length : pullNotListedCount(listing, pullBase);
 
         // If more than 50% of tracked files are missing from the snapshot
         // and there are more than 5 missing, assume the snapshot is incomplete
@@ -3889,23 +5260,37 @@ export class SyncEngine extends EventEmitter {
           // did not happen - say so where the user can see it.
           this.reportSuppressedDeletions(rt, missingCount, "over-threshold");
         } else {
-          for (const [id, record] of [...this.index.iterFiles(rt.pair.id)].map((r) => [r.remoteId, r] as const)) {
-            if (!remoteIds.has(id)) {
-              // A row under a path this pair now ignores is forgotten, never
-              // acted on: the local file there is out of sync's hands.
-              if (this.remotePathIgnored(rt, record.localPath, false)) {
-                this.dropFile(rt, id);
-                continue;
-              }
-              const absPath = join(rt.pair.localPath, record.localPath);
-              try {
-                const how = await this.removeLocalFile(rt, absPath);
-                this.dropFile(rt, id);
-                this.dropError(rt, record.localPath);
-                console.log(`[sync] Deleted local (${how}): ${record.localPath}`);
-              } catch (error) {
-                this.recordLocalDeletionFailure(rt, record.localPath, error);
-              }
+          const pages = delta ? [delta.notListed] : pullNotListedPages(listing, pullBase);
+          for (const page of pages) for (const record of page) {
+            const id = record.remoteId;
+            if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
+            // A row under a path this pair now ignores is forgotten, never
+            // acted on: the local file there is out of sync's hands.
+            if (this.remotePathIgnored(rt, record.localPath, false)) {
+              this.dropFile(rt, id);
+              continue;
+            }
+            const absPath = join(rt.pair.localPath, record.localPath);
+            // The same protection the download side gives a local edit: a
+            // file that no longer matches its record was changed here, and on
+            // a download-only pair that edit exists nowhere else. It is kept
+            // and forgotten (the row is dropped, so it is just a local file
+            // now) rather than sent to the trash with the server's deletion.
+            const check = await this.checkBeforeLocalDelete(rt, record);
+            if (check === "unsafe" || check === "unreadable") continue; // retried next poll
+            if (check === "changed") {
+              this.log(rt.pair.id, `Kept "${record.localPath}" - it was deleted on the server but changed here since it was last synced`);
+              this.dropFile(rt, id);
+              this.dropError(rt, record.localPath);
+              continue;
+            }
+            try {
+              const how = check === "unchanged" ? await this.removeLocalFile(rt, absPath) : "missing";
+              this.dropFile(rt, id);
+              this.dropError(rt, record.localPath);
+              console.log(`[sync] Deleted local (${how}): ${record.localPath}`);
+            } catch (error) {
+              this.recordLocalDeletionFailure(rt, record.localPath, error);
             }
           }
         }
@@ -3915,8 +5300,13 @@ export class SyncEngine extends EventEmitter {
 
       rt.status = "idle";
       this.putPairMeta(rt, { lastFullSyncAt: Date.now(), lastRemotePollAt: Date.now() });
+      completed = true;
+      rt.pullPlan = store
+        ? { lastGen: passWasFull ? genAtStart : rt.pullPlan!.lastGen, deltaPasses: passWasFull ? 0 : rt.pullPlan!.deltaPasses + 1, needsFull: false }
+        : undefined;
     } catch (err: any) {
       if (this.stopped || (rt.status as SyncPairStatus) === "paused") return;
+      failed = true;
       if (err.message === "SESSION_EXPIRED") {
         this.sessionExpired(rt);
       } else if (isRateLimitError(err)) {
@@ -3926,8 +5316,27 @@ export class SyncEngine extends EventEmitter {
         this.setError(rt, err.message);
       }
     } finally {
+      // Consume the change rows up to where this pass started: a change
+      // recorded meanwhile is the next pass's (a delta pass plans from
+      // them). A pass that did not finish consumes them too, and marks the
+      // next one a full selection, so nothing it skipped is lost.
+      if (!completed && rt.pullPlan) rt.pullPlan.needsFull = true;
+      if (store) {
+        try { store.consumeChanges(seqAtStart, passWasFull); } catch (e) { this.logSwallowed("consumeChanges", e); }
+      }
       rt.syncing = false;
       this.emitStatus();
+      const pending = rt.remotePending ?? null;
+      rt.remotePending = null;
+      if (pending && !failed && !this.stopped && this.runtimes.get(pairId) === rt && rt.status === "idle") {
+        // Newer state arrived during this run: apply it now.
+        void this.handleRemoteChanges(pairId, pending);
+      } else if (failed || pending) {
+        // Not retried in a loop (a full disk would spin), but not dropped
+        // either: the next scheduled poll delivers its snapshot even if the
+        // server has not changed since.
+        rt.poller?.redeliverNext();
+      }
       if (rt.repollAfterSync) {
         rt.repollAfterSync = false;
         rt.poller?.triggerNow();
@@ -4102,6 +5511,7 @@ export class SyncEngine extends EventEmitter {
         localPath: relPath,
         localSizeBytes: s.size,
         localMtimeMs: s.mtimeMs,
+        onDisk: true,
         syncedAt: Date.now(),
       });
       if (!landed) await this.flushLanded(rt, batch);
@@ -4120,7 +5530,13 @@ export class SyncEngine extends EventEmitter {
     relPath: string,
     /** "keep-local" = the user overruled the server, so send no version guard
      *  (fix round 1, F4) - otherwise the retry 409s forever. */
-    opts: { reason?: "sync" | "keep-local" } = {},
+    opts: {
+      reason?: "sync" | "keep-local";
+      /** A server file to replace when no base record names one (see
+       *  verifyManifestSkips), with the version read for its guard. */
+      existingFileId?: string;
+      expectedVersion?: number | null;
+    } = {},
   ): Promise<void> {
     if (this.stopped) return;
     await this.transferSemaphore.acquire();
@@ -4134,9 +5550,17 @@ export class SyncEngine extends EventEmitter {
     let transfer: ActiveTransfer | null = null;
     try {
       if (this.stopped) return;
+      // Watcher events (chokidar reports symlinks as files) and queued
+      // retries reach here without the scanner's filter. A symlink, or a
+      // path through a symlinked folder, is never uploaded: following it
+      // can send a file from outside the sync root.
+      if (await this.crossesSymlink(rt.pair.localPath, relPath)) {
+        this.log(rt.pair.id, `Skipped "${relPath}" - symbolic links are not synced`);
+        return;
+      }
 
       const fileName = relPath.split("/").pop()!;
-      const s = await stat(longPath(absPath));
+      let s = await stat(longPath(absPath));
 
       // The remote folder this file belongs in. An unknown parent used to
       // resolve to the PAIR ROOT, so a large file under a directory whose
@@ -4171,65 +5595,112 @@ export class SyncEngine extends EventEmitter {
       this.emitStatus();
 
       const existing = this.lookupByPath(rt, relPath);
-      const existingFileId = existing?.remoteId ?? null;
+      const existingFileId = existing?.remoteId ?? opts.existingFileId ?? null;
 
       // ONE decision, then it travels with whichever door the file takes.
-      const expectedVersion = expectedVersionFor({
-        baseVersion: existing?.record.remoteVersion,
-        isUpdate: existingFileId !== null,
-        sendGuard: shouldSendVersionGuard({
-          conflictStrategy: rt.pair.conflictStrategy,
-          reason: opts.reason ?? "sync",
-        }),
+      const sendGuard = shouldSendVersionGuard({
+        conflictStrategy: rt.pair.conflictStrategy,
+        reason: opts.reason ?? "sync",
       });
+      // What this upload replaces. Moves to the server's new version when an
+      // attempt was committed but not clean (see UploadNotCleanError).
+      let target = {
+        fileId: existingFileId,
+        expectedVersion: expectedVersionFor({
+          baseVersion: existing ? existing.record.remoteVersion : opts.expectedVersion,
+          isUpdate: existingFileId !== null,
+          sendGuard,
+        }),
+      };
 
       let lastUploadEmit = 0;
-      let result: { fileId: string; name: string; version?: number; updatedAt?: number };
-      try {
-        // Send only the changed parts when that is possible and cheaper.
-        // Returns null for anything doubtful, and the proven whole-file path
-        // runs instead - an optimization may cost time, never data. Inside
-        // the try because it reaches the server first and can therefore be
-        // the door that answers 409.
-        const delta = await this.tryDeltaUpload(rt, absPath, relPath, s.size, existingFileId, remoteFolderId, expectedVersion, sourceMtimeSeconds(s.mtimeMs));
-        result = delta ?? await this.client.uploadFile(
-          absPath,
-          rt.pair.workspaceId,
-          remoteFolderId,
-          rt.pair.region,
-          existingFileId,
-          (bytes) => {
-            t.bytesTransferred = bytes;
-            const now = Date.now();
-            if (now - lastUploadEmit > 500) {
-              lastUploadEmit = now;
-              this.markProgress(rt); // bytes flowing = progress (keeps watchdog quiet)
-              this.emitStatus();
+      let result!: { fileId: string; name: string; version?: number; updatedAt?: number; md5?: string; sourceStat?: { size: number; mtimeMs: number } };
+      let delta: { fileId: string; name: string; version?: number; updatedAt?: number } | null = null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          // Send only the changed parts when that is possible and cheaper.
+          // Returns null for anything doubtful, and the proven whole-file path
+          // runs instead - an optimization may cost time, never data. Inside
+          // the try because it reaches the server first and can therefore be
+          // the door that answers 409.
+          const tried = await this.tryDeltaUpload(rt, absPath, relPath, s.size, target.fileId, remoteFolderId, target.expectedVersion, sourceMtimeSeconds(s.mtimeMs), s.mtimeMs);
+          if (tried === DELTA_STOPPED) return; // paused or stopped mid-delta
+          delta = tried;
+          result = delta ?? await this.client.uploadFile(
+            absPath,
+            rt.pair.workspaceId,
+            remoteFolderId,
+            rt.pair.region,
+            target.fileId,
+            (bytes) => {
+              t.bytesTransferred = bytes;
+              const now = Date.now();
+              if (now - lastUploadEmit > 500) {
+                lastUploadEmit = now;
+                this.markProgress(rt); // bytes flowing = progress (keeps watchdog quiet)
+                this.emitStatus();
+              }
+            },
+            // Contract 1: say which version this update replaces. The server
+            // answers 409 when the file moved on, and that is handled below as
+            // a conflict for the planner, not as a failed upload.
+            { expectedVersion: target.expectedVersion },
+          );
+          break;
+        } catch (err: any) {
+          if (err instanceof UploadNotCleanError) {
+            // The server committed bytes that are not the file (it changed
+            // mid-stream, or the server measured another digest). Send it
+            // again now, against the version the server holds, rather than
+            // leaving a torn copy in the cloud until the next scan.
+            if (attempt < UNCLEAN_UPLOAD_RETRIES && !this.stopped) {
+              this.log(rt.pair.id, `"${relPath}" changed while it was uploading - sending it again`);
+              target = {
+                fileId: err.committed.fileId,
+                expectedVersion: sendGuard && err.committed.version ? err.committed.version : null,
+              };
+              s = await stat(longPath(absPath));
+              t.bytesTotal = s.size;
+              t.bytesTransferred = 0;
+              continue;
             }
-          },
-          // Contract 1: say which version this update replaces. The server
-          // answers 409 when the file moved on, and that is handled below as
-          // a conflict for the planner, not as a failed upload.
-          { expectedVersion },
-        );
-      } catch (err: any) {
-        if (isVersionConflict(err) && existing) {
-          this.log(rt.pair.id, `"${fileName}" changed on the server since it was last synced (server version ${err.currentVersion ?? "?"}, ours ${existing.record.remoteVersion}) - treating as a conflict`);
-          await this.raiseConflict(rt, {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-            pairId: rt.pair.id,
-            localPath: absPath,
-            remoteName: existing.record.remoteName,
-            remoteId: existing.remoteId,
-            localMtimeMs: s.mtimeMs,
-            remoteUpdatedAt: existing.record.remoteUpdatedAt,
-            localSizeBytes: s.size,
-            remoteSizeBytes: existing.record.remoteSizeBytes,
-            detectedAt: Date.now(),
-          });
-          return;
+            // Still moving: give up for now, but record what the server holds
+            // (its version, so the next guard matches and the retry is not a
+            // false conflict) with the stat from BEFORE this upload and no
+            // hash, so the next scan still sees the file as changed.
+            this.putFile(rt, {
+              remoteId: err.committed.fileId,
+              remoteName: fileName,
+              remoteFolderId,
+              remoteSizeBytes: s.size,
+              remoteUpdatedAt: err.committed.updatedAt ?? Math.floor(Date.now() / 1000),
+              remoteVersion: err.committed.version ?? (existing ? existing.record.remoteVersion + 1 : 1),
+              localPath: relPath,
+              localSizeBytes: s.size,
+              localMtimeMs: s.mtimeMs,
+              onDisk: true,
+              syncedAt: Date.now(),
+            });
+            throw err;
+          }
+          if (isVersionConflict(err) && existing) {
+            this.log(rt.pair.id, `"${fileName}" changed on the server since it was last synced (server version ${err.currentVersion ?? "?"}, ours ${existing.record.remoteVersion}) - treating as a conflict`);
+            await this.raiseConflict(rt, {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+              pairId: rt.pair.id,
+              localPath: absPath,
+              remoteName: existing.record.remoteName,
+              remoteId: existing.remoteId,
+              localMtimeMs: s.mtimeMs,
+              remoteUpdatedAt: existing.record.remoteUpdatedAt,
+              localSizeBytes: s.size,
+              remoteSizeBytes: existing.record.remoteSizeBytes,
+              detectedAt: Date.now(),
+            });
+            return;
+          }
+          throw err;
         }
-        throw err;
       }
 
       // Record `s`, the stat from BEFORE the upload, whichever door sent the
@@ -4259,11 +5730,20 @@ export class SyncEngine extends EventEmitter {
       // still matches the pre-upload stat once hashed. A hash of an edit the
       // server never received would let the next content check call that
       // edit already synced.
-      const rawHash = await hashFile(longPath(absPath)).catch(() => undefined);
-      const hashedStat = rawHash ? await stat(longPath(absPath)).catch(() => null) : null;
-      const fileHash = hashedStat && hashedStat.size === s.size && hashedStat.mtimeMs === s.mtimeMs
-        ? rawHash
+      //
+      // The single-PUT door hashes the bytes as it streams them and has
+      // already checked them against the server's digest and the file's
+      // stat, so its MD5 is used as-is when it read the file under the same
+      // stat as `s`: no second read of the file.
+      const streamed = result.md5 && result.sourceStat
+        && result.sourceStat.size === s.size && result.sourceStat.mtimeMs === s.mtimeMs
+        ? result.md5
         : undefined;
+      const rawHash = streamed ?? await hashFile(longPath(absPath)).catch(() => undefined);
+      const hashedStat = rawHash && !streamed ? await stat(longPath(absPath)).catch(() => null) : null;
+      const fileHash = streamed ?? (hashedStat && hashedStat.size === s.size && hashedStat.mtimeMs === s.mtimeMs
+        ? rawHash
+        : undefined);
 
       this.putFile(rt, {
         remoteId: result.fileId,
@@ -4275,6 +5755,7 @@ export class SyncEngine extends EventEmitter {
         localPath: relPath,
         localSizeBytes: s.size,
         localMtimeMs: s.mtimeMs,
+        onDisk: true,
         syncedAt: Date.now(),
         contentHash: fileHash,
       });
@@ -4283,7 +5764,8 @@ export class SyncEngine extends EventEmitter {
       // parts that changed. Deliberately after the upload has landed and
       // deliberately swallowed: chunking is an optimization for later, and a
       // failure here must never fail a transfer that already succeeded.
-      void this.recordBlocks(rt, result.fileId, absPath, s.size);
+      // Skipped when the delta door just stored the list it proved.
+      if (!delta) this.scheduleRecordBlocks(rt, result.fileId, absPath, { size: s.size, mtimeMs: s.mtimeMs });
 
       // Collect file ID for batched sync-flag call (done at end of scan, not per-file).
       // For individual watcher events, set the flag inline.
@@ -4381,10 +5863,11 @@ export class SyncEngine extends EventEmitter {
     // silently revert the global setting we're about to change.
     this.config = await loadConfig();
     // Update concurrency limit if changed
-    if (typeof updates.maxConcurrentTransfers === "number" && updates.maxConcurrentTransfers > 0) {
-      this.transferSemaphore.updateMax(updates.maxConcurrentTransfers);
-    }
     Object.assign(this.config, updates);
+    // Update concurrency limit if changed, still under the budget's ceiling.
+    if (typeof updates.maxConcurrentTransfers === "number" && updates.maxConcurrentTransfers > 0) {
+      this.transferSemaphore.updateMax(this.transferLimit());
+    }
     // Apply bandwidth caps live (0 = unlimited).
     if (updates.maxUploadBytesPerSec !== undefined || updates.maxDownloadBytesPerSec !== undefined) {
       this.client.setBandwidthLimits(this.config.maxUploadBytesPerSec || 0, this.config.maxDownloadBytesPerSec || 0);
@@ -4451,8 +5934,8 @@ export class SyncEngine extends EventEmitter {
       pairs: mergeStatusPairs(pairs, this.config?.pairs ?? [], this.config?.pausedGlobally ?? false),
       globalPaused: this.config?.pausedGlobally ?? false,
       activeTransfers: [...this.activeTransfers],
-      unresolvedConflictCount: this.conflicts.length,
-      conflictCountByPair: countConflictsByPair(this.conflicts),
+      unresolvedConflictCount: this.conflicts.size,
+      conflictCountByPair: countConflictsByPair(this.conflicts.list()),
       recentLogs: this.logs.slice(-50),
       maintenance: this.maintenance,
     });
@@ -4463,8 +5946,8 @@ export class SyncEngine extends EventEmitter {
     const held = rt.pendingDeletion;
     if (!held) return null;
     return {
-      count: held.files.length,
-      sample: held.files.slice(0, 5).map((f) => f.localPath),
+      count: held.count,
+      sample: held.sample.slice(0, 5).map((f) => f.localPath),
       heldAt: held.heldAt,
     };
   }
@@ -4476,62 +5959,143 @@ export class SyncEngine extends EventEmitter {
    * watcher is stopped so nothing else acts on the vanished tree; the pair
    * reports "needs-confirmation" with the count, and the Sync page asks.
    */
-  private async holdPendingDeletion(rt: PairRuntime, held: { files: { remoteId: string; localPath: string }[]; folders: string[] }): Promise<void> {
+  private async holdPendingDeletion(
+    rt: PairRuntime,
+    held: { files: { remoteId: string; localPath: string }[]; folders: string[] },
+    _events?: LocalDeletionEvent[],
+  ): Promise<void> {
     // Exactly one hold can be open at a time: the watcher is stopped below and
     // handleLocalChanges returns early while the pair is needs-confirmation,
     // so no second batch can arrive to merge with this one.
-    rt.pendingDeletion = { files: held.files, folders: held.folders, heldAt: Date.now() };
+    // The exact set goes to the index (in batches), not memory: confirm
+    // deletes from it and nothing else.
+    this.index.replaceHeldDeletions(rt.pair.id, held.files, held.folders);
+    rt.pendingDeletion = this.heldFrom(held.files.length, held.files.slice(0, HELD_SAMPLE_MAX));
     rt.status = "needs-confirmation";
     rt.errorMessage = null;
     await rt.watcher?.stop();
-    const n = rt.pendingDeletion.files.length;
+    const n = rt.pendingDeletion.count;
     this.log(rt.pair.id, `Paused: ${n.toLocaleString()} file${n === 1 ? "" : "s"} disappeared locally. Waiting for you to decide whether to delete them from the cloud too.`);
     console.warn(`[sync] Holding ${n} local deletion(s) for pair ${rt.pair.id} - over the mass-deletion threshold`);
     this.emitStatus();
   }
 
-  /** "Delete them from the cloud too": apply the held deletion, then carry on. */
+  private heldFrom(count: number, sample: { remoteId: string; localPath: string }[]): PendingDeletion {
+    return {
+      count,
+      sample: sample.map((f) => ({ remoteId: f.remoteId, localPath: f.localPath })),
+      heldAt: Date.now(),
+    };
+  }
+
+  /** Held rows read, stat'ed and deleted per round at confirm. */
+  private heldConfirmPage = 1000;
+
+  /**
+   * "Delete them from the cloud too": apply the held deletion, then carry on.
+   *
+   * What is deleted is exactly the set the user was asked about (the
+   * held_deletions rows), minus every row that is no longer tracked at the
+   * same path, was never on this computer, or is back on disk. The set can
+   * only shrink, so there is nothing to ask again: the still-missing subset
+   * is deleted and the log says how many were kept. Paged, so a hold of a
+   * million files never sits in memory, and each page re-checks the root.
+   */
   async confirmPendingDeletion(pairId: string): Promise<void> {
     const rt = this.runtimes.get(pairId);
     if (!rt) return;
     const held = rt.pendingDeletion;
     if (!held) return;
+    const rootProblem = await syncRootProblem(rt.pair.localPath);
+    if (rootProblem) {
+      this.log(pairId, "The sync folder cannot be read right now, so nothing was deleted from the cloud. Reconnect it, then decide again.");
+      this.emitStatus();
+      return;
+    }
+    if (rt.pendingDeletion !== held) return; // decided elsewhere meanwhile
     rt.pendingDeletion = null;
     rt.status = "syncing";
     rt.syncing = true; // keeps the rescan timer and poller out until this settles
-    rt.statusText = `Deleting ${held.files.length.toLocaleString()} files from the cloud...`;
+    rt.statusText = `Deleting ${held.count.toLocaleString()} files from the cloud...`;
     this.emitStatus();
+    const errorAt = this.errorLookup(rt);
+    const isAbsent = (rel: string) => this.provenAbsent(rt, rel);
+    let asked = 0;
+    let deleted = 0;
+    let kept = 0;
+    let after = 0;
     try {
-      const result = await this.client.deleteFilesBatch(rt.pair.workspaceId, held.files.map((f) => f.remoteId));
-      this.reconcileBatchDelete(rt, held.files, result);
-      for (const rel of held.folders) this.dropFolder(rt, rel);
-      // The server's count, not the number asked for: ids it skipped (already
-      // trashed, or not this member's to delete) are still in the cloud, and
-      // their rows stay so the rescan that follows sees them as tracked.
-      const asked = held.files.length;
-      this.log(pairId, result.deleted === asked
-        ? `Deleted ${asked.toLocaleString()} file${asked === 1 ? "" : "s"} from the cloud (removed locally)`
-        : `Deleted ${result.deleted.toLocaleString()} of ${asked.toLocaleString()} files from the cloud (removed locally); the rest were already gone or not yours to delete`);
+      for (;;) {
+        const page = this.index.listHeldDeletions(pairId, after, this.heldConfirmPage);
+        if (page.length === 0) break;
+        after = page[page.length - 1].rowid;
+        // The folder can go away mid-way (an unplugged drive): stop before
+        // its absence reads as more deletions.
+        const midProblem = await syncRootProblem(rt.pair.localPath);
+        if (midProblem) throw new SyncRootUnavailableError(midProblem);
+        const files = page.filter((r) => r.kind === "file");
+        const toDelete = await heldStillMissing(
+          files,
+          (id) => {
+            const row = this.index.getFileById(pairId, id);
+            return row ? { pathKey: indexPathKey(row.localPath), localMtimeMs: row.localMtimeMs, onDisk: row.onDisk } : undefined;
+          },
+          errorAt,
+          isAbsent,
+        );
+        kept += files.length - toDelete.length;
+        if (toDelete.length > 0) {
+          const refs = toDelete.map((h) => ({ remoteId: h.remoteId, localPath: h.relPath }));
+          const result = await this.client.deleteFilesBatch(rt.pair.workspaceId, refs.map((f) => f.remoteId));
+          this.reconcileBatchDelete(rt, refs, result);
+          asked += refs.length;
+          deleted += result.deleted;
+        }
+        for (const r of page) {
+          if (r.kind === "folder" && (await isAbsent(r.relPath))) this.dropFolder(rt, r.relPath);
+        }
+        // Dealt with: a retry after a failure later on asks only about the rest.
+        this.index.deleteHeldDeletions(pairId, page.map((r) => r.rowid));
+      }
     } catch (err: any) {
-      // Nothing was dropped from the index, so the question can be asked
-      // again as-is once the cause (session, rate limit, network) clears.
-      rt.pendingDeletion = held;
+      // Rows not yet dealt with stay held, and the question is asked again
+      // about them once the cause (session, rate limit, network) clears.
+      const left = this.index.countHeldDeletions(pairId);
       rt.statusText = "";
       rt.syncing = false;
+      rt.status = "needs-confirmation";
+      rt.pendingDeletion = left === held.count ? held : this.heldFrom(left, held.sample);
+      if (asked > 0) this.log(pairId, `Deleted ${deleted.toLocaleString()} file${deleted === 1 ? "" : "s"} from the cloud before stopping.`);
+      if (err instanceof SyncRootUnavailableError) {
+        this.log(pairId, "The sync folder cannot be read right now, so nothing more was deleted from the cloud. Reconnect it, then decide again.");
+        this.emitStatus();
+        return;
+      }
       if (err?.message === "SESSION_EXPIRED") {
-        rt.status = "needs-confirmation";
         this.log(pairId, "Could not delete from the cloud: session expired. Sign in again, then retry.");
       } else if (isRateLimitError(err)) {
-        rt.status = "needs-confirmation";
         this.log(pairId, "Could not delete from the cloud: rate limit reached. Try again in a minute.");
       } else {
-        rt.status = "needs-confirmation";
         this.log(pairId, `Could not delete from the cloud: ${err?.message ?? err}`);
       }
       this.emitStatus();
       throw err;
     }
+    this.index.clearHeldDeletions(pairId);
     rt.statusText = "";
+    if (asked === 0) {
+      this.log(pairId, "Nothing to delete from the cloud any more: the files are back. Checking the folder again.");
+    } else {
+      // The server's count, not the number asked for: ids it skipped (already
+      // trashed, or not this member's to delete) are still in the cloud, and
+      // their rows stay so the rescan that follows sees them as tracked.
+      this.log(pairId, deleted === asked
+        ? `Deleted ${asked.toLocaleString()} file${asked === 1 ? "" : "s"} from the cloud (removed locally)`
+        : `Deleted ${deleted.toLocaleString()} of ${asked.toLocaleString()} files from the cloud (removed locally); the rest were already gone or not yours to delete`);
+      if (kept > 0) {
+        this.log(pairId, `Kept ${kept.toLocaleString()} of the ${held.count.toLocaleString()} cloud cop${held.count === 1 ? "y" : "ies"} you were asked about: they are back on this computer, moved, or were never downloaded here.`);
+      }
+    }
     this.resumeAfterDecision(rt);
   }
 
@@ -4540,8 +6104,9 @@ export class SyncEngine extends EventEmitter {
     const rt = this.runtimes.get(pairId);
     if (!rt) return;
     if (!rt.pendingDeletion) return;
-    const n = rt.pendingDeletion.files.length;
+    const n = rt.pendingDeletion.count;
     rt.pendingDeletion = null;
+    this.index.clearHeldDeletions(pairId);
     // The buffered adds/edits are covered by the full rescan below.
     rt.queuedEvents.clear();
     rt.queuedOverflow = false;
@@ -4587,12 +6152,18 @@ export class SyncEngine extends EventEmitter {
    */
   async retryFileErrors(pairId: string): Promise<void> {
     const reset = this.index.resetErrorsForRetry(pairId);
-    // Fixing access/connectivity need not produce a watcher event. The fast
-    // remote-only path cannot rediscover an untracked failed local upload.
     const rt = this.runtimes.get(pairId);
-    if (rt) rt.localDirty = true;
     if (reset > 0) this.log(pairId, `Retrying ${reset.toLocaleString()} file${reset === 1 ? "" : "s"} that failed to sync`);
     this.emitStatus();
+    // A store-backed two-way pair re-plans every ledgered path in its next
+    // incremental cycle, so a retry needs no walk of the whole tree.
+    if (rt && rt.pair.syncMode === "two-way" && rt.poller?.isStoreBacked()) {
+      rt.poller.triggerNow();
+      return;
+    }
+    // Fixing access/connectivity need not produce a watcher event. The fast
+    // remote-only path cannot rediscover an untracked failed local upload.
+    if (rt) rt.localDirty = true;
     this.syncNow(pairId);
   }
 
@@ -4627,28 +6198,7 @@ export class SyncEngine extends EventEmitter {
     const forbidden = forbiddenSyncRootReason(resolve(pair.localPath), process.platform, homedir(), tmpdir());
     if (forbidden) throw new Error(forbidden);
 
-    // Prevent overlapping sync pairs - two pairs watching the same or nested
-    // local paths would race on watcher events and double-upload.
-    // Compare on normalized keys: on macOS/Windows "/Users/x/Docs" and
-    // "/users/x/docs" are the SAME folder, and a case-sensitive compare would
-    // let the very overlap this guard exists to prevent slip through.
-    const newKey = absKey(resolve(pair.localPath));
-    for (const existing of this.config.pairs) {
-      const existingKey = absKey(resolve(existing.localPath));
-      const isSame = newKey === existingKey;
-      const isInside = newKey.startsWith(existingKey + sep);
-      const contains = existingKey.startsWith(newKey + sep);
-      if (isSame || isInside || contains) {
-        // Name the conflicting LOCAL path - that's what the user has to act on.
-        const relation = isSame ? "is already being synced"
-          : isInside ? "is inside a folder that's already synced"
-          : "contains a folder that's already synced";
-        throw new Error(
-          `This folder ${relation}: "${existing.localPath}" → "${existing.remoteFolderName}". ` +
-          `Remove that sync folder first, or choose a different one.`,
-        );
-      }
-    }
+    this.assertNoOverlap(pair.localPath, null);
 
     if (this.config.pausedGlobally) {
       this.config.pausedGlobally = false;
@@ -4668,6 +6218,35 @@ export class SyncEngine extends EventEmitter {
     if (pair.enabled) {
       console.log("[sync] Starting pair:", pair.id, pair.localPath);
       await this.startPair(pair);
+    }
+  }
+
+  /**
+   * Prevent overlapping sync pairs - two pairs watching the same or nested
+   * local paths would race on watcher events and double-upload. Compare on
+   * normalized keys: on macOS/Windows "/Users/x/Docs" and "/users/x/docs"
+   * are the SAME folder, and a case-sensitive compare would let the very
+   * overlap this guard exists to prevent slip through. `exceptPairId` is the
+   * pair being moved, which may of course overlap its own old path.
+   */
+  private assertNoOverlap(localPath: string, exceptPairId: string | null): void {
+    const newKey = absKey(resolve(localPath));
+    for (const existing of this.config?.pairs ?? []) {
+      if (existing.id === exceptPairId) continue;
+      const existingKey = absKey(resolve(existing.localPath));
+      const isSame = newKey === existingKey;
+      const isInside = newKey.startsWith(existingKey + sep);
+      const contains = existingKey.startsWith(newKey + sep);
+      if (isSame || isInside || contains) {
+        // Name the conflicting LOCAL path - that's what the user has to act on.
+        const relation = isSame ? "is already being synced"
+          : isInside ? "is inside a folder that's already synced"
+          : "contains a folder that's already synced";
+        throw new Error(
+          `This folder ${relation}: "${existing.localPath}" → "${existing.remoteFolderName}". ` +
+          `Remove that sync folder first, or choose a different one.`,
+        );
+      }
     }
   }
 
@@ -4692,7 +6271,7 @@ export class SyncEngine extends EventEmitter {
     await saveConfig(this.config);
     await deletePairState(pairId);
     // Remove any conflicts for this pair
-    this.conflicts = this.conflicts.filter(c => c.pairId !== pairId);
+    this.conflicts.removePair(pairId);
     this.emitStatus();
   }
 
@@ -4704,17 +6283,67 @@ export class SyncEngine extends EventEmitter {
     this.config = await loadConfig();
     const idx = this.config.pairs.findIndex(p => p.id === pairId);
     if (idx === -1) throw new Error("Pair not found");
+    const previous = this.config.pairs[idx];
+    const moved = updates.localPath !== undefined
+      && absKey(resolve(updates.localPath)) !== absKey(resolve(previous.localPath));
     if (updates.localPath !== undefined) {
       const forbidden = forbiddenSyncRootReason(resolve(updates.localPath), process.platform, homedir(), tmpdir());
       if (forbidden) throw new Error(forbidden);
+      // The same guard addPair runs: a moved pair must not land on, inside,
+      // or around another pair's folder.
+      this.assertNoOverlap(updates.localPath, pairId);
     }
-    this.config.pairs[idx] = { ...this.config.pairs[idx], ...updates };
+    this.config.pairs[idx] = { ...previous, ...updates };
     await saveConfig(this.config);
     await this.stopPair(pairId);
+    if (moved) this.resetPairHistory(pairId);
     if (this.config.pairs[idx].enabled && !this.config.pausedGlobally) {
       await this.startPair(this.config.pairs[idx]);
     }
     this.emitStatus();
+  }
+
+  /**
+   * A pair whose local folder changed: its history describes a different
+   * folder. Kept, it would read every file the old folder had and the new
+   * one lacks as a local deletion (delete-remote), and every same-path file
+   * with different content as an edit to upload or a remote change to
+   * download over. So the index is cleared and the next sync is a first
+   * sync, run as keep-both until it completes (see firstSyncKeepBoth), so
+   * a path both sides hold with different bytes becomes two files, never an
+   * overwrite. The root-folder marker survives: the remote folder is the
+   * same one.
+   */
+  private resetPairHistory(pairId: string): void {
+    const meta = this.index.getPairMeta(pairId);
+    this.index.transaction(() => {
+      this.index.deletePair(pairId);
+      this.index.setPairMeta(pairId, { rootFolderCreated: meta.rootFolderCreated });
+      this.index.setMeta(`${KEEP_BOTH_UNTIL_SYNCED}${pairId}`, "1");
+    });
+    this.conflicts.removePair(pairId);
+    this.backpressures.delete(pairId);
+    this.log(pairId, "The sync folder moved - starting a fresh first sync (files that differ are kept as two copies)");
+  }
+
+  private endFirstSyncKeepBoth(rt: PairRuntime): void {
+    const key = `${KEEP_BOTH_UNTIL_SYNCED}${rt.pair.id}`;
+    if (this.index.getMeta(key) !== "1") return;
+    this.index.deleteMeta(key);
+    const configured = this.config?.pairs.find((p) => p.id === rt.pair.id);
+    if (configured) rt.pair = { ...rt.pair, conflictStrategy: configured.conflictStrategy };
+  }
+
+  /** The pair as a runtime should see it: keep-both while a reset pair's first sync runs. */
+  private pairForRuntime(pair: SyncPair): SyncPair {
+    try {
+      if (this.index.getMeta(`${KEEP_BOTH_UNTIL_SYNCED}${pair.id}`) === "1" && pair.conflictStrategy !== "keep-both") {
+        return { ...pair, conflictStrategy: "keep-both" };
+      }
+    } catch (err) {
+      this.logSwallowed("read first-sync marker", err);
+    }
+    return pair;
   }
 
   async pausePair(pairId: string): Promise<void> {
@@ -4782,12 +6411,13 @@ export class SyncEngine extends EventEmitter {
         return;
       }
       // No path index to rebuild any more - lookups read the index directly.
+      // Whatever happened while paused was not watched: walk the tree.
+      rt.localDirty = true;
       rt.watcher?.start();
       rt.poller?.start();
       rt.status = "idle";
       this.emitStatus();
-      const mode = rt.pair.syncMode || "push-safe";
-      if (["two-way", "push", "push-safe"].includes(mode)) this.runInitialScan(pairId);
+      this.catchUpAfterGap(rt);
     }
   }
 
@@ -4874,7 +6504,9 @@ export class SyncEngine extends EventEmitter {
     }
     const mode = rt.pair.syncMode || "push-safe";
     if (mode === "two-way" && rt.poller) {
-      // For two-way mode, trigger the reconciler via the poller
+      // For two-way mode, trigger the reconciler via the poller. "Sync now"
+      // walks the whole tree rather than trusting the watcher.
+      rt.localDirty = true;
       rt.poller.triggerNow();
     } else {
       this.runInitialScan(pairId);
@@ -4882,19 +6514,17 @@ export class SyncEngine extends EventEmitter {
   }
 
   async resolveConflict(conflictId: string, resolution: "keep-local" | "keep-remote" | "keep-both"): Promise<void> {
-    const idx = this.conflicts.findIndex(c => c.id === conflictId);
-    if (idx === -1) return;
-
-    const conflict = this.conflicts[idx];
+    const conflict = this.conflicts.get(conflictId);
+    if (!conflict) return;
     const rt = this.runtimes.get(conflict.pairId);
     if (!rt) {
-      this.conflicts.splice(idx, 1);
+      this.conflicts.remove(conflictId);
       this.emitStatus();
       return;
     }
 
     // Remove from list immediately to prevent double-resolution
-    this.conflicts.splice(idx, 1);
+    this.conflicts.remove(conflictId);
     this.emitStatus();
 
     // Resolve asynchronously - awaited so IPC handler propagates errors
@@ -4971,19 +6601,19 @@ export class SyncEngine extends EventEmitter {
         this.recordUnsafePath(rt, toRelPath(rt.pair.localPath, conflict.localPath), err);
       }
       // Re-add conflict if resolution failed so user can retry
-      this.conflicts.push(conflict);
+      this.conflicts.add(conflict);
       this.emitStatus();
       throw err;
     }
   }
 
   getConflicts(): SyncConflict[] {
-    return [...this.conflicts];
+    return [...this.conflicts.list()];
   }
 
   /** One page of conflicts for the Issues tab; see SyncStatus.unresolvedConflictCount. */
   async listConflicts(query: ConflictPageQuery): Promise<ConflictPage> {
-    return pageConflicts(this.conflicts, query);
+    return pageConflicts(this.conflicts.list(), query);
   }
 
   /**
@@ -4996,7 +6626,7 @@ export class SyncEngine extends EventEmitter {
   async resolveConflicts(pairIds: string[], resolution: ConflictResolution): Promise<{ queued: number }> {
     if (this.bulkResolving) return { queued: 0 };
     const wanted = new Set(pairIds);
-    const ids = this.conflicts.filter((c) => wanted.has(c.pairId)).map((c) => c.id);
+    const ids = this.conflicts.list().filter((c) => wanted.has(c.pairId)).map((c) => c.id);
     if (ids.length === 0) return { queued: 0 };
     this.bulkResolving = true;
     void (async () => {
@@ -5018,9 +6648,25 @@ export class SyncEngine extends EventEmitter {
     return this.started;
   }
 
+  /** Main pushes a new budget when device facts or memory pressure change. */
+  setResourceBudget(budget: ResourceBudget): void {
+    const wasDeferred = this.budget.deferBackgroundWork;
+    this.budget = budget;
+    // Everything below reads the budget live, so applying it is just
+    // nudging the pieces that cached a number.
+    this.transferSemaphore.updateMax(this.transferLimit());
+    if (this.limitedIndex) this.applyIndexLimits(this.limitedIndex);
+    for (const bp of this.backpressures.values()) {
+      bp.setMarks({ high: budget.opsHighWater, low: budget.opsLowWater });
+    }
+    if (wasDeferred && !budget.deferBackgroundWork) this.resumeBackgroundWork();
+    this.emit("budget-changed", budget);
+  }
+
   /** Notify sync engine that the app window visibility changed.
    *  When hidden (tray), pollers slow down to save API calls. */
   setAppVisible(visible: boolean): void {
+    this.appVisible = visible;
     for (const [, rt] of this.runtimes) {
       rt.poller?.setAppVisible(visible);
     }
@@ -5047,49 +6693,105 @@ export class SyncEngine extends EventEmitter {
    * or scanner can skip files that already exist identically on both sides.
    * Used by both push-mode (scanAndUpload) and two-way (runInitialReconcile).
    */
-  private async prePopulateStateFromRemote(rt: PairRuntime): Promise<RemoteSnapshot | null> {
+  /**
+   * The two-way initial listing, through the pair's poller into its remote
+   * store. Null when the endpoint gave no listing (retry on the next poll);
+   * a truncated listing is IncompleteListingError, as for the fetch below.
+   */
+  private async fetchInitialListing(rt: PairRuntime, poller: RemotePoller): Promise<RemoteListing | null> {
+    rt.statusText = "Checking for changes...";
+    this.emitStatus();
+    try {
+      const listing = await poller.fetchSnapshot((filesSoFar) => {
+        rt.statusText = `Checking for changes... ${filesSoFar.toLocaleString()} remote files`;
+        this.markProgress(rt, `Fetched ${filesSoFar.toLocaleString()} remote files so far...`);
+        this.emitStatus();
+      });
+      return listing as RemoteListing;
+    } catch (err) {
+      if (err instanceof TruncatedListingError) throw new IncompleteListingError();
+      if (err instanceof SnapshotUnavailableError) return null;
+      throw err;
+    }
+  }
+
+  private async prePopulateStateFromRemote(rt: PairRuntime, listing?: RemoteListing): Promise<RemoteSnapshot | null> {
     const { pair, state } = rt;
     if (this.index.countFiles(pair.id) > 0 || !pair.remoteFolderId) return null;
+    if (listing) {
+      this.seedBaseFromListing(rt, listing);
+      return null;
+    }
 
     rt.statusText = "Comparing with server...";
     this.log(pair.id, "Fetching remote file list...");
     this.emitStatus();
 
-    const fast = await this.client.fetchSnapshotFast(
-      pair.workspaceId,
-      pair.remoteFolderId,
-      undefined,
-      (filesSoFar) => {
-        rt.statusText = `Comparing with server... ${filesSoFar.toLocaleString()} remote files`;
-        this.markProgress(rt, `Fetched ${filesSoFar.toLocaleString()} remote files so far...`);
-        this.emitStatus();
-      },
-    );
-    if (!fast) return null;
-    // A partial listing must never seed base rows or feed the reconciler.
-    if (fast.truncated) throw new IncompleteListingError();
+    // Streamed: the listing goes page by page into a temporary on-disk
+    // listing (the two-way store's own code, under a pair id of its own) and
+    // the base rows are seeded from it, so a large tree is never held in
+    // memory as one snapshot. Dropped again whatever happens; a crash leaves
+    // rows that the next seed sweeps and the startup prune removes.
+    const store = new SqliteRemoteStore(this.index, `${pair.id}#seed`, pair.remoteFolderId);
+    store.discard();
+    try {
+      store.beginFull();
+      let firstPage = true;
+      let fast: Awaited<ReturnType<RemoteClient["fetchSnapshotFast"]>>;
+      try {
+        fast = await this.client.fetchSnapshotFast(
+          pair.workspaceId,
+          pair.remoteFolderId,
+          undefined,
+          (filesSoFar) => {
+            rt.statusText = `Comparing with server... ${filesSoFar.toLocaleString()} remote files`;
+            this.markProgress(rt, `Fetched ${filesSoFar.toLocaleString()} remote files so far...`);
+            this.emitStatus();
+          },
+          (page) => {
+            if (firstPage) {
+              store.fullFolders(page.folders);
+              firstPage = false;
+            }
+            store.fullFilesPage(page.files);
+          },
+        );
+      } catch (err) {
+        store.abortFull();
+        throw err;
+      }
+      if (!fast) {
+        store.abortFull();
+        return null;
+      }
+      // A partial listing must never seed base rows or feed the reconciler.
+      if (fast.truncated) {
+        store.abortFull();
+        throw new IncompleteListingError();
+      }
+      // A client that ignored the page callback handed the listing back whole.
+      if (firstPage) store.fullFolders(fast.folders);
+      if (fast.files.length > 0) store.fullFilesPage(fast.files);
+      store.endFull();
+      this.seedBaseFromListing(rt, store);
+    } finally {
+      store.discard();
+    }
+    return null;
+  }
 
-    const snapshot: RemoteSnapshot = {
-      files: new Map(fast.files.map(f => [f.id, f] as const)),
-      folders: new Map(fast.folders.map(f => [f.id, f] as const)),
-    };
-
-    // Build the path maps with the shared builder: a file whose folder is
-    // not in the snapshot is NOT adopted at the root - it stays untracked
-    // and is recorded, so the first real cycle handles it once the folder
-    // is known.
+  /**
+   * prePopulateStateFromRemote's seeding step for a listing already held by
+   * the two-way store: the same rows, read by streaming the listing instead
+   * of from an in-memory snapshot.
+   */
+  private seedBaseFromListing(rt: PairRuntime, listing: RemoteListing): void {
+    const { pair } = rt;
     this.clearUnknownParentErrors(rt);
-    const { filePathMap, folderPathMap, unknownParent } = buildRemotePaths(
-      snapshot.files, snapshot.folders, pair.remoteFolderId, normalizeRel,
-    );
-    if (unknownParent.length > 0) this.recordUnknownParents(rt, unknownParent);
-
-    // One transaction for the whole seed: at synchronous=FULL an
-    // autocommitted row is an fsync each, and a large tree pays seconds of
-    // main-thread time for it. It also means a crash seeds all or nothing.
+    const unknownParent: RemoteFileInfo[] = [];
+    const folderPathMap = listing.folderPaths();
     this.index.transaction(() => {
-      // Pre-populate folder state
-      for (const [id, f] of snapshot.folders) {
+      for (const [id, f] of listing.folders) {
         const relPath = folderPathMap.get(id);
         if (relPath && !this.remotePathIgnored(rt, relPath, true)) {
           this.putFolder(rt, {
@@ -5098,23 +6800,19 @@ export class SyncEngine extends EventEmitter {
           });
         }
       }
-
-      // Pre-populate file state with localMtimeMs=0 sentinel
-      for (const [id, f] of snapshot.files) {
-        const relPath = filePathMap.get(id);
-        if (relPath === undefined) continue; // unknown parent - see above
+      for (const { info: f, relPath } of listing.iterFiles()) {
+        if (relPath === null) { unknownParent.push(f); continue; }
         if (this.remotePathIgnored(rt, relPath, false)) continue;
         this.putFile(rt, {
-          remoteId: id, remoteName: f.name, remoteFolderId: f.folder_id,
+          remoteId: f.id, remoteName: f.name, remoteFolderId: f.folder_id,
           remoteSizeBytes: f.size_bytes, remoteUpdatedAt: f.updated_at,
           remoteVersion: f.current_version, localPath: relPath,
           localSizeBytes: f.size_bytes, localMtimeMs: 0, syncedAt: Date.now(),
         });
       }
     });
-
-    this.log(pair.id, `Found ${snapshot.files.size.toLocaleString()} files and ${snapshot.folders.size.toLocaleString()} folders on server`);
-    return snapshot;
+    if (unknownParent.length > 0) this.recordUnknownParents(rt, unknownParent);
+    this.log(pair.id, `Found ${listing.fileCount().toLocaleString()} files and ${listing.folders.size.toLocaleString()} folders on server`);
   }
 
   /**
@@ -5137,11 +6835,23 @@ export class SyncEngine extends EventEmitter {
     this.emitStatus();
 
     try {
-      // Pre-populate state from remote if empty
-      let snapshot = await this.prePopulateStateFromRemote(rt);
+      let snapshot: RemoteSnapshot | RemoteListing | null = null;
+      if (rt.poller?.isStoreBacked()) {
+        // Two-way: the listing goes straight into the pair's remote store
+        // (on disk, page by page) through the poller, which then starts
+        // with a delta instead of fetching the whole tree a second time.
+        const listing = await this.fetchInitialListing(rt, rt.poller);
+        if (listing) {
+          await this.prePopulateStateFromRemote(rt, listing);
+          snapshot = listing;
+        }
+      } else {
+        // Pre-populate state from remote if empty
+        snapshot = await this.prePopulateStateFromRemote(rt);
+      }
 
       // If we didn't get a snapshot from pre-populate (state wasn't empty), fetch one now
-      if (!snapshot) {
+      if (!snapshot && !rt.poller?.isStoreBacked()) {
         rt.statusText = "Checking for changes...";
         this.emitStatus();
         const fast = await this.client.fetchSnapshotFast(
@@ -5175,7 +6885,7 @@ export class SyncEngine extends EventEmitter {
       this.clearUnknownParentErrors(rt);
       this.clearCaseCollisionErrors(rt);
       rt.notices.delete("deletions-held");
-      const actions = await reconcile(rt.pair, snapshot, this.baseViewFor(rt), (files, folders) => {
+      const actions = await reconcileWindowed(rt.pair, snapshot, this.baseViewFor(rt), this.windowIo(rt), this.fullPlanWindow(), (files, folders) => {
         rt.scannedFiles = files;
         rt.scannedFolders = folders;
         rt.statusText = `Scanning local files... ${files.toLocaleString()} files, ${folders.toLocaleString()} folders`;

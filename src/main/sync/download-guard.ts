@@ -18,17 +18,20 @@ export interface LocalStat {
 export interface BaseRecordLike {
   localSizeBytes: number;
   localMtimeMs: number;
+  /** See SyncFileRecord.onDisk: true when a 0 mtime is a real stat. */
+  onDisk?: boolean;
 }
 
 /**
  * True when the file on disk is exactly what the base record says it was.
- * A record with `localMtimeMs: 0` predates mtime tracking and is compared by
- * size alone, matching the simulator's `localMatchesBase`.
+ * An adopted record (`localMtimeMs: 0` without onDisk) never had its mtime
+ * read and is compared by size alone, matching the simulator's
+ * `localMatchesBase`. A real 0 mtime (a 1970 file) must match exactly.
  */
 export function localMatchesRecord(stat: LocalStat | null, record: BaseRecordLike): boolean {
   if (!stat) return false;
   if (stat.size !== record.localSizeBytes) return false;
-  if (record.localMtimeMs === 0) return true;
+  if (record.localMtimeMs === 0 && record.onDisk !== true) return true;
   return stat.mtimeMs === record.localMtimeMs;
 }
 

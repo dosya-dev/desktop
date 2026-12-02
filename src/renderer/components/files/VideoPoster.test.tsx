@@ -8,7 +8,11 @@ import { createRoot, type Root } from "react-dom/client";
 vi.mock("@/lib/api-client", () => ({ apiBase: () => "https://api.example.com" }));
 
 const ensurePoster = vi.fn<(f: { id: string }) => Promise<string | null>>();
-vi.mock("@/lib/video-poster", () => ({ ensurePoster: (f: { id: string }) => ensurePoster(f) }));
+const releasePoster = vi.fn();
+vi.mock("@/lib/video-poster", () => ({
+  ensurePoster: (f: { id: string }) => ensurePoster(f),
+  releasePoster: (f: { id: string }) => releasePoster(f),
+}));
 
 import { VideoPoster } from "./VideoPoster";
 
@@ -54,6 +58,15 @@ describe("VideoPoster", () => {
     await act(async () => { img()!.dispatchEvent(new Event("error")); });
     expect(img()).toBeNull();
     expect(ensurePoster).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets go of the grabbed poster when the card unmounts", async () => {
+    ensurePoster.mockResolvedValue("blob:poster");
+    mount(<VideoPoster file={{ id: "v1", current_version: 1 }} />);
+    await act(async () => { img()!.dispatchEvent(new Event("error")); });
+    act(() => root?.unmount());
+    root = null;
+    expect(releasePoster).toHaveBeenCalledWith({ id: "v1", current_version: 1 });
   });
 
   it("never asks for a locked video without its unlock token", () => {

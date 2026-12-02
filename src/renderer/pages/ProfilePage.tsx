@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, apiRequest } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
+import { useVisibleInterval } from "@/lib/use-visible-interval";
 import { useAvatarVersion, avatarUrl } from "@/lib/avatar-version";
 import { formatDate } from "@/lib/format";
 import {
@@ -65,6 +66,8 @@ import { useDistribution } from "../lib/use-distribution";
 import { FAMILY_KEY, getFamily, showsFamilyEntry } from "@/lib/family-api";
 import { FamilySection } from "@/components/family/FamilySection";
 import { LanguageSwitch } from "@/components/LanguageSwitch";
+import { ExitReasonStep, type ExitReasonAnswer } from "@/components/ExitReasonStep";
+import { sendExitReason } from "@/lib/feedback";
 import { showsBillingTab, showsUpdateControls } from "../lib/store-surfaces";
 import { supportChatEnabled, useSupportChat } from "@/lib/support-chat/store";
 import { ChatView } from "@/components/support-chat/ChatView";
@@ -601,7 +604,11 @@ function PasswordSection() {
   const [confirmPw, setConfirmPw] = useState("");
 
   // 2FA state
-  const [tfaModal, setTfaModal] = useState<"setup-totp" | "verify-totp" | "recovery" | "disable" | "regen" | null>(null);
+  const [tfaModal, setTfaModal] = useState<"setup-totp" | "enable-email" | "verify-totp" | "recovery" | "disable" | "regen" | null>(null);
+  // Enrolling asks for the password: the API checks it on setup-totp, again
+  // on verify-totp, and on enable-email, so a borrowed session cannot add its
+  // own second factor. Held only until the flow finishes or is cancelled.
+  const [enrollPw, setEnrollPw] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [totpUri, setTotpUri] = useState("");
   const [totpQr, setTotpQr] = useState("");
@@ -636,20 +643,20 @@ function PasswordSection() {
   });
 
   const setupTotpMut = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; secret: string; uri: string }>("/api/me/2fa/setup-totp"),
+    mutationFn: () => api.post<{ ok: boolean; secret: string; uri: string }>("/api/me/2fa/setup-totp", { password: enrollPw }),
     onSuccess: (data) => { setTotpSecret(data.secret); setTotpUri(data.uri); setTfaModal("verify-totp"); },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
   const verifyTotpMut = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; recovery_codes: string[] }>("/api/me/2fa/verify-totp", { code: totpCode }),
-    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setTotpCode(""); setTfaModal("recovery"); refetchTfa(); },
+    mutationFn: () => api.post<{ ok: boolean; recovery_codes: string[] }>("/api/me/2fa/verify-totp", { code: totpCode, password: enrollPw }),
+    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setTotpCode(""); setEnrollPw(""); setTfaModal("recovery"); refetchTfa(); },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("profile.error.invalidCode")),
   });
 
   const enableEmailMut = useMutation({
-    mutationFn: () => api.post("/api/me/2fa/enable-email"),
-    onSuccess: () => { toast.success(t("profile.label.emailBased2FAEnabled")); refetchTfa(); },
+    mutationFn: () => api.post("/api/me/2fa/enable-email", { password: enrollPw }),
+    onSuccess: () => { setTfaModal(null); setEnrollPw(""); toast.success(t("profile.label.emailBased2FAEnabled")); refetchTfa(); },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
@@ -711,10 +718,10 @@ function PasswordSection() {
           <div className="space-y-3">
             <p className="text-sm text-[var(--color-text-muted)]">{t("profile.description.twoFactorAuthenticationIsNotEnabledEnableItForExtraSecurity")}</p>
             <div className="flex gap-2">
-              <button onClick={() => setupTotpMut.mutate()} disabled={setupTotpMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
+              <button onClick={() => { setEnrollPw(""); setTfaModal("setup-totp"); }} disabled={setupTotpMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
                 {setupTotpMut.isPending ? t("profile.status.settingUp") : t("profile.action.setUpAuthenticatorApp")}
               </button>
-              <button onClick={() => enableEmailMut.mutate()} disabled={enableEmailMut.isPending} className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>
+              <button onClick={() => { setEnrollPw(""); setTfaModal("enable-email"); }} disabled={enableEmailMut.isPending} className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>
                 {enableEmailMut.isPending ? t("profile.status.enabling") : t("profile.action.useEmailInstead")}
               </button>
             </div>
@@ -746,9 +753,31 @@ function PasswordSection() {
         </Modal>
       )}
 
+      {/* Password step before enrolling either method */}
+      {(tfaModal === "setup-totp" || tfaModal === "enable-email") && (
+        <Modal onClose={() => { setTfaModal(null); setEnrollPw(""); }}>
+          <h3 className="mb-4 text-lg font-semibold">
+            {tfaModal === "setup-totp" ? t("profile.heading.setUpAuthenticator") : t("common.heading.twoFactorAuthentication")}
+          </h3>
+          <PasswordInput label={t("profile.label.currentPassword")} value={enrollPw} onChange={setEnrollPw} autoComplete="current-password" />
+          <div className="mt-4 flex justify-end gap-2">
+            <button onClick={() => { setTfaModal(null); setEnrollPw(""); }} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
+            {tfaModal === "setup-totp" ? (
+              <button onClick={() => setupTotpMut.mutate()} disabled={!enrollPw || setupTotpMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
+                {setupTotpMut.isPending ? t("profile.status.settingUp") : t("profile.action.setUpAuthenticatorApp")}
+              </button>
+            ) : (
+              <button onClick={() => enableEmailMut.mutate()} disabled={!enrollPw || enableEmailMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
+                {enableEmailMut.isPending ? t("profile.status.enabling") : t("profile.action.useEmailInstead")}
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
+
       {/* TOTP Verify Modal */}
       {tfaModal === "verify-totp" && (
-        <Modal onClose={() => setTfaModal(null)}>
+        <Modal onClose={() => { setTfaModal(null); setEnrollPw(""); }}>
           <h3 className="mb-2 text-lg font-semibold">{t("profile.heading.setUpAuthenticator")}</h3>
           <p className="mb-4 text-sm text-[var(--color-text-secondary)]">
             {t("profile.description.scanThisQRCodeWithYourAuthenticatorAppGoogle")}
@@ -774,7 +803,7 @@ function PasswordSection() {
             <input type="text" value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} autoFocus placeholder="000000" className="w-full rounded-lg border px-3 py-2 text-center text-lg font-mono tracking-[0.3em] outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
           </div>
           <div className="flex justify-end gap-2">
-            <button onClick={() => setTfaModal(null)} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
+            <button onClick={() => { setTfaModal(null); setEnrollPw(""); }} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
             <button onClick={() => verifyTotpMut.mutate()} disabled={totpCode.length !== 6 || verifyTotpMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
               {verifyTotpMut.isPending ? t("common.status.verifying") : t("profile.action.verifyEnable")}
             </button>
@@ -1179,7 +1208,8 @@ function LiveChatRow({ onOpen }: { onOpen: () => void }) {
 function DeleteSection() {
   const t = useT();
   const [preview, setPreview] = useState<AccountDeletePreview | null>(null);
-  const [step, setStep] = useState<"idle" | "code">("idle");
+  const [step, setStep] = useState<"idle" | "reason" | "code">("idle");
+  const [exit, setExit] = useState<ExitReasonAnswer | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1198,13 +1228,13 @@ function DeleteSection() {
 
   // A live countdown rather than a dead button: the server rejects a resend
   // inside its cooldown, so the control has to say when it will work.
-  useEffect(() => {
-    if (sentAt == null) return;
-    const update = () => setRemaining(deleteCooldownRemaining(sentAt, Date.now()));
-    update();
-    const id = setInterval(update, 1000);
-    return () => clearInterval(id);
+  // It ticks only while the window is visible (a catch-up tick on return),
+  // and stops once the countdown is over: nothing left to redraw.
+  const tickCooldown = useCallback(() => {
+    if (sentAt != null) setRemaining(deleteCooldownRemaining(sentAt, Date.now()));
   }, [sentAt]);
+  useEffect(() => { tickCooldown(); }, [tickCooldown]);
+  useVisibleInterval(tickCooldown, sentAt != null && remaining > 0 ? 1000 : null);
 
   const blockers = preview?.blockers ?? [];
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -1225,6 +1255,8 @@ function DeleteSection() {
       const res = await api.delete<{ ok: boolean; deletion_scheduled_for: number }>("/api/me", { code });
       setScheduledFor(res.deletion_scheduled_for);
       setStep("idle");
+      // Optional note on why they left; its failure never touches the delete.
+      try { if (exit) sendExitReason({ context: "delete_account", ...exit }); } catch { /* optional */ }
       toast.success(t("profile.label.deletionScheduled"), {
         description: t("profile.description.youHaveBeenSignedOutEverywhereSignInAgain"),
       });
@@ -1274,6 +1306,15 @@ function DeleteSection() {
             >
               {t("profile.action.cancelDeletion")}
             </button>
+          </div>
+        ) : step === "reason" ? (
+          <div data-testid="delete-reason-step">
+            <ExitReasonStep
+              continueLabel={t("feedback.action.continue")}
+              busy={busy}
+              onCancel={() => { setError(null); setExit(null); setStep("idle"); }}
+              onContinue={(answer) => { setExit(answer); void requestCode(); }}
+            />
           </div>
         ) : step === "code" ? (
           <div data-testid="delete-code-step">
@@ -1328,7 +1369,7 @@ function DeleteSection() {
               </ul>
             )}
             <button
-              onClick={requestCode}
+              onClick={() => { setError(null); setExit(null); setStep("reason"); }}
               disabled={blockers.length > 0 || busy}
               data-testid="start-delete"
               className="rounded-lg bg-[var(--color-danger)] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"

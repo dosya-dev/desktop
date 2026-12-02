@@ -66,6 +66,13 @@ maybe("the 18 languages shipped before the computed list still ship, in order", 
   assert.ok(r.files["src/i18n/messages/en.json"] && r.files["src/i18n/keys.ts"] && r.files["src/i18n/shipped.json"]);
 });
 
+maybe("lists the translate:false keys in untranslated.json, and they do not stop a language shipping", () => {
+  const r = ok(build(realCatalogDir, freshRoot()));
+  const flagged = catalog(realCatalogDir).filter((s) => s.translate === false).map((s) => s.key).sort();
+  assert.deepEqual(JSON.parse(r.files["src/i18n/untranslated.json"]), flagged);
+  assert.ok(r.shipped.includes("de"));
+});
+
 maybe("ships a complete Arabic copy and generates the direction table", () => {
   const dir = tempCatalog();
   cpSync(join(dir, "tr.json"), join(dir, "ar.json"));

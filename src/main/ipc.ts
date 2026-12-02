@@ -19,6 +19,7 @@ import { pipeline } from "stream/promises";
 import { Readable } from "stream";
 import QRCode from "qrcode";
 import { longPath } from "./sync/paths";
+import { holdNote } from "./held-notes";
 import { makeIpcGate, rendererOrigin } from "./ipc-sender";
 import { describePlatform, tailOfFile, LOG_TAIL_LINES } from "./bug-report";
 import { detectDistribution } from "./distribution";
@@ -151,9 +152,11 @@ export function registerIpcHandlers(apiBase: string): void {
   );
 
   // ── Launch at login ──────────────────────────────────────────────
-  // macOS honours openAsHidden and reports it back as wasOpenedAsHidden;
-  // Windows has no hidden-launch flag, so the login item carries --hidden and
-  // main/index.ts reads it off argv (window-show.ts). getLoginItemSettings on
+  // macOS 12 honours openAsHidden and reports it back as wasOpenedAsHidden;
+  // macOS 13+ registers an SMAppService, which has no hidden flag, so main
+  // reads wasOpenedAtLogin instead. Windows has no hidden-launch flag, so the
+  // login item carries --hidden and main/index.ts reads it off argv. All
+  // three meet in launchedHidden() (window-show.ts). getLoginItemSettings on
   // Windows only answers openAtLogin=true when the registered args match, so
   // the same args are passed to both calls; executableWillLaunchAtLogin covers
   // an entry registered before the argument existed.
@@ -607,20 +610,10 @@ export function registerIpcHandlers(apiBase: string): void {
   });
 
   // ── Notifications ────────────────────────────────────────────────
-
-  on(
-    "notification:show",
-    (_event, opts: { title: string; body: string }) => {
-      // Validate notification fields
-      const title = typeof opts?.title === "string" ? opts.title.slice(0, 200) : "dosya";
-      const body = typeof opts?.body === "string" ? opts.body.slice(0, 500) : "";
-      new Notification({ title, body }).show();
-    },
-  );
-
   // A live chat reply while the window is not focused. Clicking it brings the
   // window forward and tells that renderer to open the chat. Held until clicked
-  // or closed: a collected Notification loses its click handler.
+  // or closed: a collected Notification loses its click handler. Only the
+  // newest ten are held (held-notes.ts).
   const chatNotes = new Set<Notification>();
   on(
     "support-chat:notify",
@@ -630,7 +623,7 @@ export function registerIpcHandlers(apiBase: string): void {
       const body = typeof opts?.body === "string" ? opts.body.slice(0, 500) : "";
       const note = new Notification({ title, body });
       const sender = event.sender;
-      chatNotes.add(note);
+      holdNote(chatNotes, note);
       note.on("click", () => {
         chatNotes.delete(note);
         const win = BrowserWindow.fromWebContents(sender);

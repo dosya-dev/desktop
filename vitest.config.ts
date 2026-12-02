@@ -99,7 +99,13 @@ export default defineConfig({
       // refuses it with ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX - same reason as
       // the sync files above.
       "src/main/sync/local-watcher.test.ts",
+      "src/main/sync/native-watcher.test.ts",
+      "src/main/sync/remote-store.test.ts",
+      "src/main/sync/reconciler-incremental.test.ts",
+      "src/main/sync/sync-engine-incremental.test.ts",
       "src/main/sync/reconciler-index.test.ts",
+      "src/main/sync/pull-plan.test.ts",
+      "src/main/sync/reconciler-windowed.test.ts",
       // lan-receive.ts imports longPath from ./sync/paths with an
       // extensionless relative specifier (same bundler-style resolution as
       // the sync files above) - node:test cannot resolve it, so this one

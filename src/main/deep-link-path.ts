@@ -1,4 +1,4 @@
-import { isAbsolute, resolve, normalize } from "path";
+import nodePath from "path";
 
 /**
  * Validation for the folder path carried by a `dosya://sync?path=...` deep
@@ -17,8 +17,19 @@ import { isAbsolute, resolve, normalize } from "path";
  *    traversal segments, and
  *  - accepted paths that do not exist or are not directories at all.
  *
+ *  - accepted Windows network paths (`//host/share`, `\\host\share`,
+ *    `\\?\UNC\...`, `//host@SSL@443/dav`). Those are absolute and contain no
+ *    `..`, so they reached the existence probe, and on Windows a `stat` of a UNC
+ *    path opens an SMB (or WebDAV) connection to the named host and answers an
+ *    authentication challenge with the user's NTLM credentials. The probe is
+ *    also synchronous on the main process, so the app froze until the
+ *    connection timed out. A sync deep link only ever names a local folder (the
+ *    macOS Quick Action and Explorer integrations), so network paths are
+ *    refused before any filesystem call.
+ *
  * Returns the resolved absolute path, or null when the input must be rejected.
- * `isDirectory` is injected so the filesystem probe can be stubbed.
+ * `isDirectory` is injected so the filesystem probe can be stubbed; `platform`
+ * picks the path rules so the Windows rules can be tested on any OS.
  */
 
 const MAX_PATH_CHARS = 1000;
@@ -43,10 +54,47 @@ export function fullyDecode(input: string): string | null {
   return null;
 }
 
-export function validateSyncDeepLinkPath(
+/**
+ * True for anything Windows would treat as a network or device path: UNC
+ * (`\\server\share`, `//server/share`, any mix of slash directions), the
+ * `\\?\` and `\\.\` namespaces (which include `\\?\UNC\server\share`),
+ * and the WebDAV redirector form `\\server@SSL@443\path`. All of them begin
+ * with two separators; a local drive path (`C:\...`) never does.
+ */
+/** How long the existence probe may take before the link is dropped. */
+export const DIRECTORY_PROBE_TIMEOUT_MS = 3000;
+
+/**
+ * Asynchronous "is this an existing directory?" with a deadline. The stat runs
+ * on libuv's thread pool, so a slow or hung filesystem never blocks the main
+ * process; past the deadline the answer is "no" and the link is dropped.
+ */
+export function probeDirectory(
+  p: string,
+  stat: (p: string) => Promise<{ isDirectory(): boolean }>,
+  timeoutMs = DIRECTORY_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done(false), timeoutMs);
+    stat(p).then(
+      (st) => { clearTimeout(timer); done(st.isDirectory()); },
+      () => { clearTimeout(timer); done(false); },
+    );
+  });
+}
+
+export function isWindowsNetworkOrDevicePath(p: string): boolean {
+  return /^[\\/]{2}/.test(p);
+}
+
+export async function validateSyncDeepLinkPath(
   rawPath: string,
-  isDirectory: (p: string) => boolean,
-): string | null {
+  isDirectory: (p: string) => boolean | Promise<boolean>,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | null> {
+  const isWindows = platform === "win32";
+  const { isAbsolute, resolve, normalize } = isWindows ? nodePath.win32 : nodePath.posix;
+
   if (!rawPath || rawPath.length > MAX_PATH_CHARS) return null;
 
   const decoded = fullyDecode(rawPath);
@@ -57,6 +105,10 @@ export function validateSyncDeepLinkPath(
   // have no business in a path the user picked.
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f]/.test(decoded)) return null;
+
+  // Network paths go before ANY filesystem access: on Windows even a failed
+  // stat of one connects out to the named host with the user's credentials.
+  if (isWindows && isWindowsNetworkOrDevicePath(decoded)) return null;
 
   if (!isAbsolute(decoded)) return null;
 
@@ -69,10 +121,13 @@ export function validateSyncDeepLinkPath(
   // separators); resolve() then produces the absolute form actually used.
   const resolved = resolve(normalize(decoded));
   if (!isAbsolute(resolved)) return null;
+  // Belt and braces: whatever normalisation did, the path handed to the probe
+  // must still be a local one.
+  if (isWindows && isWindowsNetworkOrDevicePath(resolved)) return null;
 
   // The strongest gate: a sync source that is not an existing directory is
   // never legitimate, whatever it spells.
-  if (!isDirectory(resolved)) return null;
+  if (!(await isDirectory(resolved))) return null;
 
   return resolved;
 }

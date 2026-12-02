@@ -1,12 +1,13 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Loader2, AlertCircle, RefreshCw, X } from "lucide-react";
 import { FileIcon, FolderIcon } from "@/components/files/FileIcon";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import {
-  buildUploadTree, visibleRows, type UploadFolderNode, type UploadLeaf,
+  buildUploadTree, visibleRows, countRows, type UploadFolderNode, type UploadLeaf,
 } from "@/lib/upload-tree";
 import { useAutoDir } from "@/lib/bidi-ui";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
 
 export interface UploadQueueItem {
   file: File;
@@ -76,21 +77,44 @@ export function UploadQueueTree({
   // Only what the user toggled is stored; everything else follows the default,
   // so folders arriving later in a long upload pick up the right state.
   const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
-  const openAll = useMemo(() => visibleRows(tree, () => true).length <= OPEN_ALL_LIMIT, [tree]);
-  const isOpen = (f: UploadFolderNode<UploadQueueItem>) =>
-    toggled.get(f.path) ?? (openAll || !f.path.includes("/"));
+  // Counted, not built: this ran a whole second visibleRows per flush.
+  const openAll = useMemo(() => countRows(tree) <= OPEN_ALL_LIMIT, [tree]);
+  const isOpen = useCallback(
+    (f: UploadFolderNode<UploadQueueItem>) => toggled.get(f.path) ?? (openAll || !f.path.includes("/")),
+    [toggled, openAll],
+  );
   const toggle = (f: UploadFolderNode<UploadQueueItem>) =>
     setToggled((prev) => new Map(prev).set(f.path, !isOpen(f)));
 
-  const rows = visibleRows(tree, isOpen);
+  const rows = useMemo(() => visibleRows(tree, isOpen), [tree, isOpen]);
   const t = useT();
 
+  // A big drop lists thousands of rows: past the threshold only the ones in
+  // view (the box is max-h-80) are mounted.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const win = useWindowedRows({
+    count: rows.length,
+    scroller,
+    estimate: () => 42,
+    getKey: (i) => {
+      const node = rows[i].node;
+      return node.kind === "folder" ? `d:${node.path}` : node.item.id;
+    },
+  });
+
   return (
-    <div className="space-y-0.5 max-h-80 overflow-auto" role="tree" aria-label={t("upload.heading.uploadQueue")}>
-      {rows.map(({ node, depth }) =>
-        node.kind === "folder" ? (
+    <div ref={setScroller} className="max-h-80 overflow-auto" role="tree" aria-label={t("upload.heading.uploadQueue")}>
+      <div ref={win.boxRef} className="space-y-0.5" style={win.windowed ? { paddingTop: win.padTop, paddingBottom: win.padBottom } : undefined}>
+      {win.rows.map(({ index }) => {
+        const { node, depth, setSize, posInSet } = rows[index];
+        // Where the row sits in the tree, since a big drop mounts only a few.
+        const pos = { level: depth + 1, setSize, posInSet };
+        return node.kind === "folder" ? (
           <FolderRow
             key={`d:${node.path}`}
+            index={index}
+            measure={win.measure}
+            pos={pos}
             folder={node}
             depth={depth}
             open={isOpen(node)}
@@ -101,20 +125,31 @@ export function UploadQueueTree({
         ) : (
           <FileRow
             key={node.item.id}
+            index={index}
+            measure={win.measure}
+            pos={pos}
             item={node.item}
             depth={depth}
             onRetry={() => onRetry([node.item.id])}
             onRemove={() => onRemove([node.item.id])}
           />
-        ),
-      )}
+        );
+      })}
+      </div>
     </div>
   );
 }
 
+/** Windowing hooks for a row: its index and the measuring ref. */
+interface RowSlot {
+  index: number;
+  measure: (el: Element | null) => void;
+  pos: { level: number; setSize: number; posInSet: number };
+}
+
 function FolderRow({
-  folder, depth, open, onToggle, onRetry, onRemove,
-}: {
+  index, measure, pos, folder, depth, open, onToggle, onRetry, onRemove,
+}: RowSlot & {
   folder: UploadFolderNode<UploadQueueItem>;
   depth: number;
   open: boolean;
@@ -130,7 +165,12 @@ function FolderRow({
   const counts = { doneCount: folder.doneCount, fileCount: folder.fileCount, totalBytes: formatBytes(folder.totalBytes) };
   return (
     <div
+      ref={measure}
+      data-index={index}
       role="treeitem"
+      aria-level={pos.level}
+      aria-setsize={pos.setSize}
+      aria-posinset={pos.posInSet}
       aria-expanded={open}
       aria-label={folder.name}
       className="group flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] cursor-pointer select-none"
@@ -157,7 +197,7 @@ function FolderRow({
         {!finished && (
           <div className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
             <div
-              className="h-1 rounded-full transition-all duration-300"
+              className="h-1 rounded-full transition-[width] duration-300"
               style={{
                 width: `${Math.max(pct, 1)}%`,
                 background: folder.errorCount > 0 && folder.activeCount === 0 ? "var(--color-danger)" : "var(--color-primary)",
@@ -195,8 +235,8 @@ function FolderRow({
 }
 
 function FileRow({
-  item, depth, onRetry, onRemove,
-}: {
+  index, measure, pos, item, depth, onRetry, onRemove,
+}: RowSlot & {
   item: UploadQueueItem;
   depth: number;
   onRetry: () => void;
@@ -206,7 +246,12 @@ function FileRow({
   const t = useT();
   return (
     <div
+      ref={measure}
+      data-index={index}
       role="treeitem"
+      aria-level={pos.level}
+      aria-setsize={pos.setSize}
+      aria-posinset={pos.posInSet}
       className="group flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)]"
       // A file sits under its folder's name, past where the chevron would be.
       style={{ paddingInlineStart: `${12 + depth * INDENT + (depth > 0 ? 22 : 0)}px` }}
@@ -236,7 +281,7 @@ function FileRow({
         {item.status === "uploading" && (
           <div className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
             <div
-              className="h-1 rounded-full transition-all duration-200"
+              className="h-1 rounded-full transition-[width] duration-200"
               style={{ width: `${Math.max(item.progress, 1)}%`, background: "var(--color-primary)" }}
             />
           </div>

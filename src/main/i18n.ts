@@ -25,6 +25,7 @@ async function load(next: Locale): Promise<Messages> {
 }
 
 let dir = "";
+let queue: Promise<void> = Promise.resolve();
 let locale: Locale = "en";
 let messages: Messages = en;
 let translate: T = makeT("en", en, en);
@@ -40,17 +41,30 @@ const select = (next: Locale, catalog: Messages): void => {
   direction = localeDir(next);
 };
 
-/** Loads the stored locale. Await before the first createMenu(). */
-export async function initMainI18n(userDataDir: string): Promise<void> {
+/** The startup load, once begun; i18n:get-locale and setMainLocale wait on it. */
+let initDone: Promise<void> = Promise.resolve();
+
+/**
+ * Loads the stored locale. Await before the first createMenu(). Startup does
+ * not have to await it before creating the window: the IPC channels below
+ * wait for it themselves.
+ */
+export function initMainI18n(userDataDir: string): Promise<void> {
   dir = userDataDir;
-  const stored = await readLocale(dir);
-  try {
-    select(stored, await load(stored));
-  } catch (err) {
-    // A chunk that will not load means a broken install; English still works.
-    console.error(`[i18n] could not load ${stored}, using English:`, err);
-    select("en", en);
-  }
+  const run = (async () => {
+    const stored = await readLocale(dir);
+    try {
+      select(stored, await load(stored));
+    } catch (err) {
+      // A chunk that will not load means a broken install; English still works.
+      console.error(`[i18n] could not load ${stored}, using English:`, err);
+      select("en", en);
+    }
+  })();
+  initDone = run.catch(() => {});
+  // A language change asked for during the load lands after it, not under it.
+  queue = queue.then(() => initDone);
+  return run;
 }
 
 export const currentLocale = (): Locale => locale;
@@ -88,7 +102,6 @@ export function onMainLocaleChange(fn: (l: Locale) => void): () => void {
   return () => listeners.delete(fn);
 }
 
-let queue: Promise<void> = Promise.resolve();
 
 /**
  * Validates, persists, switches and notifies. Calls run one at a time, so a
@@ -119,6 +132,9 @@ type Handle = (channel: string, fn: (event: unknown, ...args: any[]) => unknown)
 
 /** `handle` is the gate's, so both channels refuse foreign senders. */
 export function registerI18nIpc(handle: Handle): void {
-  handle("i18n:get-locale", () => locale);
+  handle("i18n:get-locale", async () => {
+    await initDone;
+    return locale;
+  });
   handle("i18n:set-locale", (_event, next: unknown) => setMainLocale(next));
 }

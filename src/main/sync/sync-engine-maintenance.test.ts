@@ -235,3 +235,229 @@ describe("SyncEngine wiring: op-count cache and proxy cache call sites", () => {
     expect(clearSpy).toHaveBeenCalledTimes(1);
   });
 });
+
+// ── Resource budget: the engine obeys a budget pushed while it runs ──
+//
+// Main pushes a new ResourceBudget whenever memory pressure changes. Every
+// limit below used to be a constant (Semaphore(3), HASH_CONCURRENCY 4 and 10,
+// 20,000/5,000 ops marks, no SQLite limits at all), so a budget could be
+// stored and announced but changed nothing.
+import { mkdtemp as budgetMkdtemp, rm as budgetRm, writeFile as budgetWriteFile, stat as budgetStat } from "node:fs/promises";
+import { tmpdir as budgetTmpdir } from "node:os";
+import { join as budgetJoin } from "node:path";
+import { closeSyncIndex } from "./config";
+import { computeBudget } from "../resource-budget";
+
+describe("resource budget application", () => {
+  const GiB = 1024 ** 3;
+  const standard = computeBudget({ totalMemBytes: 16 * GiB, cpuCount: 8 });
+  const critical = computeBudget({ totalMemBytes: 16 * GiB, cpuCount: 8 }, "critical");
+  let dir: string;
+  let engine: any;
+
+  beforeEach(async () => {
+    dir = await budgetMkdtemp(budgetJoin(budgetTmpdir(), "dosya-budget-"));
+    engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: dir });
+    engine.started = true;
+    engine.emitStatus = () => {};
+    engine.setResourceBudget(standard);
+  });
+  afterEach(async () => {
+    engine.started = false;
+    closeSyncIndex();
+    await budgetRm(dir, { recursive: true, force: true });
+  });
+
+  it("clamps transfers to min(user setting, ceiling) and follows a new budget live", () => {
+    engine.config = { maxConcurrentTransfers: 5 };
+    engine.setResourceBudget(standard); // ceiling 6
+    expect(engine.transferSemaphore.limit).toBe(5);
+    expect(engine.transferLimit()).toBe(5);
+    engine.setResourceBudget(critical); // ceiling 1
+    expect(engine.transferSemaphore.limit).toBe(1);
+    expect(engine.directTransferConcurrency()).toBeLessThanOrEqual(4);
+    engine.config = { maxConcurrentTransfers: 10 };
+    engine.setResourceBudget(standard);
+    expect(engine.transferSemaphore.limit).toBe(6);
+  });
+
+  it("uses the budget's hash concurrency", () => {
+    expect(engine.hashConcurrency()).toBe(standard.hashConcurrency);
+    engine.setResourceBudget(critical);
+    expect(engine.hashConcurrency()).toBe(1);
+  });
+
+  it("applies the SQLite limits at open and re-applies them on change", () => {
+    const idx = engine.index;
+    expect(idx.resourceLimits().cacheKiB).toBe(standard.sqliteCacheKiB);
+    expect(idx.resourceLimits().tempStore).toBe(2);
+    engine.setResourceBudget(critical);
+    expect(idx.resourceLimits().cacheKiB).toBe(critical.sqliteCacheKiB);
+    expect(idx.resourceLimits().mmapBytes).toBe(0);
+  });
+
+  it("moves every pair's backpressure marks", () => {
+    const rt: any = { pair: { id: "p" } };
+    const bp = engine.backpressure(rt);
+    expect(bp.marks).toEqual({ high: standard.opsHighWater, low: standard.opsLowWater });
+    engine.setResourceBudget(critical);
+    expect(bp.marks).toEqual({ high: critical.opsHighWater, low: critical.opsLowWater });
+  });
+
+  it("parks block recording and delta chunking while deferred, and resumes block recording when cleared", async () => {
+    const abs = budgetJoin(dir, "big.bin");
+    await budgetWriteFile(abs, Buffer.alloc(9 * 1024 * 1024, 1));
+    const s = await budgetStat(abs);
+    const rt: any = { pair: { id: "p", syncMode: "two-way" }, status: "idle", syncing: false };
+    engine.runtimes.set("p", rt);
+    const recorded: string[] = [];
+    engine.recordBlocks = async (_rt: any, id: string) => { recorded.push(id); };
+    engine.setResourceBudget(critical); // deferBackgroundWork: true
+    engine.scheduleRecordBlocks(rt, "f1", abs, { size: s.size, mtimeMs: s.mtimeMs });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(recorded).toEqual([]);
+    // Delta chunking is optional work too: no read, whole-file door instead.
+    const getBlocks = vi.fn(() => [{ idx: 0, offset: 0, size: 1, hash: "h" }]);
+    Object.defineProperty(engine, "index", { value: { getBlocks } });
+    expect(await engine.tryDeltaUpload(rt, abs, "big.bin", s.size, "f1", null, null, null)).toBeNull();
+    expect(getBlocks).not.toHaveBeenCalled();
+    engine.setResourceBudget(standard);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(recorded).toEqual(["f1"]);
+  });
+});
+
+// ── Review round 1: a delta describes the bytes it commits ──
+import { randomBytes as r1RandomBytes } from "node:crypto";
+import { appendFile as r1AppendFile } from "node:fs/promises";
+
+describe("delta upload and a file that changes or a pause mid-delta", () => {
+  let dir: string;
+  let engine: any;
+  let abs: string;
+  let rt: any;
+  let commits: number;
+
+  beforeEach(async () => {
+    dir = await budgetMkdtemp(budgetJoin(budgetTmpdir(), "dosya-delta-"));
+    engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: dir });
+    engine.started = true;
+    engine.emitStatus = () => {};
+    engine.log = () => {};
+    engine.setResourceBudget(computeBudget({ totalMemBytes: 16 * 1024 ** 3, cpuCount: 8 }));
+    abs = budgetJoin(dir, "big.bin");
+    await budgetWriteFile(abs, r1RandomBytes(9 * 1024 * 1024));
+    rt = { pair: { id: "p", syncMode: "two-way", workspaceId: "ws", region: "eu" }, status: "idle", syncing: false };
+    engine.runtimes.set("p", rt);
+    Object.defineProperty(engine, "index", { value: { getBlocks: () => [{ idx: 0, offset: 0, size: 1, hash: "h" }], setBlocks: () => {} } });
+    commits = 0;
+    engine.client = {
+      // Only the first chunk is new: worth a delta.
+      chunksMissing: async (_ws: string, hashes: string[]) => new Set([hashes[0]]),
+      presignChunks: async (_ws: string, _r: string, list: { hash: string }[]) => new Map(list.map((c) => [c.hash, { url: `https://r2.test/${c.hash}` }])),
+      uploadChunkToPresignedUrl: async () => {},
+      commitChunks: async () => { commits++; return { fileId: "f1", version: 2 }; },
+    };
+  });
+  afterEach(async () => {
+    engine.started = false;
+    closeSyncIndex();
+    await budgetRm(dir, { recursive: true, force: true });
+  });
+
+  it("commits when the file held still", async () => {
+    const s = await budgetStat(abs);
+    const out = await engine.tryDeltaUpload(rt, abs, "big.bin", s.size, "f1", null, null, null, s.mtimeMs);
+    expect(out).toMatchObject({ fileId: "f1", version: 2 });
+    expect(commits).toBe(1);
+  });
+
+  it("never commits chunks from before an edit made during the PUTs", async () => {
+    const s = await budgetStat(abs);
+    engine.client.uploadChunkToPresignedUrl = async () => { await r1AppendFile(abs, "saved mid-delta"); };
+    const out = await engine.tryDeltaUpload(rt, abs, "big.bin", s.size, "f1", null, null, null, s.mtimeMs);
+    expect(out).toBeNull(); // the whole-file door, which reads the file afresh
+    expect(commits).toBe(0);
+  });
+
+  it("a pause mid-delta stops the upload, with no whole-file fallback", async () => {
+    const s = await budgetStat(abs);
+    engine.client.uploadChunkToPresignedUrl = async () => { rt.status = "paused"; };
+    const out = await engine.tryDeltaUpload(rt, abs, "big.bin", s.size, "f1", null, null, null, s.mtimeMs);
+    expect(out).not.toBeNull();
+    expect(typeof out).toBe("symbol");
+    expect(commits).toBe(0);
+  });
+});
+
+// ── S6: moving a pair's local folder ──
+//
+// updatePair changed localPath with neither addPair's overlap check nor a
+// reset of the pair's history, so the old folder's base rows judged the new
+// folder: every file missing there read as a local deletion.
+import { mkdir as s6Mkdir } from "node:fs/promises";
+import { saveConfig as s6SaveConfig, loadConfig as s6LoadConfig } from "./config";
+
+describe("updatePair with a new local folder", () => {
+  let dir: string;
+  let engine: any;
+  const mkPair = (id: string, localPath: string): SyncPair => ({
+    id, workspaceId: "ws", workspaceName: "W", remoteFolderId: `rf-${id}`, remoteFolderName: id,
+    localPath, selectiveFolders: [], excludedPatterns: [], region: "auto", pollIntervalMs: 60_000,
+    syncMode: "two-way", conflictStrategy: "last-write-wins", enabled: true, createdAt: 1,
+  });
+  beforeEach(async () => {
+    dir = await budgetMkdtemp(budgetJoin(budgetTmpdir(), "dosya-move-pair-"));
+    for (const d of ["a", "b", "c"]) await s6Mkdir(budgetJoin(dir, d));
+    engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: budgetJoin(dir, "app") });
+    engine.emitStatus = () => {};
+    const config = await s6LoadConfig();
+    config.pairs = [mkPair("pa", budgetJoin(dir, "a")), mkPair("pb", budgetJoin(dir, "b"))];
+    await s6SaveConfig(config);
+  });
+  afterEach(async () => {
+    closeSyncIndex();
+    await budgetRm(dir, { recursive: true, force: true });
+  });
+
+  it("loads an old pair with no conflict strategy as keep-both", async () => {
+    const { writeFile: wf } = await import("node:fs/promises");
+    const legacy = { ...mkPair("pz", budgetJoin(dir, "c")) } as any;
+    delete legacy.conflictStrategy;
+    await wf(budgetJoin(dir, "app", "sync", "sync-config.json"), JSON.stringify({ pairs: [legacy] }));
+    const config = await s6LoadConfig();
+    expect(config.pairs[0].conflictStrategy).toBe("keep-both");
+  });
+
+  it("refuses a folder that overlaps another pair, as addPair does", async () => {
+    await expect(engine.updatePair("pa", { localPath: budgetJoin(dir, "b") })).rejects.toThrow(/already being synced/);
+    await expect(engine.updatePair("pa", { localPath: budgetJoin(dir, "b", "inner") })).rejects.toThrow(/inside a folder/);
+    // Its own current folder is not an overlap.
+    await expect(engine.updatePair("pa", { localPath: budgetJoin(dir, "a"), pollIntervalMs: 30_000 })).resolves.toBeUndefined();
+  });
+
+  it("clears the pair's history and runs the next sync as keep-both until it completes", async () => {
+    const idx = engine.index;
+    idx.upsertFile("pa", {
+      remoteId: "f1", remoteName: "x.txt", remoteFolderId: "rf-pa", remoteSizeBytes: 1, remoteUpdatedAt: 1, remoteVersion: 1,
+      localPath: "x.txt", localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1,
+    });
+    idx.setPairMeta("pa", { rootFolderCreated: true, lastFullSyncAt: 5 });
+    idx.upsertFile("pb", {
+      remoteId: "g1", remoteName: "y.txt", remoteFolderId: "rf-pb", remoteSizeBytes: 1, remoteUpdatedAt: 1, remoteVersion: 1,
+      localPath: "y.txt", localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1,
+    });
+    await engine.updatePair("pa", { localPath: budgetJoin(dir, "c") });
+    expect(idx.countFiles("pa")).toBe(0);
+    expect(idx.countFiles("pb")).toBe(1); // other pairs untouched
+    expect(idx.getPairMeta("pa").rootFolderCreated).toBe(true);
+    const configured = engine.config.pairs.find((p: SyncPair) => p.id === "pa");
+    expect(configured.conflictStrategy).toBe("last-write-wins"); // the user's setting is not rewritten
+    const runtimePair = engine.pairForRuntime(configured);
+    expect(runtimePair.conflictStrategy).toBe("keep-both");
+    const rt: any = { pair: runtimePair, state: EMPTY_PAIR_STATE("pa") };
+    engine.putPairMeta(rt, { lastFullSyncAt: Date.now() });
+    expect(rt.pair.conflictStrategy).toBe("last-write-wins");
+    expect(engine.pairForRuntime(configured).conflictStrategy).toBe("last-write-wins");
+  });
+});

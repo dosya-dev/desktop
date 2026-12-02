@@ -123,6 +123,98 @@ export function collectLocalDeletions(
   return { files: [...files.values()], folders: [...folders] };
 }
 
+/** Held files kept by path for display; the rest are only counted. */
+export const HELD_SAMPLE_MAX = 1000;
+
+/**
+ * A row adopted from the server listing and never confirmed on disk: mtime
+ * 0 is the adoption sentinel unless a real stat said 0 (onDisk, a 1970
+ * file). planner.ts and download-guard.ts keep the same one-line rule (they
+ * must stay leaves); types.ts documents the field.
+ */
+export function isAdoptedRecord(record: { localMtimeMs: number; onDisk?: boolean }): boolean {
+  return record.localMtimeMs === 0 && record.onDisk !== true;
+}
+
+/**
+ * Ledger kinds that can mean the file was never written here: a download
+ * that did not complete, a remote file whose folder is unknown or missing,
+ * a name the disk cannot hold (case collision, unsafe path).
+ */
+const NEVER_WRITTEN_KINDS: ReadonlySet<string> = new Set([
+  "download", "case-collision", "unsafe-path", "missing-parent", "unknown-parent",
+]);
+
+/**
+ * Whether a tracked row's file was never on this computer, so its absence
+ * from disk is a download that has not happened (or failed), never a
+ * deletion the user made.
+ *
+ *  - an adopted row (isAdoptedRecord): what the server listing said, never
+ *    confirmed on disk.
+ *  - an open error of a kind that means "never written here" (above).
+ *  - an open error with no kind: written before kinds existed, or rewritten
+ *    by an older app. It keeps the old caution (anything but a server
+ *    refusal or a message that can only come from an upload or a local
+ *    delete, LEGACY_ON_DISK_MESSAGE), and the 7-day prune retires it.
+ *
+ * Any other error (a failed upload, a failed local delete, a refusal) says
+ * nothing about whether the file was here: an edit that failed to upload
+ * and was then deleted is a real deletion and must reach the server.
+ *
+ * Every path that turns "tracked and missing from disk" into a cloud delete
+ * asks this first. Erring here keeps a cloud copy, never loses one.
+ */
+export function neverMaterialisedLocally(
+  record: { localMtimeMs: number; onDisk?: boolean },
+  openError?: { error: string; kind?: string } | null,
+): boolean {
+  if (isAdoptedRecord(record)) return true;
+  if (!openError) return false;
+  if (openError.kind !== undefined) return NEVER_WRITTEN_KINDS.has(openError.kind);
+  return !isServerRefusalMessage(openError.error) && !LEGACY_ON_DISK_MESSAGE.test(openError.error);
+}
+
+/**
+ * Untagged ledger text that proves the file was on this computer: every
+ * upload error the client and engine write starts "Upload" or "Uploaded"
+ * (download errors start "Download"), and a failed local delete names the
+ * local file it could not remove.
+ */
+const LEGACY_ON_DISK_MESSAGE = /^(Upload(ed)?\b|Could not remove local file:)/;
+
+/** The ledger row the gate writes when it keeps a cloud copy. */
+export const DELETION_NOT_SENT_MESSAGE =
+  "Deletion not sent: this file was never fully downloaded to this computer, so its copy on the server was kept";
+
+/** The ledger text recordRemoteRefusal writes ("Delete refused by the server: ..."). */
+export function isServerRefusalMessage(message: string): boolean {
+  return / refused by the server: /.test(message);
+}
+
+/**
+ * The confirm-time rule for a held deletion: of exactly the files the user
+ * was asked about, the ones to delete now are those still tracked under the
+ * same id at the same path, known to have been on this computer, and still missing
+ * from disk. The result is always a subset of `held`: a confirm can shrink
+ * the set (files came back) but never add to it.
+ */
+export async function heldStillMissing<T extends { remoteId: string; pathKey: string; relPath: string }>(
+  held: readonly T[],
+  current: (remoteId: string) => { pathKey: string; localMtimeMs: number; onDisk?: boolean } | undefined,
+  openError: (relPath: string) => { error: string; kind?: string } | undefined,
+  isAbsent: (relPath: string) => Promise<boolean>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (const h of held) {
+    const now = current(h.remoteId);
+    if (!now || now.pathKey !== h.pathKey) continue; // moved or gone since
+    if (neverMaterialisedLocally(now, openError(h.relPath))) continue;
+    if (await isAbsent(h.relPath)) out.push(h);
+  }
+  return out;
+}
+
 /** Apply a small batch; hold a large one until the user decides. */
 export function deletionDecision(deletionCount: number, trackedCount: number): "apply" | "confirm" {
   return exceedsDeletionThreshold(deletionCount, trackedCount) ? "confirm" : "apply";
@@ -152,17 +244,27 @@ export function deletionSuppressedNotice(count: number, reason: SuppressionReaso
 export interface LocalRemoveIo {
   /** Move to the OS trash (Electron's shell.trashItem, or a host RPC to it). */
   trash(absPath: string): Promise<void>;
-  /** Permanent removal - the fallback when trashing is not possible. */
-  unlink(absPath: string): Promise<void>;
+  /**
+   * The fallback when the OS trash refuses: move the file into the sync
+   * root's own trash folder (SYNC_TRASH_DIR, never synced, never watched).
+   * A rename on the same volume, so it is cheap and the bytes stay put.
+   */
+  quarantine(absPath: string): Promise<void>;
 }
 
 /**
- * Remove a local file the engine decided is gone from the server: trash
- * first, so the user can get it back; unlink only when the trash refuses
- * (network volumes, some Linux desktops, a sandbox). A file that is already
- * gone is not an error - the point was for it to be gone.
+ * Remove a local file the engine decided is gone from the server: the OS
+ * trash first, so the user can get it back; when that refuses (network
+ * volumes, some Linux desktops, a sandbox), the sync root's own trash folder.
+ * There is deliberately no permanent unlink anywhere on this path: every
+ * delete-local rests on a reading of the server ("this id is gone") that can
+ * be wrong in ways the engine cannot see (access withdrawn, a listing that
+ * lied), and a wrong reading must cost the user a trip to a trash folder,
+ * never their only copy. If neither move works, the error propagates and the
+ * caller ledgers it; the file stays where it is. A file that is already gone
+ * is not an error - the point was for it to be gone.
  */
-export async function removeLocalFile(absPath: string, io: LocalRemoveIo): Promise<"trashed" | "unlinked" | "missing"> {
+export async function removeLocalFile(absPath: string, io: LocalRemoveIo): Promise<"trashed" | "quarantined" | "missing"> {
   try {
     await io.trash(absPath);
     return "trashed";
@@ -170,8 +272,8 @@ export async function removeLocalFile(absPath: string, io: LocalRemoveIo): Promi
     if (trashErr?.code === "ENOENT") return "missing";
   }
   try {
-    await io.unlink(absPath);
-    return "unlinked";
+    await io.quarantine(absPath);
+    return "quarantined";
   } catch (err: any) {
     if (err?.code === "ENOENT") return "missing";
     throw err;

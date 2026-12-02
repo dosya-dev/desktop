@@ -5,7 +5,7 @@ import { summarizeSyncStatus } from "./sync-status-summary";
 import { currentDir, onMainLocaleChange, tMain as t } from "./i18n";
 import { trayFolderName, trayPairLabel } from "./tray-labels";
 import { mayShowDefaultName, pairFolderLabel, rootPairIds } from "./sync-pair-label";
-import { loadConfig } from "./sync/config";
+import { loadConfig } from "./sync/config-file";
 import type { SyncEngineHandle } from "./sync/engine-host";
 import type { SyncStatus } from "./sync/types";
 
@@ -173,7 +173,7 @@ export function createTray(win: TrayWindowHandles, syncEngine?: SyncEngineHandle
       syncItems.push({ type: "separator" });
     }
 
-    const menu = Menu.buildFromTemplate([
+    const template: Electron.MenuItemConstructorOptions[] = [
       {
         label: t("tray.action.openDosya"),
         click: () => win.showWindow(),
@@ -195,24 +195,50 @@ export function createTray(win: TrayWindowHandles, syncEngine?: SyncEngineHandle
           app.quit();
         },
       },
-    ]);
-
-    tray?.setContextMenu(menu);
+    ];
 
     // Update tooltip. Uses the same priority logic as the menu's summary line
     // so a pair sitting in "error" can never be reported here as "All synced"
     // just because nothing is actively transferring.
-    if (syncStatus) {
-      tray?.setToolTip(t("tray.label.dosyaSummary", { summary: summarizeSyncStatus(syncStatus, t) }));
+    const tooltip = syncStatus ? t("tray.label.dosyaSummary", { summary: summarizeSyncStatus(syncStatus, t) }) : null;
+
+    // Status ticks arrive up to once a second during a sync, but most of them
+    // change nothing the menu shows (a byte count, a transfer list). Building
+    // a native menu and swapping it in is the expensive part, and swapping
+    // closes the menu under the pointer, so it only happens when the rendered
+    // labels, enabled states or folder paths differ from the installed menu.
+    // JSON drops the click handlers; the paths ride along because "Open sync
+    // folder" opens them without showing them.
+    const signature = JSON.stringify([template, syncStatus?.pairs.map((p) => [p.pairId, p.localPath]) ?? null]);
+    if (signature !== installedSignature) {
+      installedSignature = signature;
+      tray?.setContextMenu(Menu.buildFromTemplate(template));
+    }
+    if (tooltip !== null && tooltip !== installedTooltip) {
+      installedTooltip = tooltip;
+      tray?.setToolTip(tooltip);
     }
   }
+
+  let installedSignature = "";
+  let installedTooltip: string | null = null;
 
   // The last status the menu was built from, so a language change can
   // rebuild the same menu in the new language.
   let latestStatus: SyncStatus | undefined;
 
-  // Initial menu
-  buildMenu();
+  // Initial menu, from the engine's current status: the tray is created only
+  // once the language has loaded, and any status the engine emitted before
+  // that would otherwise not show until the next change.
+  if (syncEngine) {
+    try {
+      latestStatus = syncEngine.getStatus();
+      refreshRootIds(latestStatus);
+    } catch {
+      latestStatus = undefined;
+    }
+  }
+  buildMenu(latestStatus);
   onMainLocaleChange(() => buildMenu(latestStatus));
 
   // Rebuild on sync status changes, throttled rather than debounced. A trailing

@@ -65,6 +65,11 @@ function referencedKeys(): Set<string> {
 }
 
 const english = readMessages("en");
+/** Keys flagged `translate: false` in the catalog: English-only until their translation batch. */
+const untranslated = new Set(
+  JSON.parse(readFileSync(new URL("./untranslated.json", import.meta.url), "utf8")) as string[],
+);
+const needsTranslation = (key: string) => !untranslated.has(key);
 
 test("a key that appears only in a comment is not a reference", () => {
   const code = [
@@ -91,7 +96,7 @@ test("every English message is referenced by the app", () => {
 for (const lang of LOCALES.filter((l) => l !== "en")) {
   test(`${lang} has every English message`, () => {
     const messages = readMessages(lang);
-    const missing = Object.keys(english).filter((k) => !(k in messages));
+    const missing = Object.keys(english).filter((k) => needsTranslation(k) && !(k in messages));
     assert.deepEqual(
       missing,
       [],
@@ -134,6 +139,7 @@ for (const lang of RTL_LANGUAGES) {
     const allowed = new Set(new Intl.PluralRules(lang).resolvedOptions().pluralCategories);
     const bad: string[] = [];
     for (const [key, source] of Object.entries(english)) {
+      if (!needsTranslation(key)) continue;
       if (!(key in messages)) {
         bad.push(`${key} (missing)`);
         continue;

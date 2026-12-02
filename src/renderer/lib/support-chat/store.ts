@@ -155,6 +155,15 @@ interface SupportChatState {
   historyMessages: ChatMessage[];
   muted: boolean;
   lastError: ConversationError | null;
+  /**
+   * The active conversation ended while the chat was on screen. Only then does the ended
+   * thread (with its rating ask) show; otherwise an ended conversation opens as a new chat.
+   */
+  justEnded: boolean;
+  /** The person skipped the rating ask for the conversation that just ended. */
+  ratingSkipped: boolean;
+  /** A first message waiting for the new conversation its send started. */
+  queued: { body: string; files: File[] } | null;
   /** The feature is on for this user: read the summary and connect when a conversation is active. */
   boot: () => void;
   /** The chat view mounted (true) or unmounted (false). The socket stays up either way. */
@@ -171,6 +180,7 @@ interface SupportChatState {
   viewConversation: (id: string | null) => Promise<void>;
   toggleMute: () => void;
   clearError: () => void;
+  skipRating: () => void;
   __reset: () => void;
 }
 
@@ -195,6 +205,9 @@ const initial = () => ({
   chatOpen: false,
   booted: false,
   lastReply: null as ReplyExcerpt | null,
+  justEnded: false,
+  ratingSkipped: false,
+  queued: null as { body: string; files: File[] } | null,
 });
 
 export const useSupportChat = create<SupportChatState>((set, get) => {
@@ -281,8 +294,19 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
 
   function applyConversation(c: Conversation): void {
     const prev = get().conversation;
-    if (prev && prev.id !== c.id) resetThread();
+    if (prev && prev.id !== c.id) {
+      resetThread();
+      set({ justEnded: false, ratingSkipped: false });
+    } else if (prev && prev.status !== 'ended' && c.status === 'ended' && get().chatOpen) {
+      set({ justEnded: true, ratingSkipped: false });
+    }
     set({ conversation: c, persona: c.persona });
+    // A message typed on the new-chat screen goes out once its conversation is open.
+    const queued = get().queued;
+    if (queued && c.status !== 'ended') {
+      set({ queued: null });
+      void get().send(queued.body, queued.files);
+    }
   }
 
   function onFrame(frame: ServerFrame): void {
@@ -356,6 +380,9 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
         }
         if (CONVERSATION_ERRORS.has(frame.code)) {
           set({ lastError: frame.code as ConversationError });
+          // The new conversation was refused (daily cap): the queued message returns to the composer.
+          const queued = get().queued;
+          if (queued) set({ queued: null, lastFailedDraft: queued.body });
           break;
         }
         if (frame.code === 'persona_required') break; // staff only
@@ -415,7 +442,11 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
 
     showChat: (on) => {
       set({ chatOpen: on });
-      if (!on) return;
+      if (!on) {
+        // Leaving the chat: next time an ended conversation opens as a new chat.
+        set({ justEnded: false, ratingSkipped: false, queued: null });
+        return;
+      }
       ensureClient();
       if (isSeen()) seenNow();
     },
@@ -437,6 +468,13 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
     },
 
     send: async (body, files) => {
+      // On the new-chat screen the last conversation has ended: open a new one, then send.
+      if (get().conversation?.status === 'ended') {
+        if (get().queued) return;
+        set({ queued: { body, files }, viewing: null, historyMessages: [], lastError: null });
+        ensureClient().send({ v: 1, type: 'start' });
+        return;
+      }
       const c = ensureClient();
       const id = newMessageId();
       const previews: LocalPreview[] = files.map((f, i) => ({ key: `${id}:${i}`, url: previewUrl(f), name: f.name }));
@@ -493,6 +531,12 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
 
     startConversation: () => {
       set({ viewing: null, historyMessages: [], lastError: null });
+      // After an end, 'start' only clears the screen: the conversation opens with the first
+      // message, so a new chat nobody writes in uses none of the daily allowance.
+      if (get().conversation?.status === 'ended') {
+        set({ justEnded: false, ratingSkipped: false });
+        return;
+      }
       ensureClient().send({ v: 1, type: 'start' });
     },
 
@@ -542,6 +586,8 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
     },
 
     clearError: () => set({ lastError: null }),
+
+    skipRating: () => set({ ratingSkipped: true }),
 
     __reset: () => {
       disconnect();

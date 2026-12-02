@@ -164,6 +164,7 @@ export function unknownParentError(file: RemoteFileInfo, now: number): SyncFileE
     retryCount: 0,
     lastAttemptAt: now,
     permanent: false,
+    kind: "unknown-parent",
   };
 }
 
@@ -225,6 +226,7 @@ export function missingParentError(
     retryCount: (prev?.retryCount ?? 0) + 1,
     lastAttemptAt: now,
     permanent: false,
+    kind: "missing-parent",
   };
 }
 

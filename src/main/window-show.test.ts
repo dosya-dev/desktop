@@ -21,3 +21,12 @@ test("hidden launch is detected from macOS login-item state or the Windows --hid
   assert.equal(launchedHidden({ argv: ["dosya.exe", "dosya://sync?x=1"], wasOpenedAsHidden: false }), false);
   assert.equal(launchedHidden({ argv: [], wasOpenedAsHidden: undefined }), false);
 });
+
+test("macOS 13+: a login launch starts hidden even though wasOpenedAsHidden is never set", () => {
+  const mac = { argv: ["/Applications/dosya.app/Contents/MacOS/dosya"], wasOpenedAsHidden: false, platform: "darwin" };
+  assert.equal(launchedHidden({ ...mac, wasOpenedAtLogin: true }), true);
+  assert.equal(launchedHidden({ ...mac, wasOpenedAtLogin: false }), false);
+  assert.equal(launchedHidden({ ...mac, wasOpenedAtLogin: undefined }), false);
+  // The flag is macOS-only; nothing else may read it as a login launch.
+  assert.equal(launchedHidden({ argv: ["dosya"], wasOpenedAsHidden: undefined, wasOpenedAtLogin: true, platform: "linux" }), false);
+});

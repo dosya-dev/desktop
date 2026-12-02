@@ -1,5 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, type Query } from "@tanstack/react-query";
 import { ApiError } from "./api-client";
+import { currentBudget, subscribeBudget } from "./resource-budget";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -18,10 +19,13 @@ export const queryClient = new QueryClient({
       // changes how long it is trusted to paint immediately, not how fresh it
       // eventually becomes.
       staleTime: 5 * 60_000,
-      // Survives navigating away and back. Well above staleTime on purpose:
-      // evicting at the same moment data goes stale would throw away the copy
-      // that makes the return trip instant.
-      gcTime: 30 * 60_000,
+      // Survives navigating away and back. Comes from the resource budget
+      // (10 min on an ordinary machine, less on a small one or under memory
+      // pressure) so inactive lists of 10k files do not sit in memory for half
+      // an hour. Kept at least as long as staleTime where the budget allows:
+      // evicting at the moment data goes stale throws away the copy that makes
+      // the return trip instant.
+      gcTime: currentBudget().queryGcTimeMs,
       // A desktop window loses and regains focus constantly - alt-tab, the
       // browser hand-off during OAuth, the file dialog, any notification. Each
       // one refetched every mounted query at once, which is the stall that
@@ -37,4 +41,49 @@ export const queryClient = new QueryClient({
       retry: false,
     },
   },
+});
+
+/**
+ * Follow the resource budget: a new gcTime applies to queries created from
+ * now on, and elevated or critical memory pressure drops every inactive
+ * query at once instead of waiting for its timer.
+ */
+export function shrinkInactiveQueries(): void {
+  queryClient.removeQueries({ type: "inactive" });
+}
+
+/**
+ * While memory pressure is not normal, a query is removed as soon as its last
+ * observer lets go, instead of sitting out its gcTime. `setDefaultOptions`
+ * only reaches queries created afterwards and react-query keeps the LONGEST
+ * gcTime a query was ever given, so without this a list opened before the
+ * pressure rose would stay in memory for its full ordinary 10 minutes.
+ *
+ * The check waits a tick: a remount (a key change, a route that unmounts and
+ * mounts the same query) removes the observer and adds it straight back, and
+ * that must not throw the data away.
+ */
+export function evictUnobservedUnderPressure(
+  client: QueryClient,
+  pressure: () => string,
+  defer: (fn: () => void) => void = (fn) => setTimeout(fn, 0),
+): () => void {
+  const cache = client.getQueryCache();
+  return cache.subscribe((event) => {
+    if (event.type !== "observerRemoved") return;
+    if (pressure() === "normal") return;
+    const query: Query = event.query;
+    defer(() => {
+      if (query.getObserversCount() > 0 || pressure() === "normal") return;
+      if (cache.get(query.queryHash) === query) cache.remove(query);
+    });
+  });
+}
+
+evictUnobservedUnderPressure(queryClient, () => currentBudget().pressure);
+
+subscribeBudget((b) => {
+  const prev = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({ ...prev, queries: { ...prev.queries, gcTime: b.queryGcTimeMs } });
+  if (b.pressure !== "normal") shrinkInactiveQueries();
 });

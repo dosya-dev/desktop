@@ -47,6 +47,8 @@ struct FileDTO: Decodable {
   let current_version: Int?
   let created_at: Double?
   let updated_at: Double?
+  /// Sent by the sync feed only: an imported file's original modified date.
+  let source_modified_at: Double?
   let deleted_at: Double?
 }
 

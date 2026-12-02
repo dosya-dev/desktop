@@ -1,4 +1,4 @@
-import { browserTracingIntegration, captureException, init, setUser } from "@sentry/electron/renderer";
+import { addIntegration, browserTracingIntegration, captureException, init, setUser } from "@sentry/electron/renderer";
 import { TRACES_SAMPLE_RATE } from "../../main/telemetry-config";
 
 /**
@@ -8,13 +8,30 @@ import { TRACES_SAMPLE_RATE } from "../../main/telemetry-config";
  * (src/main/telemetry.ts). Unhandled exceptions and rejections are captured
  * by the SDK's defaults; ErrorBoundary reports what it catches via
  * `reportError`.
+ *
+ * Error capture starts here, synchronously, before anything can throw.
+ * Performance tracing does not: browserTracingIntegration patches history,
+ * fetch and XHR and starts performance observers, which is startup work for
+ * a 10% trace sample. It is added once the first frame is on screen and the
+ * renderer is idle, so the cost of a cold start is not inflated by measuring
+ * it; navigation spans after that are traced as before.
  */
 export function initSentryRenderer(): void {
   init({
-    integrations: [browserTracingIntegration()],
+    integrations: [],
     tracesSampleRate: TRACES_SAMPLE_RATE,
     dataCollection: { userInfo: false, httpBodies: [] },
   });
+  const addTracing = (): void => {
+    try {
+      addIntegration(browserTracingIntegration());
+    } catch {
+      // tracing is optional; error reporting is already running
+    }
+  };
+  const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  if (ric) ric(addTracing, { timeout: 10_000 });
+  else setTimeout(addTracing, 3_000);
 }
 
 /** Attach (or clear, with null) the signed-in account's opaque id. Synced to main. */

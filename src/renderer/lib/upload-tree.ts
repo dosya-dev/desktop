@@ -90,6 +90,10 @@ export function buildUploadTree<T>(items: T[], view: (item: T) => UploadLeaf): U
 export interface UploadTreeRow<T> {
   node: UploadTreeNode<T>;
   depth: number;
+  /** How many siblings the node has, itself included (aria-setsize). */
+  setSize: number;
+  /** The node's 1-based place among them (aria-posinset). */
+  posInSet: number;
 }
 
 /** Depth-first rows to render; a closed folder shows but its contents do not. */
@@ -99,9 +103,19 @@ export function visibleRows<T>(
   depth = 0,
   out: UploadTreeRow<T>[] = [],
 ): UploadTreeRow<T>[] {
-  for (const node of nodes) {
-    out.push({ node, depth });
+  nodes.forEach((node, i) => {
+    out.push({ node, depth, setSize: nodes.length, posInSet: i + 1 });
     if (node.kind === "folder" && isOpen(node)) visibleRows(node.children, isOpen, depth + 1, out);
-  }
+  });
   return out;
+}
+
+/** How many rows the tree shows with every folder open, without building them. */
+export function countRows<T>(nodes: UploadTreeNode<T>[]): number {
+  let n = 0;
+  for (const node of nodes) {
+    n++;
+    if (node.kind === "folder") n += countRows(node.children);
+  }
+  return n;
 }

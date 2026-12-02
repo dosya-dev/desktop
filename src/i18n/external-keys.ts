@@ -145,6 +145,7 @@ export const EXTERNAL_KEYS: readonly MessageKey[] = [
   "sync.error.shortReadOnPartExpectedLengthReadRead",
   "sync.error.stateFileIsNotAnObject",
   "sync.error.syncFolderNotFoundLocalPath",
+  "sync.error.syncRanOutOfMemoryOnThisComputerPausingUntilThe",
   "sync.error.syncRootChangedDuringDownload",
   "sync.error.syncRootChangedDuringMove",
   "sync.error.syncStoppedAfterRepeatedCrashesAndWillNotRestart",

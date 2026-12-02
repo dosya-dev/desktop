@@ -2,6 +2,30 @@ import { EventEmitter } from "events";
 import type { RemoteClient } from "./remote-client";
 import { RateLimitError } from "./remote-client";
 import type { RemoteFileInfo, RemoteFolderInfo, SyncPair } from "./types";
+import {
+  addEntry,
+  emptyFingerprint,
+  fileEntryHash,
+  fingerprintOf,
+  fingerprintString,
+  folderEntryHash,
+} from "./remote-fingerprint";
+import type { SqliteRemoteStore } from "./remote-store";
+import { folderFingerprint, sameFolderFingerprint, type FolderFingerprint } from "./folder-fingerprint";
+
+/** A full listing came back truncated: a partial tree must never be reconciled. */
+export class TruncatedListingError extends Error {
+  constructor() {
+    super("Server listing was incomplete - skipping this sync cycle rather than treating missing files as deleted");
+  }
+}
+
+/** The snapshot endpoint answered with something other than a listing. */
+export class SnapshotUnavailableError extends Error {
+  constructor() {
+    super("Snapshot endpoint unavailable - deploy /api/sync/snapshot");
+  }
+}
 
 export interface RemoteSnapshot {
   files: Map<string, RemoteFileInfo>; // keyed by remoteId
@@ -38,11 +62,22 @@ export class RemotePoller extends EventEmitter {
   private cachedSnapshot: RemoteSnapshot | null = null;
   /**
    * How often to discard the delta cache and re-fetch a full snapshot.
-   * Delta polls only ADD/UPDATE files; if the server can't send tombstones,
-   * remote deletions would never be observed. A periodic full snapshot
-   * guarantees deletions converge even without server-side tombstone support.
+   * Delta polls carry tombstones (and a truncated tombstone list already
+   * forces a full fetch, see fetchSnapshot), so this is a safety net for a
+   * server that misses one, not the way deletions normally arrive. A full
+   * listing of a large tree is the most expensive request the app makes, so
+   * the net is hourly while the window is visible and the folder is active,
+   * and every six hours while the app is hidden or the folder has been idle
+   * for an hour.
    */
-  private static readonly FULL_SNAPSHOT_INTERVAL_MS = 10 * 60 * 1000;
+  static readonly FULL_SNAPSHOT_VISIBLE_MS = 60 * 60 * 1000;
+  static readonly FULL_SNAPSHOT_HIDDEN_MS = 6 * 60 * 60 * 1000;
+  /** A real full listing at least this often, whatever the summary says. */
+  static readonly FULL_SNAPSHOT_FORCE_MS = 24 * 60 * 60 * 1000;
+  /** When the last real (not summary-skipped) full listing completed. */
+  private lastRealFullAt = 0;
+  /** The running fingerprint of cachedSnapshot, kept up to date per entry. */
+  private fingerprint = emptyFingerprint();
   /** When the last actual change was detected (for adaptive interval). */
   private lastChangeAt = Date.now();
   /** Current effective poll interval (may differ from pair.pollIntervalMs when idle). */
@@ -53,9 +88,28 @@ export class RemotePoller extends EventEmitter {
   constructor(
     private client: RemoteClient,
     private pair: SyncPair,
+    /**
+     * Two-way pairs keep the listing on disk (remote-store.ts) instead of in
+     * `cachedSnapshot`; what the poller emits is then the store itself, a
+     * live view. Without one (pull modes) the listing stays in memory.
+     */
+    private store: SqliteRemoteStore | null = null,
   ) {
     super();
     this.currentIntervalMs = pair.pollIntervalMs;
+  }
+
+  /** True once the store holds a completed full listing from this poller. */
+  private storeReady = false;
+
+  /** Whether this poller keeps its listing in a remote store (two-way). */
+  isStoreBacked(): boolean {
+    return this.store !== null;
+  }
+
+  /** The store, when store-backed. */
+  remoteStore(): SqliteRemoteStore | null {
+    return this.store;
   }
 
   start(): void {
@@ -84,6 +138,16 @@ export class RemotePoller extends EventEmitter {
       this.setInterval(this.pair.pollIntervalMs);
     }
     this.poll();
+  }
+
+  /**
+   * Make the next scheduled poll deliver its snapshot even if nothing changed
+   * on the server. For a consumer whose last run failed: an idle poller
+   * would otherwise suppress the identical snapshot and that state would
+   * never be applied until something else changed.
+   */
+  redeliverNext(): void {
+    this.snapshotRequested = true;
   }
 
   /** Notify poller that the app window visibility changed. */
@@ -200,46 +264,144 @@ export class RemotePoller extends EventEmitter {
     }
   }
 
-  private hashSnapshot(snapshot: RemoteSnapshot): string {
-    // Two independent 32-bit FNV-1a hashes concatenated to form a 64-bit fingerprint.
-    // A single 32-bit hash has ~30% collision probability at 50K entries (birthday paradox).
-    // Two independent hashes reduce collision probability to ~1 in 10^18.
-    let h1 = 2166136261;
-    let h2 = 2166136261 ^ 0x811c9dc5; // different seed
-    for (const [id, f] of snapshot.files) {
-      for (let i = 0; i < id.length; i++) {
-        h1 = (h1 ^ id.charCodeAt(i)) * 16777619;
-        h2 = (h2 ^ id.charCodeAt(i)) * 16777259;
-      }
-      h1 = (h1 ^ f.updated_at) * 16777619;
-      h2 = (h2 ^ f.updated_at) * 16777259;
-      h1 = (h1 ^ f.size_bytes) * 16777619;
-      h2 = (h2 ^ f.size_bytes) * 16777259;
-    }
-    for (const [id, f] of snapshot.folders) {
-      for (let i = 0; i < id.length; i++) {
-        h1 = (h1 ^ id.charCodeAt(i)) * 16777619;
-        h2 = (h2 ^ id.charCodeAt(i)) * 16777259;
-      }
-      for (let i = 0; i < f.name.length; i++) {
-        h1 = (h1 ^ f.name.charCodeAt(i)) * 16777619;
-        h2 = (h2 ^ f.name.charCodeAt(i)) * 16777259;
-      }
-      if (f.parent_id) {
-        for (let i = 0; i < f.parent_id.length; i++) {
-          h1 = (h1 ^ f.parent_id.charCodeAt(i)) * 16777619;
-          h2 = (h2 ^ f.parent_id.charCodeAt(i)) * 16777259;
-        }
-      }
-    }
-    h1 = (h1 ^ snapshot.files.size) * 16777619;
-    h2 = (h2 ^ snapshot.files.size) * 16777259;
-    h1 = (h1 ^ snapshot.folders.size) * 16777619;
-    h2 = (h2 ^ snapshot.folders.size) * 16777259;
-    return `${h1 >>> 0}:${h2 >>> 0}`;
+  fullSnapshotIntervalMs(now = Date.now()): number {
+    const idle = now - this.lastChangeAt > IDLE_THRESHOLDS[0].afterMs;
+    return this.appVisible && !idle ? RemotePoller.FULL_SNAPSHOT_VISIBLE_MS : RemotePoller.FULL_SNAPSHOT_HIDDEN_MS;
   }
 
-  async fetchSnapshot(): Promise<RemoteSnapshot> {
+  /**
+   * The snapshot's fingerprint. For the cached snapshot this is O(1): the
+   * fingerprint is an order-independent sum of per-entry hashes, updated as
+   * each delta entry is merged, instead of re-hashing every file in the
+   * workspace on every poll. Any other map is hashed in full.
+   */
+  private hashSnapshot(snapshot: RemoteSnapshot | SqliteRemoteStore): string {
+    if (this.store && snapshot === this.store) return this.store.fingerprint();
+    snapshot = snapshot as RemoteSnapshot;
+    if (snapshot === this.cachedSnapshot) return fingerprintString(this.fingerprint, snapshot);
+    return fingerprintString(fingerprintOf(snapshot), snapshot);
+  }
+
+  /** The store-backed listing (two-way) or the in-memory snapshot. */
+  async fetchSnapshot(onProgress?: (filesSoFar: number) => void): Promise<RemoteSnapshot | SqliteRemoteStore> {
+    if (this.store) return this.fetchIntoStore(this.store, onProgress);
+    return this.fetchInMemory(onProgress);
+  }
+
+  /**
+   * fetchSnapshot for a store-backed poller: the same full/delta schedule as
+   * the in-memory path, with full listings streamed to disk page by page.
+   */
+  private async fetchIntoStore(store: SqliteRemoteStore, onProgress?: (filesSoFar: number) => void): Promise<SqliteRemoteStore> {
+    const now = Date.now();
+    const fullDue = now - this.lastFullSnapshotAt >= this.fullSnapshotIntervalMs(now);
+    // A due full listing may be skipped when the server's aggregate already
+    // equals the store's (after this poll's delta): the full listing would
+    // find nothing. Never past FULL_SNAPSHOT_FORCE_MS since the last real one.
+    const mayGate = fullDue && this.storeReady && this.lastPollTimestamp > 0
+      && now - this.lastRealFullAt < RemotePoller.FULL_SNAPSHOT_FORCE_MS;
+    const forceFull = fullDue && !mayGate;
+    const useDelta = this.storeReady && this.lastPollTimestamp > 0 && !forceFull;
+    const beforePoll = Math.floor(Date.now() / 1000);
+
+    if (useDelta) {
+      const since = Math.max(0, this.lastPollTimestamp - DELTA_OVERLAP_SEC);
+      const fast = await this.client.fetchSnapshotFast(this.pair.workspaceId, this.pair.remoteFolderId, since, onProgress);
+      if (!fast) throw new SnapshotUnavailableError();
+      // A truncated delta withholds every tombstone (see fetchInMemory):
+      // take a full listing now instead.
+      let deltaOk = !fast.truncated;
+      if (deltaOk) {
+        store.applyDelta({
+          files: fast.files,
+          deletedFiles: fast.deleted.files,
+          deletedFolders: fast.deleted.folders,
+          folders: fast.folders,
+          foldersComplete: fast.foldersComplete === true,
+        });
+        // A folder delta must match the server's fingerprint over its full
+        // visible list once merged (see fetchInMemory); otherwise the full
+        // folder list replaces the set, or failing that a full listing runs.
+        if (fast.foldersDelta && !this.folderSetMatches(store.folders.values(), fast.foldersFingerprint ?? null)) {
+          const again = await this.client.fetchSnapshotFast(
+            this.pair.workspaceId, this.pair.remoteFolderId, since, onProgress, undefined, { folderDelta: false },
+          );
+          if (!again) throw new SnapshotUnavailableError();
+          if (!again.truncated && again.foldersComplete) {
+            store.applyDelta({
+              files: again.files,
+              deletedFiles: again.deleted.files,
+              deletedFolders: again.deleted.folders,
+              folders: again.folders,
+              foldersComplete: true,
+            });
+          } else {
+            deltaOk = false;
+          }
+        }
+      }
+      if (deltaOk) {
+        this.lastPollTimestamp = beforePoll;
+        if (!mayGate) return store;
+        let summary: Awaited<ReturnType<RemoteClient["fetchSnapshotSummary"]>> = null;
+        try {
+          summary = await this.client.fetchSnapshotSummary(this.pair.workspaceId, this.pair.remoteFolderId);
+        } catch (err: any) {
+          if (err?.message === "SESSION_EXPIRED" || err instanceof RateLimitError) throw err;
+          summary = null; // unanswerable: take the full listing
+        }
+        if (summary && store.matchesSummary(summary)) {
+          this.lastFullSnapshotAt = now; // counts as the due listing
+          return store;
+        }
+        // No summary (an older server) or a difference: the full listing.
+      }
+    }
+
+    store.beginFull();
+    let firstPage = true;
+    let fast: Awaited<ReturnType<RemoteClient["fetchSnapshotFast"]>>;
+    try {
+      fast = await this.client.fetchSnapshotFast(
+        this.pair.workspaceId,
+        this.pair.remoteFolderId,
+        undefined,
+        onProgress,
+        (page) => {
+          if (firstPage) {
+            store.fullFolders(page.folders);
+            firstPage = false;
+          }
+          store.fullFilesPage(page.files);
+        },
+      );
+    } catch (err) {
+      store.abortFull();
+      throw err;
+    }
+    if (!fast) {
+      store.abortFull();
+      throw new SnapshotUnavailableError();
+    }
+    // A client that ignored the page callback handed the listing back whole
+    // instead (test fakes do). Same data, so it lands the same way.
+    if (firstPage && !fast.truncated) store.fullFolders(fast.folders);
+    if (fast.files.length > 0 && !fast.truncated) store.fullFilesPage(fast.files);
+    // A truncated FULL listing is a partial tree: nothing is swept and the
+    // poll fails, exactly as the in-memory path throws before caching it.
+    if (fast.truncated) {
+      store.abortFull();
+      throw new TruncatedListingError();
+    }
+    store.endFull();
+    this.storeReady = true;
+    this.lastPollTimestamp = beforePoll;
+    this.lastFullSnapshotAt = now;
+    this.lastRealFullAt = now;
+    return store;
+  }
+
+  private async fetchInMemory(onProgress?: (filesSoFar: number) => void): Promise<RemoteSnapshot> {
     // First poll: full snapshot. Subsequent polls: delta (only changes since last poll).
     // Delta polls are typically 1 HTTP request with 0-100 changed files,
     // vs full snapshot which could be thousands of files across many pages.
@@ -247,7 +409,7 @@ export class RemotePoller extends EventEmitter {
     // Periodically we force a full snapshot even when a delta is available, so
     // remote deletions converge on servers that don't emit tombstones.
     const now = Date.now();
-    const forceFull = now - this.lastFullSnapshotAt >= RemotePoller.FULL_SNAPSHOT_INTERVAL_MS;
+    const forceFull = now - this.lastFullSnapshotAt >= this.fullSnapshotIntervalMs(now);
     const useDelta = this.cachedSnapshot && this.lastPollTimestamp > 0 && !forceFull;
     // The `since` boundary is second-granularity; a change made in the same
     // second as the previous poll's timestamp could be skipped. Overlap by a
@@ -260,6 +422,7 @@ export class RemotePoller extends EventEmitter {
       this.pair.workspaceId,
       this.pair.remoteFolderId,
       since,
+      onProgress,
     );
 
     // A delta poll whose tombstone query overflowed its page cap withholds
@@ -272,7 +435,7 @@ export class RemotePoller extends EventEmitter {
     // the next timer tick.
     let useDeltaThisPoll = !!useDelta;
     if (fast?.truncated && useDeltaThisPoll) {
-      fast = await this.client.fetchSnapshotFast(this.pair.workspaceId, this.pair.remoteFolderId);
+      fast = await this.client.fetchSnapshotFast(this.pair.workspaceId, this.pair.remoteFolderId, undefined, onProgress);
       useDeltaThisPoll = false;
     }
 
@@ -281,53 +444,44 @@ export class RemotePoller extends EventEmitter {
     // missing. Nothing downstream can repair that, so this poll fails
     // outright and the pair waits for the next one.
     if (fast?.truncated && !useDeltaThisPoll) {
-      throw new Error("Server listing was incomplete - skipping this sync cycle rather than treating missing files as deleted");
+      throw new TruncatedListingError();
     }
 
-    if (fast) {
-      if (useDeltaThisPoll && this.cachedSnapshot) {
-        // Merge delta into cached snapshot
-        for (const f of fast.files) {
-          this.cachedSnapshot.files.set(f.id, f);
+    if (fast && useDeltaThisPoll && this.cachedSnapshot) {
+      this.mergeDeltaInMemory(this.cachedSnapshot, fast);
+      // A folder delta is complete only when the merged folder set matches
+      // the server's fingerprint over its full visible list: a lock, a hide
+      // or a role change stamps no timestamp, so the delta cannot list it.
+      // On any mismatch, or no usable fingerprint, ask again for the full
+      // folder list and let it replace the set.
+      if (fast.foldersDelta && !this.folderSetMatches(this.cachedSnapshot.folders.values(), fast.foldersFingerprint ?? null)) {
+        const again = await this.client.fetchSnapshotFast(
+          this.pair.workspaceId, this.pair.remoteFolderId, since, onProgress, undefined, { folderDelta: false },
+        );
+        if (!again) throw new SnapshotUnavailableError();
+        if (!again.truncated && again.foldersComplete) {
+          this.mergeDeltaInMemory(this.cachedSnapshot, again);
+          this.lastPollTimestamp = beforePoll;
+          return this.cachedSnapshot;
         }
-        // Apply tombstones so deletions propagate without waiting for a full snapshot
-        for (const id of fast.deleted.files) {
-          this.cachedSnapshot.files.delete(id);
-        }
-        // Folder tombstones: an explicit id-based delete is safe to apply
-        // immediately, unlike `fast.folders` below (a first-page-only
-        // ADDITIVE set, not the authoritative full list - see the comment
-        // there). Note where that safety ends: there is no folder-DELETION
-        // consumer today (handleRemoteChanges/reconcile only ever CREATE
-        // local folders from a remote snapshot, never remove one), but the
-        // map is still read for path building. A file entry left pointing at
-        // a folder dropped here has an UNKNOWN parent: remote-paths.ts leaves
-        // it out of the plan (a previously synced one keeps its last known
-        // path) and the engine records a retryable "parent folder not yet
-        // known" row - it is never rerouted to the sync root any more. The
-        // matching file tombstones in the same delta normally make this moot.
-        for (const id of fast.deleted.folders) {
-          this.cachedSnapshot.folders.delete(id);
-        }
-        // A delta response's `data.folders` is NOT the authoritative full set
-        // (fetchSnapshotFast returns first-page folders even for delta polls),
-        // so clearing + rebuilding here would let one changed folder wipe the
-        // map and cascade into mass local folder deletion. Merge ADDITIVELY;
-        // folder deletions converge on the next periodic FULL snapshot, which
-        // rebuilds the map from scratch below.
-        for (const d of fast.folders) {
-          this.cachedSnapshot.folders.set(d.id, d);
-        }
+        // Truncated, or no full folder list after all: a full snapshot.
+        fast = await this.client.fetchSnapshotFast(this.pair.workspaceId, this.pair.remoteFolderId, undefined, onProgress);
+        useDeltaThisPoll = false;
+        if (fast?.truncated) throw new TruncatedListingError();
+      } else {
         this.lastPollTimestamp = beforePoll;
         return this.cachedSnapshot;
       }
+    }
 
+    if (fast) {
       // Full snapshot - build and cache (authoritative; catches deletions)
       const files = new Map<string, RemoteFileInfo>();
       const folders = new Map<string, RemoteFolderInfo>();
       for (const f of fast.files) files.set(f.id, f);
       for (const d of fast.folders) folders.set(d.id, d);
       this.cachedSnapshot = { files, folders };
+      this.fingerprint = fingerprintOf(this.cachedSnapshot);
       this.lastPollTimestamp = beforePoll;
       this.lastFullSnapshotAt = now;
       return this.cachedSnapshot;
@@ -336,7 +490,66 @@ export class RemotePoller extends EventEmitter {
     // Fast endpoint not available - throw so the caller knows.
     // Do NOT fall back to recursive per-folder fetching (30K requests for 30K folders).
     // The /api/sync/snapshot endpoint must be deployed for sync to work efficiently.
-    throw new Error("Snapshot endpoint unavailable - deploy /api/sync/snapshot");
+    throw new SnapshotUnavailableError();
+  }
+
+  /** Whether a folder set matches the server's fingerprint (null never matches). */
+  private folderSetMatches(folders: Iterable<RemoteFolderInfo>, expected: FolderFingerprint | null): boolean {
+    if (!expected) return false;
+    return sameFolderFingerprint(folderFingerprint(folders), expected);
+  }
+
+  /**
+   * Merge a delta response into the cached snapshot, keeping the O(1)
+   * fingerprint in step.
+   */
+  private mergeDeltaInMemory(snap: RemoteSnapshot, fast: NonNullable<Awaited<ReturnType<RemoteClient["fetchSnapshotFast"]>>>): void {
+    const fp = this.fingerprint;
+    for (const f of fast.files) {
+      const prev = snap.files.get(f.id);
+      if (prev) addEntry(fp, fileEntryHash(prev), -1);
+      addEntry(fp, fileEntryHash(f), 1);
+      snap.files.set(f.id, f);
+    }
+    // Apply tombstones so deletions propagate without waiting for a full snapshot
+    for (const id of fast.deleted.files) {
+      const prev = snap.files.get(id);
+      if (prev) addEntry(fp, fileEntryHash(prev), -1);
+      snap.files.delete(id);
+    }
+    // Folder tombstones: an explicit id-based delete is safe to apply
+    // immediately. There is no folder-DELETION consumer (handleRemoteChanges
+    // and reconcile only ever CREATE local folders from a remote snapshot),
+    // but the map is read for path building: a file left pointing at a
+    // folder dropped here has an UNKNOWN parent, which remote-paths.ts leaves
+    // out of the plan (a previously synced one keeps its last known path) and
+    // the engine records as a retryable "parent folder not yet known" row.
+    for (const id of fast.deleted.folders) {
+      const prev = snap.folders.get(id);
+      if (prev) addEntry(fp, folderEntryHash(prev), -1);
+      snap.folders.delete(id);
+    }
+    if (fast.foldersComplete) {
+      // The first page's folder array of a response that is not a folder
+      // delta is the server's full visible list: it replaces the set, as a
+      // full snapshot's does.
+      for (const prev of snap.folders.values()) addEntry(fp, folderEntryHash(prev), -1);
+      snap.folders.clear();
+      for (const d of fast.folders) {
+        snap.folders.set(d.id, d);
+      }
+      for (const d of snap.folders.values()) addEntry(fp, folderEntryHash(d), 1);
+      return;
+    }
+    // A folder delta (or a shape that is not known to be complete) merges
+    // ADDITIVELY; whatever it cannot express is caught by the fingerprint
+    // check or by the next periodic FULL snapshot.
+    for (const d of fast.folders) {
+      const prev = snap.folders.get(d.id);
+      if (prev) addEntry(fp, folderEntryHash(prev), -1);
+      addEntry(fp, folderEntryHash(d), 1);
+      snap.folders.set(d.id, d);
+    }
   }
 
   /**
@@ -413,3 +626,4 @@ export class RemotePoller extends EventEmitter {
     }
   }
 }
+

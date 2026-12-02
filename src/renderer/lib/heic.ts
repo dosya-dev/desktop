@@ -2,6 +2,7 @@
 import { createHeicCache, registerHeicPool, type HeicRequest } from '@/lib/heic-cache';
 import { createHeicPool, type PoolWorker } from '@/lib/heic-pool';
 import { persistGet, persistPut } from '@/lib/heic-persist';
+import { currentBudget, subscribeBudget } from '@/lib/resource-budget';
 
 // Decoding is CPU-bound and a single Worker is single-threaded, so one shared
 // worker would serialize every decode onto one core no matter how many the
@@ -43,10 +44,20 @@ registerHeicPool(pool);
 // decoded thumbnail survives a page reload - a refresh serves it without
 // re-downloading the original or re-running the WASM decode.
 const cache = createHeicCache({
-  decoder: (url, maxDim) => pool.decode(url, maxDim),
-  concurrency: pool.size,
+  // Under critical memory pressure no new decode starts (each holds a full
+  // size bitmap); a persisted copy, read before the decoder, still shows.
+  decoder: (url, maxDim) =>
+    currentBudget().pressure === 'critical' ? Promise.reject(new Error('memory pressure')) : pool.decode(url, maxDim),
+  concurrency: Math.min(pool.size, currentBudget().heicDecodeConcurrency),
+  maxEntries: currentBudget().heicMemEntries,
   persistGet,
   persistPut,
+});
+
+// The resource budget can lower both while the app runs (a small machine,
+// or memory pressure): shrink the LRU and the decode width at once.
+subscribeBudget((b) => {
+  cache.setLimits({ maxEntries: b.heicMemEntries, concurrency: Math.min(pool.size, b.heicDecodeConcurrency) });
 });
 
 /** Resolves to an object URL for a decoded, downscaled preview of a HEIC file. */

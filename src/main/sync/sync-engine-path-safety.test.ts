@@ -177,12 +177,12 @@ describe("remote-derived sync paths", () => {
       const { engine, files, errors } = fixture("two-way", false);
       await writeFile(join(outside, "proof.txt"), "sentinel");
       files.set("file", record("shared/proof.txt"));
-      engine.conflicts.push(conflict("shared/proof.txt"));
+      engine.conflicts.add(conflict("shared/proof.txt"));
       const upload = vi.fn(async () => {});
       engine.uploadLocalFile = upload;
       await expect(engine.resolveConflict("conflict", resolution)).rejects.toThrow(/unsafe|symbolic link/i);
       expect(await readFile(join(outside, "proof.txt"), "utf8")).toBe("sentinel");
-      expect(engine.conflicts).toHaveLength(1);
+      expect(engine.conflicts.size).toBe(1);
       expect(upload).not.toHaveBeenCalled();
       expect(errors.get("shared/proof.txt")?.error).toMatch(/unsafe|symbolic link/i);
     },
@@ -195,7 +195,7 @@ describe("remote-derived sync paths", () => {
     engine.log = vi.fn();
     await writeFile(join(outside, "proof.txt"), "sentinel");
     await engine.raiseConflict(rt, conflict("shared/proof.txt"));
-    expect(engine.conflicts).toHaveLength(1);
+    expect(engine.conflicts.size).toBe(1);
     expect(engine.addNotice).not.toHaveBeenCalled();
     expect(engine.log).not.toHaveBeenCalledWith("pair", expect.stringContaining("Kept both versions"));
   });
@@ -226,7 +226,9 @@ describe("remote-derived sync paths", () => {
 
       await rm(join(root, "shared"));
       await mkdir(join(root, "shared"));
-      await writeFile(join(root, victim.localPath), "local copy");
+      // The synced bytes: a delete now re-checks the file against its record
+      // and keeps one that changed (S5), which is not what this case tests.
+      await writeFile(join(root, victim.localPath), bytes);
       await deleteOnce();
       expect(trash).toHaveBeenCalledWith(join(await realpath(root), victim.localPath));
       await expect(readFile(join(root, victim.localPath))).rejects.toMatchObject({ code: "ENOENT" });
@@ -264,10 +266,10 @@ describe("remote-derived sync paths", () => {
     await symlink(actualRoot, root, process.platform === "win32" ? "junction" : "dir");
     const { engine, files, trash } = fixture("two-way", false);
     files.set("file", record("shared/proof.txt"));
-    engine.conflicts.push(conflict("shared/proof.txt"));
+    engine.conflicts.add(conflict("shared/proof.txt"));
 
     await engine.resolveConflict("conflict", "keep-remote");
-    expect(engine.conflicts).toHaveLength(0);
+    expect(engine.conflicts.size).toBe(0);
     expect(files.has("file")).toBe(false);
     expect(trash).toHaveBeenCalledWith(join(await realpath(actualRoot), "shared", "proof.txt"));
     await expect(readFile(join(actualRoot, "shared", "proof.txt"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -343,8 +345,8 @@ describe("remote-derived sync paths", () => {
       expect(contents).toContain("LOCAL-PRIVATE");
       if (strategy === "last-write-wins") {
         expect(await readFile(join(root, "private.txt"), "utf8")).toBe("LOCAL-PRIVATE");
-        expect(engine.conflicts).toHaveLength(1);
-        expect(engine.conflicts[0].localPath).toBe(join(root, "private.txt"));
+        expect(engine.conflicts.size).toBe(1);
+        expect(engine.conflicts.list()[0].localPath).toBe(join(root, "private.txt"));
       }
       expect((files.get(file.id) as SyncFileRecord).localPath).toBe("tracked.txt");
     },

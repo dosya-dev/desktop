@@ -49,6 +49,7 @@ export const ENGINE_RPC_METHODS = [
   "clearFileErrors",
   "confirmPendingDeletion",
   "dismissPendingDeletion",
+  "setResourceBudget",
 ] as const;
 
 export type EngineRpcMethod = (typeof ENGINE_RPC_METHODS)[number];
@@ -62,7 +63,7 @@ export const ENGINE_EVENTS = ["status-changed", "conflict-detected", "error", "s
 export type EngineEventName = (typeof ENGINE_EVENTS)[number];
 
 export type ParentToChild =
-  | { t: "init"; apiBase: string; userDataDir: string; isDev: boolean }
+  | { t: "init"; apiBase: string; userDataDir: string; isDev: boolean; budget?: unknown }
   | { t: "rpc"; id: number; method: EngineRpcMethod; args: unknown[] }
   | { t: "host-res"; id: number; ok: true; value: unknown }
   | { t: "host-res"; id: number; ok: false; error: string };

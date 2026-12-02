@@ -8,6 +8,9 @@ import { saveLastRoute } from "./lib/route-restore";
 import { MaintenanceGate } from "./components/MaintenanceGate";
 import { ReportProblemDialog } from "./components/ReportProblemDialog";
 import { openReport } from "./lib/report-problem-store";
+import { FeedbackDialog } from "./components/FeedbackDialog";
+import { SurveyHost } from "./components/SurveyCard";
+import { openFeedback } from "./lib/feedback";
 
 // Auth entry points stay eager so first paint after launch is instant.
 import { LoginPage } from "./pages/LoginPage";
@@ -112,6 +115,12 @@ function IdlePrefetch() {
 /** Help > Report a problem… (and its shortcut) arrive from main as an event. */
 function ReportProblemFromMenu() {
   useEffect(() => window.electronAPI.onOpenReportProblem(() => openReport()), []);
+  return null;
+}
+
+/** Help > Send feedback… arrives from main as an event. */
+function FeedbackFromMenu() {
+  useEffect(() => window.electronAPI.onOpenFeedback(() => openFeedback()), []);
   return null;
 }
 
@@ -260,10 +269,14 @@ export function App() {
           <ScreenViewTracker />
           <IdlePrefetch />
           <ReportProblemFromMenu />
+          <FeedbackFromMenu />
           <MenuBridge />
           {/* Outside the root boundary on purpose: a report must still be
               possible when the shell itself has thrown. */}
           <ReportProblemDialog />
+          <FeedbackDialog />
+          {/* Shows itself on the Dashboard and Files only (lib/use-survey.ts). */}
+          <SurveyHost />
           {/* Backstop for everything the per-page boundary cannot reach: the
               bare pages (editor, login, onboarding) and any throw from the
               shell itself. Without one, those still take the window white. */}

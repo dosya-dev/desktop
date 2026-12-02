@@ -114,7 +114,7 @@ test("sync recovers promptly after a revoked session and re-login", async ({ app
     // cookie (new value), exactly like production.
     await page.getByPlaceholder("you@example.com").fill("test@dosya.dev");
     await page.getByPlaceholder("Enter your password").fill("SecurePass1!");
-    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.waitForFunction(
       () => window.location.hash.includes("/dashboard"),
       { timeout: 15_000 },

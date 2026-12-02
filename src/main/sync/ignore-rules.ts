@@ -66,6 +66,17 @@ export function foldName(name: string): string {
   return name.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
 }
 
+/**
+ * The sync root's own trash folder: where a delete-local lands when the OS
+ * trash refuses (deletion-guard.ts removeLocalFile). Never scanned, watched,
+ * uploaded or written into from the server, at any depth or spelling.
+ */
+export const SYNC_TRASH_DIR = ".dosya-trash";
+
+export function isSyncTrashName(name: string): boolean {
+  return foldName(name.replace(IGNORABLE_CHARS, "")) === SYNC_TRASH_DIR;
+}
+
 /** True when `name` is, or is an alias of, a name sync never touches. */
 export function isProtectedName(name: string): boolean {
   return PROTECTED_NAMES.has(foldName(name.replace(IGNORABLE_CHARS, "")));
@@ -73,7 +84,7 @@ export function isProtectedName(name: string): boolean {
 
 /** True when any segment of a forward- or back-slash relative path is protected. */
 export function hasProtectedSegment(relPath: string): boolean {
-  return relPath.split(/[\\/]/).some((segment) => segment.length > 0 && isProtectedName(segment));
+  return relPath.split(/[\\/]/).some((segment) => segment.length > 0 && (isProtectedName(segment) || isSyncTrashName(segment)));
 }
 
 /**
@@ -140,6 +151,7 @@ export function ignoreReason(
 
   // Files and folders alike: a `.git` file points Git at another directory.
   if (isProtectedName(name)) return "Git metadata (never synced)";
+  if (isSyncTrashName(name)) return "internal trash folder";
 
   if (!isDirectory) {
     for (const prefix of IGNORED_PREFIXES) {
@@ -303,6 +315,8 @@ export const CHOKIDAR_IGNORED = [
   // Git metadata (see PROTECTED_NAMES). Globs are case-sensitive, so the
   // event handler re-checks every path segment with isProtectedName.
   "**/.git", "**/.git/**",
+  // The sync root's own trash folder (see SYNC_TRASH_DIR).
+  "**/.dosya-trash", "**/.dosya-trash/**",
   // AppleDouble sidecars (see APPLEDOUBLE_PREFIX)
   "**/._*",
   // Virtual filesystems (see VIRTUAL_FS_ROOTS): absolute paths only ever

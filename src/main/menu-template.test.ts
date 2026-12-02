@@ -319,6 +319,14 @@ test("Help opens the help centre, shortcuts, release notes, the log folder and t
   assert.equal(item(help, "Report a Problem…").accelerator, "CmdOrCtrl+Shift+B");
 });
 
+test("Help menu contains Send feedback after Report a problem, with no accelerator", () => {
+  const help = find(buildMenuTemplate(ctx()), "help");
+  const names = (help.submenu as { label?: string }[]).map((i) => i.label);
+  assert.equal(names.indexOf("Send Feedback…"), names.indexOf("Report a Problem…") + 1);
+  assert.deepEqual(item(help, "Send Feedback…").action, { kind: "simple", id: "send-feedback" });
+  assert.equal(item(help, "Send Feedback…").accelerator, undefined);
+});
+
 test("About on Windows and Linux opens our window, not Electron's dialog", () => {
   const help = find(buildMenuTemplate(ctx({ platform: "linux" })), "help");
   assert.deepEqual(item(help, "About dosya").action, { kind: "simple", id: "about" });

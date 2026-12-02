@@ -50,6 +50,9 @@ const staffMsg = (id: string, body = "hello"): LiveMessage => ({
 const summary = (over: Partial<Awaited<ReturnType<typeof rest.fetchChatSummary>>> = {}) => ({
   available: true, chat: null, conversation: null, persona_online: false, staff_online: true, unread: 0, ...over,
 });
+const ready = (conversation: Conversation): ServerFrame => ({
+  v: 1, type: "ready", chat_id: "c1", staff_online: true, persona_online: false, conversation, messages: [], unread: 0,
+});
 const flush = () => new Promise<void>((r) => queueMicrotask(r)).then(() => Promise.resolve());
 
 beforeEach(() => {
@@ -182,6 +185,79 @@ describe("desktop support chat store", () => {
     expect(client.closes).toBe(1);
     expect(document.title).toBe("dosya");
     expect(useSupportChat.getState().booted).toBe(false);
+  });
+
+  it("start after an end only clears the screen; on an open conversation it still sends start", () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1")));
+    useSupportChat.getState().startConversation();
+    expect(fake!.sent.at(-1)).toEqual({ v: 1, type: "start" });
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c1", { status: "ended", ended_by: "user", ended_at: 5 }) });
+    expect(useSupportChat.getState().justEnded).toBe(true);
+    const before = fake!.sent.length;
+    useSupportChat.getState().startConversation();
+    expect(fake!.sent.length).toBe(before);
+    expect(useSupportChat.getState().justEnded).toBe(false);
+  });
+
+  it("an ended conversation from ready is not \"just ended\"; one that ends on screen is, until the chat is hidden", () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1", { status: "ended", ended_at: 5 })));
+    expect(useSupportChat.getState().justEnded).toBe(false);
+    fake!.frame(ready(conv("c2")));
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c2", { status: "ended", ended_at: 6 }) });
+    expect(useSupportChat.getState().justEnded).toBe(true);
+    useSupportChat.getState().skipRating();
+    expect(useSupportChat.getState().ratingSkipped).toBe(true);
+    useSupportChat.getState().showChat(false);
+    expect(useSupportChat.getState()).toMatchObject({ justEnded: false, ratingSkipped: false });
+  });
+
+  it("a conversation that ends while the chat is hidden is not \"just ended\"", () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1")));
+    useSupportChat.getState().showChat(false);
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c1", { status: "ended", ended_at: 6 }) });
+    expect(useSupportChat.getState().justEnded).toBe(false);
+  });
+
+  it("a different conversation becoming active clears just ended", () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1")));
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c1", { status: "ended", ended_at: 6 }) });
+    expect(useSupportChat.getState().justEnded).toBe(true);
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c2", { status: "waiting" }) });
+    expect(useSupportChat.getState().justEnded).toBe(false);
+  });
+
+  it("sending after an end starts a conversation first, then sends the message on it", async () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1", { status: "ended", ended_at: 5 })));
+    await useSupportChat.getState().send("new question", []);
+    expect(fake!.sent.at(-1)).toEqual({ v: 1, type: "start" });
+    expect(fake!.messages).toEqual([]);
+    await useSupportChat.getState().send("twice", []);
+    expect(fake!.sent.filter((f) => f.type === "start")).toHaveLength(1);
+    fake!.frame({ v: 1, type: "conversation", conversation: conv("c2", { status: "waiting" }) });
+    expect(useSupportChat.getState().queued).toBeNull();
+    expect(fake!.messages.map((m) => m.body)).toEqual(["new question"]);
+  });
+
+  it("a refused start hands the queued message back to the composer", async () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1", { status: "ended", ended_at: 5 })));
+    await useSupportChat.getState().send("new question", []);
+    fake!.frame({ v: 1, type: "error", code: "too_many_conversations", message: "x" });
+    expect(useSupportChat.getState()).toMatchObject({ queued: null, lastFailedDraft: "new question", lastError: "too_many_conversations" });
+    expect(fake!.messages).toEqual([]);
+  });
+
+  it("hiding the chat drops a queued first message", async () => {
+    useSupportChat.getState().showChat(true);
+    fake!.frame(ready(conv("c1", { status: "ended", ended_at: 5 })));
+    await useSupportChat.getState().send("new question", []);
+    useSupportChat.getState().showChat(false);
+    expect(useSupportChat.getState().queued).toBeNull();
   });
 
   it("restErrorCode reads the chat code from the desktop ApiError data", () => {

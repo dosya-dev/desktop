@@ -130,6 +130,338 @@ describe("reconciliation with persisted sync history", () => {
     expect((await reconcile(pair, snapshot(moved), base())).map(action => action.type)).toEqual(["upload-update"]);
   });
 
+  // S4: the server bumps updated_at on a rename. move-local used to keep the
+  // record's old timestamp, so the next cycle read the rename as a content
+  // change: a pointless re-download, or with a local edit in between, a false
+  // conflict (keep-both) or a silent overwrite (last-write-wins).
+  function engineFor(): { engine: any; rt: any } {
+    const engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: join(directory, "appdata") }) as any;
+    Object.defineProperty(engine, "index", { value: index });
+    engine.started = true;
+    engine.emitStatus = () => {};
+    const rt = {
+      pair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", notices: new Map(),
+      totalFilesInBatch: 0, completedFilesInBatch: 0, totalBytesInBatch: 0, completedBytesInBatch: 0,
+    };
+    return { engine, rt };
+  }
+
+  it("a remote rename adopts the server's new timestamp, so nothing is re-downloaded", async () => {
+    const moved = { ...file, name: "renamed.txt", updated_at: 150 };
+    const { engine, rt } = engineFor();
+    await engine.executeActions(rt, await reconcile(pair, snapshot(moved), base()));
+    expect(index.getFileById(pair.id, file.id)).toMatchObject({ localPath: "renamed.txt", remoteUpdatedAt: 150 });
+    expect(await reconcile(pair, snapshot(moved), base())).toEqual([]);
+    expect(await reconcileRemoteOnly(pair, snapshot(moved), base())).toEqual([]);
+    // An edit made here afterwards is a plain upload, not a conflict.
+    await writeFile(join(root, "renamed.txt"), "a longer local revision");
+    expect((await reconcile(pair, snapshot(moved), base())).map((a) => a.type)).toEqual(["upload-update"]);
+  });
+
+  it("a rename that also changed the bytes keeps the old version, so the new bytes still download", async () => {
+    const moved = { ...file, name: "renamed.txt", updated_at: 150, current_version: 2, size_bytes: 99 };
+    const { engine, rt } = engineFor();
+    await engine.executeActions(rt, await reconcile(pair, snapshot(moved), base()));
+    expect(index.getFileById(pair.id, file.id)).toMatchObject({ localPath: "renamed.txt", remoteVersion: 1, remoteUpdatedAt: 100 });
+    expect((await reconcileRemoteOnly(pair, snapshot(moved), base())).map((a) => a.type)).toEqual(["download-update"]);
+  });
+
+  // S3: on a case-folding disk the local and remote views were keyed by NFC
+  // only while the planner and the index folded case, so a case-only rename
+  // here read as "deleted locally" and became delete-remote.
+  it.skipIf(process.platform !== "darwin" && process.platform !== "win32")(
+    "a case-only local rename becomes a server rename, never a delete",
+    async () => {
+      const { rename: fsRename } = await import("node:fs/promises");
+      await fsRename(join(root, "notes.txt"), join(root, "Notes.txt"));
+      const actions = await reconcile(pair, snapshot(file), base());
+      expect(actions.map((a) => a.type)).toEqual(["move-remote"]);
+      const { engine, rt } = engineFor();
+      const renames: string[] = [];
+      engine.client.renameFile = async (id: string, name: string) => { renames.push(`${id} ${name}`); };
+      engine.client.getFileIntegrity = async () => ({ id: "file", sizeBytes: file.size_bytes, contentHash: null, version: 1, updatedAt: 160 });
+      await engine.executeActions(rt, actions);
+      expect(renames).toEqual(["file Notes.txt"]);
+      expect(index.getFileById(pair.id, file.id)).toMatchObject({ localPath: "Notes.txt", remoteName: "Notes.txt", remoteUpdatedAt: 160 });
+      const renamed = { ...file, name: "Notes.txt", updated_at: 160 };
+      expect(await reconcile(pair, snapshot(renamed), base())).toEqual([]);
+    },
+  );
+
+  // S5: delete-local acted on the plan's scan-time view; a save made after
+  // the scan was sent to the trash with the server's deletion.
+  it("delete-local re-checks the file and keeps one that changed after the plan", async () => {
+    const gone = { files: new Map(), folders: new Map() };
+    const actions = await reconcile(pair, gone, base());
+    expect(actions.map((a) => a.type)).toEqual(["delete-local"]);
+    await writeFile(join(root, "notes.txt"), "edited after the scan");
+    const { engine, rt } = engineFor();
+    const trashed: string[] = [];
+    engine.env.trashItem = async (p: string) => { trashed.push(p); };
+    await engine.executeActions(rt, actions);
+    expect(trashed).toEqual([]);
+    expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("edited after the scan");
+    expect(index.getFileById(pair.id, file.id)).toBeDefined();
+  });
+
+  it("pull mode keeps a locally edited file the server deleted, and never unlinks the rest", async () => {
+    await writeFile(join(root, "other.txt"), "untouched");
+    const o = await stat(join(root, "other.txt"));
+    index.upsertFile(pair.id, {
+      remoteId: "other", remoteName: "other.txt", remoteFolderId: "folder", remoteSizeBytes: o.size,
+      remoteUpdatedAt: 100, remoteVersion: 1, localPath: "other.txt", localSizeBytes: o.size, localMtimeMs: o.mtimeMs, syncedAt: 1,
+    });
+    await writeFile(join(root, "notes.txt"), "edited here, deleted there");
+    const { engine } = engineFor();
+    const pullPair = { ...pair, syncMode: "pull" as const };
+    const rt: any = {
+      pair: pullPair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", syncing: false, notices: new Map(),
+      totalFilesInBatch: 0, completedFilesInBatch: 0, totalBytesInBatch: 0, completedBytesInBatch: 0,
+    };
+    engine.runtimes.set(pair.id, rt);
+    // NULL_ENV's trash refuses, so the unchanged file must land in the sync
+    // root's own trash folder rather than being unlinked.
+    await engine.handleRemoteChanges(pair.id, { files: new Map(), folders: new Map() });
+    expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("edited here, deleted there");
+    expect(index.getFileById(pair.id, "file")).toBeUndefined(); // forgotten, not deleted
+    await expect(stat(join(root, "other.txt"))).rejects.toThrow();
+    expect(await readFile(join(root, ".dosya-trash", "other.txt"), "utf8")).toBe("untouched");
+    expect(index.getFileById(pair.id, "other")).toBeUndefined();
+    // The trash folder is invisible to the next scan.
+    const again = await reconcile(pair, { files: new Map([[file.id, file]]), folders: new Map() }, base());
+    expect(again.some((a) => JSON.stringify(a).includes(".dosya-trash"))).toBe(false);
+  });
+
+  // S7: a snapshot that arrived while a pull run was in flight was dropped,
+  // and an idle poller never sends the same state twice.
+  it("pull mode applies a snapshot that arrived mid-run, and asks for redelivery after a failed run", async () => {
+    const { engine } = engineFor();
+    const redeliver = vi.fn();
+    const rt: any = {
+      pair: { ...pair, syncMode: "pull" }, state: EMPTY_PAIR_STATE(pair.id), status: "idle", syncing: false,
+      notices: new Map(), poller: { redeliverNext: redeliver, triggerNow: vi.fn() },
+      totalFilesInBatch: 0, completedFilesInBatch: 0, totalBytesInBatch: 0, completedBytesInBatch: 0,
+    };
+    engine.runtimes.set(pair.id, rt);
+    const downloaded: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    engine.downloadRemoteFile = async (_rt: any, f: RemoteFileInfo) => { downloaded.push(f.id); if (f.id === "n1") await gate; };
+    const withNew = (id: string) => ({
+      files: new Map([[file.id, file], [id, { ...file, id, name: `${id}.txt` }]]), folders: new Map(),
+    });
+    const first = engine.handleRemoteChanges(pair.id, withNew("n1"));
+    await new Promise((r) => setTimeout(r, 10));
+    await engine.handleRemoteChanges(pair.id, withNew("n2")); // arrives mid-run
+    release();
+    await first;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(downloaded).toEqual(["n1", "n2"]);
+
+    engine.ensureDiskSpace = async () => { throw new Error("Low disk space"); };
+    await engine.handleRemoteChanges(pair.id, withNew("n3"));
+    expect(redeliver).toHaveBeenCalledTimes(1);
+  });
+
+  // H6: the pull modes read the SQLite store. The pass downloads what is out
+  // of step and nothing else, and leaves no change rows behind.
+  it("pull mode over the SQLite store downloads only out-of-step files and consumes the change set", async () => {
+    const { SqliteRemoteStore } = await import("./remote-store");
+    const { engine } = engineFor();
+    const rt: any = {
+      pair: { ...pair, syncMode: "pull" }, state: EMPTY_PAIR_STATE(pair.id), status: "idle", syncing: false,
+      notices: new Map(), poller: { redeliverNext: vi.fn(), triggerNow: vi.fn() },
+      totalFilesInBatch: 0, completedFilesInBatch: 0, totalBytesInBatch: 0, completedBytesInBatch: 0,
+    };
+    engine.runtimes.set(pair.id, rt);
+    const downloaded: string[] = [];
+    engine.downloadRemoteFile = async (_rt: any, f: RemoteFileInfo) => { downloaded.push(f.id); };
+    const store = new SqliteRemoteStore(index, pair.id, pair.remoteFolderId);
+    store.beginFull();
+    store.fullFolders([]);
+    store.fullFilesPage([file, { ...file, id: "n1", name: "n1.txt" }]);
+    store.endFull();
+    store.applyDelta({ files: [{ ...file, id: "n2", name: "n2.txt" }], deletedFiles: [], deletedFolders: [], folders: [] });
+    expect(store.changeCount()).toBeGreaterThan(0);
+    await engine.handleRemoteChanges(pair.id, store);
+    expect(downloaded).toEqual(["n1", "n2"]);
+    expect(store.changeCount()).toBe(0);
+    expect(store.allDirty()).toBe(false);
+  });
+
+  // Final review 2026-11-28: the change-set pass. A pass that consumed the
+  // change set and then failed part way must leave the next pass a full
+  // selection, and a file a change-set pass skipped without failing must be
+  // caught by the periodic full selection (every 20 passes).
+  describe("pull change-set passes", () => {
+    async function pullEngine(onDownload: (f: RemoteFileInfo) => void | Promise<void>) {
+      const { SqliteRemoteStore } = await import("./remote-store");
+      const { engine } = engineFor();
+      const rt: any = {
+        pair: { ...pair, syncMode: "pull" }, state: EMPTY_PAIR_STATE(pair.id), status: "idle", syncing: false,
+        notices: new Map(), poller: { redeliverNext: vi.fn(), triggerNow: vi.fn() },
+        totalFilesInBatch: 0, completedFilesInBatch: 0, totalBytesInBatch: 0, completedBytesInBatch: 0,
+      };
+      engine.runtimes.set(pair.id, rt);
+      engine.ensureDiskSpace = async () => {};
+      // A real download writes the base row; this one does too, so a landed
+      // file is in step and a skipped or failed one is not.
+      engine.downloadRemoteFile = async (_rt: any, f: RemoteFileInfo) => {
+        await onDownload(f);
+        index.upsertFile(pair.id, {
+          remoteId: f.id, remoteName: f.name, remoteFolderId: f.folder_id, remoteSizeBytes: f.size_bytes,
+          remoteUpdatedAt: f.updated_at, remoteVersion: f.current_version, localPath: f.name,
+          localSizeBytes: f.size_bytes, localMtimeMs: 1, onDisk: true, syncedAt: 1,
+        });
+      };
+      const store = new SqliteRemoteStore(index, pair.id, pair.remoteFolderId);
+      store.beginFull();
+      store.fullFolders([]);
+      store.fullFilesPage([file]);
+      store.endFull();
+      const pass = () => engine.handleRemoteChanges(pair.id, store);
+      await pass(); // the first pass is a full selection; nothing out of step
+      return { engine, rt, store, pass };
+    }
+    const add = (store: any, ...ids: string[]) =>
+      store.applyDelta({ files: ids.map((id) => ({ ...file, id, name: `${id}.txt` })), deletedFiles: [], deletedFolders: [], folders: [] });
+
+    it("a change-set pass that fails part way leaves the next pass a full selection", async () => {
+      const seen: string[] = [];
+      let failOn: string | null = null;
+      const { rt, store, pass } = await pullEngine((f) => {
+        seen.push(f.id);
+        if (f.id === failOn) throw new Error("socket hang up");
+      });
+      add(store, "n1");
+      await pass();
+      expect(rt.pullPlan).toMatchObject({ deltaPasses: 1, needsFull: false });
+      // Two changes; the first download fails and ends the pass.
+      add(store, "a2", "b2");
+      seen.length = 0;
+      failOn = "a2";
+      await pass();
+      expect(seen).toEqual(["a2"]);
+      expect(store.changeCount()).toBe(0); // consumed, so only a full selection can find b2
+      expect(rt.pullPlan.needsFull).toBe(true);
+      failOn = null;
+      seen.length = 0;
+      await pass(); // no new changes at all
+      expect(seen.sort()).toEqual(["a2", "b2"]);
+      expect(rt.pullPlan).toMatchObject({ deltaPasses: 0, needsFull: false });
+      expect(index.getFileById(pair.id, "b2")).toBeDefined();
+    });
+
+    it("a file a change-set pass skipped is picked up by the periodic full selection", async () => {
+      const { LocalChangedDuringDownloadError } = await import("./download-guard");
+      const seen: string[] = [];
+      let skip = true;
+      const { engine, rt, store, pass } = await pullEngine((f) => {
+        seen.push(f.id);
+        // Skipped without failing the pass: a save landed during the
+        // download, so it becomes a conflict and no base row is written.
+        if (f.id === "s1" && skip) { skip = false; throw new LocalChangedDuringDownloadError("s1.txt"); }
+      });
+      engine.raiseConflict = async () => {};
+      add(store, "s1");
+      seen.length = 0;
+      await pass();
+      expect(seen).toEqual(["s1"]);
+      expect(rt.pullPlan).toMatchObject({ deltaPasses: 1, needsFull: false });
+      expect(store.changeCount()).toBe(0);
+      expect(index.getFileById(pair.id, "s1")).toBeUndefined();
+      // Further passes with an unrelated change each: change-set passes,
+      // which never look at s1 again, until the periodic full selection.
+      let passes = 1;
+      while (index.getFileById(pair.id, "s1") === undefined && passes < 40) {
+        add(store, `u${passes}`);
+        await pass();
+        passes++;
+      }
+      expect(index.getFileById(pair.id, "s1")).toBeDefined();
+      // Pass 1 skipped it; passes 2..20 are change-set passes; the 21st is
+      // the full selection (deltaPasses reached PULL_FULL_SELECTION_EVERY).
+      expect(passes).toBe(21);
+      expect(rt.pullPlan).toMatchObject({ deltaPasses: 0, needsFull: false });
+    });
+  });
+
+  // 10: a pair saved without a conflict strategy was last-write-wins in the
+  // reconciler and the push planner but keep-both everywhere else.
+  it("a pair with no stored strategy reconciles as keep-both", async () => {
+    await writeFile(join(root, "notes.txt"), "a longer local revision");
+    const legacy = { ...pair, conflictStrategy: undefined as any };
+    const actions = await reconcile(legacy, snapshot({ ...file, current_version: 2, updated_at: Date.now() + 3_600_000, size_bytes: 40 }), base());
+    expect(actions.map((a) => a.type)).toEqual(["conflict"]);
+  });
+
+  // 11: a step-5 failure was a console line only.
+  it("a failed move, delete or conflict action is ledgered for the Sync page", async () => {
+    const { engine, rt } = engineFor();
+    engine.raiseConflict = async () => { throw new Error("disk said no"); };
+    await engine.executeActions(rt, [{
+      type: "conflict",
+      conflict: { id: "c1", pairId: pair.id, localPath: join(root, "notes.txt"), remoteName: "notes.txt", remoteId: "file",
+        localMtimeMs: 1, remoteUpdatedAt: 1, localSizeBytes: 1, remoteSizeBytes: 1, detectedAt: 1 },
+    }]);
+    expect(index.getError(pair.id, "notes.txt")?.error).toMatch(/disk said no/);
+  });
+
+  // P8: crashed-download temps are removed by the scan walk itself (there
+  // used to be a second full walk at every pair start), stale ones only.
+  it("the scan removes a stale download temp and leaves a fresh one", async () => {
+    const { utimes } = await import("node:fs/promises");
+    await writeFile(join(root, "old.bin.dosya-sync-tmp"), "partial");
+    await writeFile(join(root, "old.bin.dosya-sync-tmp.meta"), "{}");
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(join(root, "old.bin.dosya-sync-tmp"), hourAgo, hourAgo);
+    await utimes(join(root, "old.bin.dosya-sync-tmp.meta"), hourAgo, hourAgo);
+    await writeFile(join(root, "new.bin.dosya-sync-tmp"), "in flight");
+    const actions = await reconcile(pair, snapshot(file), base());
+    expect(actions).toEqual([]);
+    await expect(stat(join(root, "old.bin.dosya-sync-tmp"))).rejects.toThrow();
+    await expect(stat(join(root, "old.bin.dosya-sync-tmp.meta"))).rejects.toThrow();
+    expect((await stat(join(root, "new.bin.dosya-sync-tmp"))).isFile()).toBe(true);
+  });
+
+  // P6: two-way uploads ran one at a time and remote folders were created
+  // one by one. Folders must still be parent-before-child.
+  it("runs two-way uploads in a bounded pool and creates remote folders level by level", async () => {
+    const { engine, rt } = engineFor();
+    engine.config = { maxConcurrentTransfers: 3 };
+    let inFlight = 0;
+    let peak = 0;
+    engine.uploadLocalFile = async () => {
+      inFlight++; peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+    };
+    const created: string[] = [];
+    let level = 0;
+    engine.ensureRemoteFolder = async (_rt: any, relPath: string) => {
+      // A child must never start before every folder of the level above has finished.
+      const depth = relPath.split("/").length;
+      expect(depth).toBeGreaterThanOrEqual(level);
+      level = depth;
+      await new Promise((r) => setTimeout(r, 5));
+      created.push(relPath);
+      index.upsertFolder(pair.id, { remoteId: relPath, remoteName: relPath, remoteParentId: null, localPath: relPath, syncedAt: 1 });
+      return relPath;
+    };
+    const folder = (rel: string) => ({ type: "create-remote-folder", localPath: join(root, rel), parentRemoteId: null, name: rel.split("/").pop() });
+    const upload = (i: number) => ({ type: "upload-new", localPath: join(root, `u${i}.txt`), remoteFolderId: null, stat: { sizeBytes: 1, mtimeMs: 1, isDirectory: false }, fileName: `u${i}.txt` });
+    await engine.executeActions(rt, [
+      folder("a/b/c"), folder("a"), folder("x"), folder("a/b"), folder("x/y"),
+      ...Array.from({ length: 8 }, (_, i) => upload(i)),
+    ]);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(created.indexOf("a")).toBeLessThan(created.indexOf("a/b"));
+    expect(created.indexOf("a/b")).toBeLessThan(created.indexOf("a/b/c"));
+    expect(created.indexOf("x")).toBeLessThan(created.indexOf("x/y"));
+    expect(created).toHaveLength(5);
+  });
+
   // Bounty 2026-11-07: excludes filtered only the local scan, so a remote
   // `.git/hooks/pre-commit` was created inside the excluded local `.git`.
   describe("remote paths under an excluded folder", () => {

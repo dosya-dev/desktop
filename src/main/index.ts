@@ -1,7 +1,7 @@
 // Patch fs to handle EMFILE (too many open files) gracefully - must run before anything touches fs.
 import { gracefulify } from "graceful-fs";
-import { launchedHidden, shouldShowOnReady } from "./window-show";
-import fs, { statSync } from "fs";
+import { launchedHidden } from "./window-show";
+import fs from "fs";
 gracefulify(fs);
 
 import { app, BrowserWindow, shell, powerMonitor, powerSaveBlocker, session, ipcMain, protocol, net, screen, Notification } from "electron";
@@ -24,7 +24,7 @@ import { createQuitGuard } from "./quit-guard";
 import { createWindowReclaimer } from "./window-reclaim";
 import { captureWindowState, readWindowState, resolveWindowState, writeWindowState } from "./window-state";
 import { readZoom, writeZoom } from "./zoom";
-import { validateSyncDeepLinkPath } from "./deep-link-path";
+import { probeDirectory, validateSyncDeepLinkPath } from "./deep-link-path";
 import { findDeepLinkArg, protocolClientRegistration } from "./deep-link";
 import { browserSignInUrl, PROD_WEB_APP_BASE } from "./oauth-start";
 import { linuxProtocolInstallPlan } from "./linux-protocol";
@@ -39,17 +39,20 @@ import { openAboutWindow } from "./about-window";
 import { summarizeSyncStatus } from "./sync-status-summary";
 import { throttleTrailing } from "./throttle";
 import { createTray } from "./tray";
-import { SyncEngine } from "./sync";
-import { SyncEngineHost, type SyncEngineHandle } from "./sync/engine-host";
+import { SyncEngineHost, engineNotNeeded, type SyncEngineHandle } from "./sync/engine-host";
+import { loadConfig } from "./sync/config-file";
+import { holdNote } from "./held-notes";
 import { registerSyncIpcHandlers } from "./sync/ipc-handlers";
 import { shouldRunEngineInProcess } from "./sync/engine-selection";
-import { initAutoUpdater, checkForUpdatesNow, installUpdateNow, openStoreUpdates, getUpdateStatus, onUpdateStatus, setInstallQuitGate } from "./updater";
+import { LazySyncEngine } from "./lazy-sync-engine";
+import { initAutoUpdater, checkForUpdatesNow, installUpdateNow, openStoreUpdates, getUpdateStatus, onUpdateStatus, setInstallQuitGate, setUpdateNotificationClick } from "./updater";
 import { installQuickAction } from "./macos-services";
 import { currentDistribution } from "./distribution";
 import { rendererLogLine, type RendererConsoleDetails } from "./renderer-log";
 import { abortAllSinks } from "./lan-receive";
 import { abortAllVaultSinks } from "./vault-save";
 import { confirmDangerousAction } from "./confirm-action";
+import { startResourceMonitor, type ResourceMonitor } from "./resource-monitor";
 
 // ── File logging ────────────────────────────────────────────────────
 // Every console line also lands in <userData>/logs/main.log. A packaged
@@ -99,10 +102,14 @@ const WEB_APP_BASE = process.env.WEB_APP_BASE || (app.isPackaged ? PROD_WEB_APP_
 // can't do credentialed CORS, which is the whole reason webSecurity was off.
 const APP_SCHEME = "app";
 const APP_ORIGIN = "app://bundle"; // must match the CORS allowlist on the API
+// codeCache lets V8 keep compiled bytecode for app:// scripts between
+// launches, the way it already does for http(s). Without it every cold start
+// re-parsed and re-compiled the whole renderer bundle. It needs `standard`,
+// which this scheme already has.
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
   },
 ]);
 
@@ -198,6 +205,9 @@ let mainWindow: BrowserWindow | null = null;
 // (visibility → poller cadence, reclaim) can reach the engine.
 let syncEngine: SyncEngineHandle | undefined;
 let appMenu: AppMenu | undefined;
+let resourceMonitor: ResourceMonitor | undefined;
+/** Notifications with a click handler, kept alive until clicked or closed (newest ten, held-notes.ts). */
+const heldNotes = new Set<Notification>();
 
 /** The renderer's base URL, exactly as createWindow loads it. */
 function rendererBaseUrl(): string {
@@ -314,6 +324,13 @@ function notifyWindowShown(win: BrowserWindow): void {
 // Handles URLs like dosya://sync?path=/Users/john/Documents
 // Triggered by the macOS Quick Action or protocol links.
 let pendingSyncPath: string | null = null;
+/**
+ * Set once startup has created the first window. Until then a validated sync
+ * path is parked in pendingSyncPath: the existence probe is asynchronous, so on
+ * a Windows/Linux cold start it resolves while startup is still awaiting, and
+ * delivering it then would open a window ahead of the startup one.
+ */
+let startupWindowCreated = false;
 /** Backstop if the renderer never reports did-finish-load (blank/failed load). */
 const SYNC_START_FALLBACK_MS = 8000;
 
@@ -378,22 +395,22 @@ function handleDosyaUrl(url: string): void {
       // Anyone can navigate a browser to a custom scheme, so this value is
       // untrusted - see deep-link-path.ts for what the old two-line check let
       // through. Only the resolved, existence-checked path is forwarded.
-      const folderPath = validateSyncDeepLinkPath(rawPath, (p) => {
-        try { return statSync(p).isDirectory(); } catch { return false; }
-      });
-      if (!folderPath) {
-        console.warn("[deep-link] rejected dosya://sync path");
-        return;
-      }
+      void validateSyncDeepLinkPath(rawPath, (p) => probeDirectory(p, fs.promises.stat)).then((folderPath) => {
+        if (!folderPath) {
+          console.warn("[deep-link] rejected dosya://sync path");
+          return;
+        }
 
-      if (app.isReady()) {
-        showMainWindow(); // recreates the window if reclaim destroyed it
-        sendToWindow("navigate", `/sync?localPath=${encodeURIComponent(folderPath)}`);
-      } else {
-        // Cold start (macOS open-url fires before whenReady): parked until the
-        // first window finishes loading.
-        pendingSyncPath = folderPath;
-      }
+        // Checked after the probe: startup may have finished meanwhile.
+        if (app.isReady() && startupWindowCreated) {
+          showMainWindow(); // recreates the window if reclaim destroyed it
+          sendToWindow("navigate", `/sync?localPath=${encodeURIComponent(folderPath)}`);
+        } else {
+          // Cold start (macOS open-url before whenReady, or the argv link on
+          // Windows/Linux): parked until the first window finishes loading.
+          pendingSyncPath = folderPath;
+        }
+      });
     }
   } catch {}
 }
@@ -548,8 +565,8 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
 
   win.on("ready-to-show", () => {
     // A hidden login launch stays in the tray (field report 2026-09-02,
-    // desktop #13); the window is created so the renderer and sync start,
-    // and memory reclaim tears it down again if nobody opens it.
+    // desktop #13). Startup no longer creates a window for one at all; this
+    // stays for any caller that asks for a window without showing it.
     if (!showOnReady) return;
     win.show();
     win.focus();
@@ -642,6 +659,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   });
   win.on("show", () => {
     syncEngine?.setAppVisible(true);
+    resourceMonitor?.nudge();
     reclaimer.onShow();
     notifyWindowShown(win);
   });
@@ -664,6 +682,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   });
   win.on("restore", () => {
     syncEngine?.setAppVisible(true);
+    resourceMonitor?.nudge();
     reclaimer.onShow();
     notifyWindowShown(win);
   });
@@ -831,6 +850,25 @@ if (!gotTheLock) {
     setupSession(API_BASE);
     registerIpcHandlers(API_BASE);
 
+    // The stored language is read in the background: the window does not
+    // wait for it. i18n:get-locale waits on this read instead, so the
+    // renderer still starts in the right language, and the native menu and
+    // tray, which do need it, are built once it lands (end of this callback).
+    const i18nReady = initMainI18n(app.getPath("userData"));
+    registerI18nIpc(handle);
+
+    // The resource budget (resource-budget.ts) from the machine's size, then
+    // kept current from live memory, power and thermal samples. Started
+    // before the window so resource:get-budget answers the renderer's first
+    // ask, and before the engine so its first fork gets the heap ceiling.
+    resourceMonitor = startResourceMonitor({
+      handle,
+      isSyncActive: () => {
+        const s = syncEngine?.getStatus();
+        return !!s && (s.activeTransfers.length > 0 || s.pairs.some((p) => p.status === "syncing"));
+      },
+    });
+
     // Usage analytics: on unless switched off in the settings (main/analytics.ts).
     // Loaded here, before the window, so the settings switch has a state to show. Time with a window focused is the engagement
     // figure; losing focus is also when a waiting batch goes out.
@@ -885,89 +923,10 @@ if (!gotTheLock) {
       showMainWindow();
       sendToWindow(channel, ...args);
     };
-    await initMainI18n(app.getPath("userData"));
-    appMenu = createMenu(
-      {
-        distribution: currentDistribution(),
-        getUpdateState: () => getUpdateStatus().state,
-        getSync: () => {
-          const engine = syncEngine;
-          if (!engine) return null;
-          const status = engine.getStatus();
-          return {
-            summary: summarizeSyncStatus(status, tMain),
-            globalPaused: status.globalPaused,
-            unresolvedConflicts: status.unresolvedConflictCount,
-            pairs: status.pairs.map((p) => ({ pairId: p.pairId, name: p.remoteFolderName, localPath: p.localPath })),
-          };
-        },
-      },
-      (action) => {
-        switch (action.kind) {
-          case "navigate":
-            toRenderer("navigate", action.path);
-            return;
-          case "external":
-            void shell.openExternal(action.url);
-            return;
-          case "open-sync-folder": {
-            const pair = syncEngine?.getStatus().pairs.find((p) => p.pairId === action.pairId);
-            if (pair) void shell.openPath(pair.localPath);
-            return;
-          }
-          case "view":
-          case "appearance":
-            toRenderer("menu:action", action);
-            return;
-          case "simple":
-            break;
-        }
-        switch (action.id) {
-          case "about":
-            openAboutWindow({ rendererUrl: rendererBaseUrl(), preloadPath: join(__dirname, "../preload/index.js"), parent: getWindow() });
-            return;
-          case "check-for-updates":
-            // Profile > About shows the outcome (checking, downloading,
-            // ready, up to date, error) - land the user on it.
-            void checkForUpdatesNow();
-            toRenderer("navigate", "/profile?tab=about");
-            return;
-          case "install-update":
-            installUpdateNow();
-            return;
-          case "open-store":
-            void openStoreUpdates();
-            return;
-          case "sync-now-all":
-            for (const pair of syncEngine?.getStatus().pairs ?? []) syncEngine?.syncNow(pair.pairId);
-            return;
-          case "sync-pause":
-            void syncEngine?.pauseAll();
-            return;
-          case "sync-pause-hour":
-            void syncEngine?.pauseAllFor(60 * 60 * 1000);
-            return;
-          case "sync-resume":
-            void syncEngine?.resumeAll();
-            return;
-          case "open-log-folder":
-            void shell.openPath(join(app.getPath("userData"), "logs"));
-            return;
-          case "report-problem":
-            toRenderer("report-problem:open");
-            return;
-          default:
-            // Everything else acts inside the renderer: new folder, list/grid,
-            // find, sidebar, details, back/forward, sign out, shortcuts…
-            toRenderer("menu:action", action);
-        }
-      },
-    );
-    // Re-label the update item as a check or download progresses.
-    onUpdateStatus(() => appMenu?.rebuild());
-    // The renderer tells the menu which route it is on, what is selected and
+    // Before the window: the renderer may send these as soon as it runs.
+    // menu:state tells the menu which route it is on, what is selected and
     // which checkmarks are on. Validated: only a known shape is accepted.
-    registerI18nIpc(handle);
+    let pendingMenuState: ReturnType<typeof parseMenuState> = null;
     // The text editor's unsaved state, and its answer to "Are you sure?" on quit.
     on("editor:dirty", (_event, dirty: unknown) => {
       editorQuitGuard.setDirty(dirty === true);
@@ -977,7 +936,11 @@ if (!gotTheLock) {
     });
     on("menu:state", (_event, raw: unknown) => {
       const state = parseMenuState(raw);
-      if (state) appMenu?.setState(state);
+      if (!state) return;
+      // The menu is built once the language has loaded; until then the
+      // latest state is kept for it.
+      if (appMenu) appMenu.setState(state);
+      else pendingMenuState = state;
     });
     // Windows and Linux: the ☰ title-bar button.
     handle("menu:popup", (event, pos: { x?: unknown; y?: unknown }) => {
@@ -989,12 +952,35 @@ if (!gotTheLock) {
     });
     {
       let wasOpenedAsHidden: boolean | undefined;
-      try { wasOpenedAsHidden = app.getLoginItemSettings().wasOpenedAsHidden; } catch { wasOpenedAsHidden = undefined; }
-      startedHidden = launchedHidden({ argv: process.argv, wasOpenedAsHidden });
-      if (startedHidden) console.log("[app] Hidden launch (login item) - window stays in the tray");
+      let wasOpenedAtLogin: boolean | undefined;
+      try {
+        const s = app.getLoginItemSettings();
+        wasOpenedAsHidden = s.wasOpenedAsHidden;
+        wasOpenedAtLogin = s.wasOpenedAtLogin;
+      } catch {
+        wasOpenedAsHidden = undefined;
+      }
+      startedHidden = launchedHidden({ argv: process.argv, wasOpenedAsHidden, wasOpenedAtLogin, platform: process.platform });
+      if (startedHidden) console.log("[app] Hidden launch (login item) - no window until the user opens one");
     }
-    createWindow({ showOnReady: shouldShowOnReady({ openedAsHidden: startedHidden }) });
-    initAutoUpdater(ipcGate);
+    // The in-process engine (Mac App Store, DOSYA_SYNC_IN_PROCESS) is no
+    // longer imported here: from createWindow on there must be no await until
+    // the sync IPC handlers are registered, and they now register against a
+    // LazySyncEngine that imports the engine on first use, so the window
+    // does not wait for it.
+    const engineInProcess = shouldRunEngineInProcess({ env: process.env, distribution: currentDistribution() });
+    // A hidden login launch creates no window at all. It used to create one
+    // hidden so the renderer would load and sync would start behind it,
+    // which cost a renderer and a GPU process (150-300 MB) for five minutes
+    // until reclaim destroyed it, on every login, for a window nobody asked
+    // for. Sync starts without it below, and every way of opening the app
+    // (tray, dock, second instance, deep link, menu) goes through
+    // showMainWindow(), which creates the window on first use. A sync link
+    // that arrived with the launch is the user asking, so it still opens one.
+    const createWindowAtStart = !startedHidden || pendingSyncPath !== null;
+    if (createWindowAtStart) createWindow();
+    startupWindowCreated = true;
+    initAutoUpdater(ipcGate, { startedHidden: !createWindowAtStart });
     installQuickAction({ distribution: currentDistribution() });
 
     // If app was launched via dosya://sync URL, send it once the renderer is ready
@@ -1012,8 +998,29 @@ if (!gotTheLock) {
     // If the user is not logged in, it skips and waits for a login event.
     // GPU / utility process deaths were invisible; at least leave a log line.
     app.on("child-process-gone", (_e, details) => {
-      console.error("[crash] Child process gone:", details.type, details.reason);
+      console.error("[crash] Child process gone:", details.type, details.name ?? "", details.reason, "exitCode:", details.exitCode);
     });
+
+    // Battery-aware pausing: when "pause on battery" is enabled, pause on
+    // unplug and resume on plug-in - but only auto-resume what WE auto-paused,
+    // so a manual pause is never clobbered. Declared before the sync block,
+    // whose startSyncOnce calls it.
+    let batteryPaused = false;
+    const applyBatteryState = async (onBattery: boolean) => {
+      if (!syncEngine) return;
+      const cfg = await syncEngine.getConfig();
+      if (!cfg.pauseOnBattery) return;
+      // Transient pause: never persists pausedGlobally. If the app dies on
+      // battery before the resume, the next launch must not come up wedged
+      // in a paused state nobody chose (the 2026-08-20 empty-Sync-tab trap).
+      if (onBattery && !syncEngine.getStatus().globalPaused) {
+        batteryPaused = true;
+        syncEngine.pauseAllTransient().catch(() => {});
+      } else if (!onBattery && batteryPaused) {
+        batteryPaused = false;
+        syncEngine.resumeAllTransient().catch(() => {});
+      }
+    };
 
     try {
       // The engine runs in its own utilityProcess so a crash, hang or OOM
@@ -1024,10 +1031,27 @@ if (!gotTheLock) {
       // DOSYA_SYNC_IN_PROCESS=1 puts the engine back in the process the
       // inspector is already attached to.
       // The Mac App Store build also runs in-process - see engine-selection.ts.
-      syncEngine = shouldRunEngineInProcess({ env: process.env, distribution: currentDistribution() })
-        ? new SyncEngine(API_BASE)
+      //
+      // The in-process engine is imported only on that branch, and only on
+      // first use (lazy-sync-engine.ts): it is the whole sync engine
+      // (planner, reconciler, remote client, SQLite index), and every other
+      // build forks it into engine.js instead. It shares main's heap, so it
+      // has no heap ceiling of its own; it still gets every budget below.
+      syncEngine = engineInProcess
+        ? new LazySyncEngine(() => import("./sync").then((m) => new m.SyncEngine(API_BASE)), engineNotNeeded, loadConfig)
         : new SyncEngineHost(API_BASE, join(__dirname, "engine.js"));
+      // The budget goes in before anything can fork the engine process: its
+      // heap ceiling is a fork argument and cannot change afterwards.
+      resourceMonitor.attachEngine(syncEngine);
+      // A fresh engine process is when memory moves most; sample soon even
+      // if the monitor had gone to sleep.
+      syncEngine.on("forked", () => resourceMonitor?.nudge());
       registerSyncIpcHandlers(syncEngine);
+      // "Try again" on a parked engine: both restart ladders reset, then a
+      // normal start. Gated like every other channel.
+      handle("sync:restart-engine", async () => {
+        await syncEngine?.restartEngine?.();
+      });
 
       // ── Troubleshooting (Settings) ─────────────────────────────────
       // The escape hatches for "the app is in a bad state": a safe cache
@@ -1103,6 +1127,9 @@ if (!gotTheLock) {
       });
       syncEngine.on("status-changed", (status: { pairs: { status: string }[]; activeTransfers: unknown[] }) => {
         const active = status.pairs.some((p) => p.status === "syncing") || status.activeTransfers.length > 0;
+        // Sync moving data is a reason to watch memory again: re-arm the
+        // resource monitor if it stopped while nothing was happening.
+        if (active) resourceMonitor?.nudge();
         if (active) {
           if (psbStopTimer) { clearTimeout(psbStopTimer); psbStopTimer = null; }
           if (psbId === null || !powerSaveBlocker.isStarted(psbId)) {
@@ -1116,15 +1143,12 @@ if (!gotTheLock) {
           }, 30_000);
         }
       });
-      // The tray outlives any window generation, so it gets accessors that
-      // recreate a reclaimed window instead of a reference that can go stale.
-      createTray({ showWindow: showMainWindow, sendToWindow }, syncEngine);
       // The Sync menu's status line and pause/resume items follow the engine,
       // throttled the same way the tray is.
       syncEngine.on("status-changed", throttleTrailing(() => appMenu?.rebuild(), 1000));
       // A window that was never shown never fires "show", so the pollers
       // would run at foreground cadence for a user who is not looking.
-      if (startedHidden) syncEngine.setAppVisible(false);
+      if (!getWindow()) syncEngine.setAppVisible(false);
       // Sync must not start before the renderer has painted: state loading,
       // snapshot fetch and reconcile all block the main thread's IPC and the
       // window would sit blank. This waited a flat 3s for that, which both
@@ -1142,11 +1166,20 @@ if (!gotTheLock) {
         // immediately stop again on a laptop with "pause on battery".
         try { void applyBatteryState(powerMonitor.isOnBatteryPower()); } catch {}
       };
-      mainWindow!.webContents.once("did-finish-load", () => startSyncOnce?.());
-      setTimeout(() => startSyncOnce?.(), SYNC_START_FALLBACK_MS);
+      //
+      // With no window (hidden login launch) there is no paint to protect,
+      // so sync starts straight away: on the next turn, once the rest of
+      // this callback (the power and cookie listeners) has been set up.
+      const startupWin = getWindow();
+      if (startupWin) {
+        startupWin.webContents.once("did-finish-load", () => startSyncOnce?.());
+        setTimeout(() => startSyncOnce?.(), SYNC_START_FALLBACK_MS);
+      } else {
+        setImmediate(() => startSyncOnce?.());
+      }
     } catch (err) {
       console.error("[sync] Failed to initialize:", err);
-      createTray({ showWindow: showMainWindow, sendToWindow });
+      syncEngine = undefined;
     }
 
     // Visibility → sync poller cadence is wired inside createWindow (it must
@@ -1177,10 +1210,19 @@ if (!gotTheLock) {
         // remote revocation) happened with no action on their part, and the
         // only other signal is a "sync stopped" email up to 72 hours later.
         if (isUnexpectedSessionLoss(removed, cause)) {
-          new Notification({
+          const note = new Notification({
             title: tMain("native.notificationTitle.signedOutOfDosya"),
             body: tMain("native.message.yourSessionEndedAndSyncHasStoppedOpenDosya"),
-          }).show();
+          });
+          // The body says "open dosya": clicking it should. Held until clicked
+          // or closed, because a collected Notification loses its handler.
+          holdNote(heldNotes, note);
+          note.on("click", () => {
+            heldNotes.delete(note);
+            showMainWindow();
+          });
+          note.on("close", () => heldNotes.delete(note));
+          note.show();
         }
       } else if (!syncEngine.isRunning()) {
         // Login: start the sync engine
@@ -1202,25 +1244,6 @@ if (!gotTheLock) {
       }
     });
 
-    // Battery-aware pausing: when "pause on battery" is enabled, pause on
-    // unplug and resume on plug-in - but only auto-resume what WE auto-paused,
-    // so a manual pause is never clobbered.
-    let batteryPaused = false;
-    const applyBatteryState = async (onBattery: boolean) => {
-      if (!syncEngine) return;
-      const cfg = await syncEngine.getConfig();
-      if (!cfg.pauseOnBattery) return;
-      // Transient pause: never persists pausedGlobally. If the app dies on
-      // battery before the resume, the next launch must not come up wedged
-      // in a paused state nobody chose (the 2026-08-20 empty-Sync-tab trap).
-      if (onBattery && !syncEngine.getStatus().globalPaused) {
-        batteryPaused = true;
-        syncEngine.pauseAllTransient().catch(() => {});
-      } else if (!onBattery && batteryPaused) {
-        batteryPaused = false;
-        syncEngine.resumeAllTransient().catch(() => {});
-      }
-    };
     // macOS and Linux: the OS is shutting down, restarting or logging out.
     // Unsaved editor changes must not hold that up (the draft keeps them).
     powerMonitor.on("shutdown", () => editorQuitGuard.systemEnding());
@@ -1254,6 +1277,9 @@ if (!gotTheLock) {
       // parked on stale connection errors - retry them now rather than after
       // the next 30s recovery tick.
       syncEngine?.notifyNetworkOnline();
+      // An engine parked while the machine was in use gets one more try on
+      // wake: the memory it ran out of may well be free again.
+      syncEngine?.retryAfterWake?.();
     });
 
     // The renderer forwards the browser's `online` event (Electron's main
@@ -1267,6 +1293,104 @@ if (!gotTheLock) {
     app.on("activate", () => {
       showMainWindow();
     });
+
+    // ── Native menu and tray ───────────────────────────────────────
+    // Last, because they are the only startup work that needs the language,
+    // and nothing above waits for them.
+    await i18nReady.catch((err) => console.error("[i18n] startup load failed:", err));
+    appMenu = createMenu(
+      {
+        distribution: currentDistribution(),
+        getUpdateState: () => getUpdateStatus().state,
+        getSync: () => {
+          const engine = syncEngine;
+          if (!engine) return null;
+          const status = engine.getStatus();
+          return {
+            summary: summarizeSyncStatus(status, tMain),
+            globalPaused: status.globalPaused,
+            unresolvedConflicts: status.unresolvedConflictCount,
+            pairs: status.pairs.map((p) => ({ pairId: p.pairId, name: p.remoteFolderName, localPath: p.localPath })),
+          };
+        },
+      },
+      (action) => {
+        switch (action.kind) {
+          case "navigate":
+            toRenderer("navigate", action.path);
+            return;
+          case "external":
+            void shell.openExternal(action.url);
+            return;
+          case "open-sync-folder": {
+            const pair = syncEngine?.getStatus().pairs.find((p) => p.pairId === action.pairId);
+            if (pair) void shell.openPath(pair.localPath);
+            return;
+          }
+          case "view":
+          case "appearance":
+            toRenderer("menu:action", action);
+            return;
+          case "simple":
+            break;
+        }
+        switch (action.id) {
+          case "about":
+            openAboutWindow({ rendererUrl: rendererBaseUrl(), preloadPath: join(__dirname, "../preload/index.js"), parent: getWindow() });
+            return;
+          case "check-for-updates":
+            // Profile > About shows the outcome (checking, downloading,
+            // ready, up to date, error) - land the user on it.
+            void checkForUpdatesNow();
+            toRenderer("navigate", "/profile?tab=about");
+            return;
+          case "install-update":
+            installUpdateNow();
+            return;
+          case "open-store":
+            void openStoreUpdates();
+            return;
+          case "sync-now-all":
+            for (const pair of syncEngine?.getStatus().pairs ?? []) syncEngine?.syncNow(pair.pairId);
+            return;
+          case "sync-pause":
+            void syncEngine?.pauseAll();
+            return;
+          case "sync-pause-hour":
+            void syncEngine?.pauseAllFor(60 * 60 * 1000);
+            return;
+          case "sync-resume":
+            void syncEngine?.resumeAll();
+            return;
+          case "open-log-folder":
+            void shell.openPath(join(app.getPath("userData"), "logs"));
+            return;
+          case "report-problem":
+            toRenderer("report-problem:open");
+            return;
+          case "send-feedback":
+            toRenderer("feedback:open");
+            return;
+          default:
+            // Everything else acts inside the renderer: new folder, list/grid,
+            // find, sidebar, details, back/forward, sign out, shortcuts…
+            toRenderer("menu:action", action);
+        }
+      },
+    );
+    // Re-label the update item as a check or download progresses.
+    onUpdateStatus(() => appMenu?.rebuild());
+    // The "update ready" notification lands on Profile > About, where the
+    // restart button is.
+    setUpdateNotificationClick(() => {
+      showMainWindow();
+      toRenderer("navigate", "/profile?tab=about");
+    });
+    // A route/selection state the renderer sent before the menu existed.
+    if (pendingMenuState) appMenu.setState(pendingMenuState);
+    // The tray outlives any window generation, so it gets accessors that
+    // recreate a reclaimed window instead of a reference that can go stale.
+    createTray({ showWindow: showMainWindow, sendToWindow }, syncEngine);
   });
 
   // Don't quit when all windows are closed - keep running in tray for sync.

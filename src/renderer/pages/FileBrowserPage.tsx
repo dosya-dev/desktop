@@ -52,6 +52,8 @@ import { activeFilter as readActiveFilter, searchCommitParams } from "@/lib/file
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { restoreTarget } from "@/lib/view-restore";
 import { useLibrary } from "@/lib/use-library";
+import { useWindowedRows, WINDOW_THRESHOLD } from "@/lib/use-windowed-rows";
+import { tileColumns } from "@/lib/library-window";
 import {
   kindForFilter, sortOptionsFor, KIND_COPY, LIBRARY_QUERY_ROOT,
   loadLibraryLayouts, saveLibraryLayout, type LibrarySort, type LibraryLayout,
@@ -63,6 +65,7 @@ import { FileIcon, FolderIcon, fileIconSrc } from "@/components/files/FileIcon";
 import { FolderPickerModal } from "@/components/files/FolderPickerModal";
 import { FileViewer, downloadViaDialog } from "@/components/files/FileViewer";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
+import { gridThumbSize } from "@/lib/thumb-size";
 import { FileDetailPanel } from "@/components/files/FileDetailPanel";
 import { ShareModal, type ShareTarget } from "@/components/files/ShareModal";
 import { LockModal, type LockTarget } from "@/components/files/LockModal";
@@ -70,6 +73,7 @@ import { HideModal } from "@/components/files/HideModal";
 import { FileInfoDialog, type InfoTarget } from "@/components/files/FileInfoDialog";
 import { OriginBadge } from "@/components/files/OriginBadge";
 import { LibraryGrid, KIND_ICON, type TileSize } from "@/components/files/LibraryGrid";
+import { watchDragEnd } from "@/lib/drag-end-watch";
 import {
   ALL_COLUMNS, libraryColumnsFor, loadSavedColumns, NAME_COL_MIN, CHECKBOX_COL, ACTIONS_COL, TABLE_COLUMNS_KEY,
   type ColumnKey, type FileRow, type FolderRow,
@@ -142,6 +146,35 @@ function loadSavedTileSize(): TileSize {
 // The library has neither, and a fresh [] every render would give every
 // memo, callback and effect keyed on them a new identity each time.
 const NO_FOLDERS: FolderRow[] = [];
+const NO_FILES: FileRow[] = [];
+
+/** A table row before it is measured: py-2 around a 28px thumbnail, plus the border. */
+const TABLE_ROW_ESTIMATE = 45;
+/** Card strips (windowed card view): the narrowest card, and the gap-3 between cards. */
+const CARD_MIN = 180;
+const CARD_GAP = 12;
+/** A folder card's height before it is measured, and a section label's. */
+const FOLDER_CARD_ESTIMATE = 114;
+const CARD_LABEL_ESTIMATE = 28;
+
+type CardRow =
+  | { type: "label"; which: "folders" | "files" }
+  | { type: "folders" | "files"; from: number };
+
+/** The windowed card view's rows: a label, then strips of `cols`, per section. */
+function buildCardRows(folderCount: number, fileCount: number, cols: number): CardRow[] {
+  const rows: CardRow[] = [];
+  const c = Math.max(1, cols);
+  if (folderCount > 0) {
+    rows.push({ type: "label", which: "folders" });
+    for (let i = 0; i < folderCount; i += c) rows.push({ type: "folders", from: i });
+  }
+  if (fileCount > 0) {
+    rows.push({ type: "label", which: "files" });
+    for (let i = 0; i < fileCount; i += c) rows.push({ type: "files", from: i });
+  }
+  return rows;
+}
 const NO_BREADCRUMBS: { id: string; name: string }[] = [];
 
 /** A folder row in the table while a drag-to-move hovers it. */
@@ -370,7 +403,11 @@ export function FileBrowserPage() {
       return api.get<FilesResponse>(`/api/files?${params}`);
     },
     enabled: !!active && !isLibraryView,
-    placeholderData: keepPreviousData,
+    // The previous listing stands in while the next one loads, but only
+    // inside one workspace (key index 1): across a switch the old
+    // workspace's rows would show, and be actionable, under the new one.
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === active?.id ? keepPreviousData(previousData) : undefined,
     // Shorter than the app-wide default on purpose. Every other cache only
     // changes when this window changes it; this listing can also change from
     // underneath - another device, or a teammate.
@@ -641,8 +678,8 @@ export function FileBrowserPage() {
   }, [t]);
 
   // One of the two feeds, chosen here so nothing below has to know which.
-  const allFolders = isLibraryView ? NO_FOLDERS : data?.folders ?? [];
-  const allFiles: FileRow[] = isLibraryView ? library.files : data?.files ?? [];
+  const allFolders = isLibraryView ? NO_FOLDERS : data?.folders ?? NO_FOLDERS;
+  const allFiles: FileRow[] = isLibraryView ? library.files : data?.files ?? NO_FILES;
   const breadcrumbs = isLibraryView ? NO_BREADCRUMBS : data?.breadcrumbs ?? [];
 
   // How many trailing folders stay on the trail before the middle collapses.
@@ -665,6 +702,10 @@ export function FileBrowserPage() {
   // refuses anyway, and offering a locked door is the defect being fixed.
   const canLock = isLibraryView ? library.canLock : data?.can_lock ?? false;
   const canHide = isLibraryView ? library.canHide : data?.can_hide ?? false;
+  // A thumbnail this device makes for a tile may be sent back to the server
+  // only for files the user can write to: never from the trash or from a
+  // folder shared to them view-only (the server is the authority either way).
+  const canUploadThumb = can("upload_files") && !showDeleted && (isLibraryView || data?.folder_view_only === false);
 
   /**
    * Whether Delete should be offered for one file, mirroring what
@@ -692,15 +733,67 @@ export function FileBrowserPage() {
 
   // Client-side chips - "shared" shows only files with share links, "favourites"
   // only starred files (both hide folders, like the web sidebar's views).
-  const folders = activeFilter === "shared" || activeFilter === "favourites" ? [] : allFolders;
-  const files =
-    activeFilter === "shared" ? allFiles.filter((f) => f.share_count > 0)
-    : activeFilter === "favourites" ? allFiles.filter((f) => favourites.has(f.id))
-    : allFiles;
+  //
+  // KNOWN LIMITATION: these filter only the page already loaded (100 rows), so
+  // a starred file on page 3 does not show under Favourites on page 1.
+  // GET /api/files accepts only the type tabs (TYPE_FILTERS in the API's
+  // listing repo); there is no server-side shared or favourites filter to ask
+  // for yet. Memoised so the arrays (and everything derived from them below)
+  // keep their identity between renders.
+  const folders = useMemo(
+    () => (activeFilter === "shared" || activeFilter === "favourites" ? [] : allFolders),
+    [activeFilter, allFolders],
+  );
+  const files = useMemo(
+    () =>
+      activeFilter === "shared" ? allFiles.filter((f) => f.share_count > 0)
+      : activeFilter === "favourites" ? allFiles.filter((f) => favourites.has(f.id))
+      : allFiles,
+    [activeFilter, allFiles, favourites],
+  );
   // Grids collapse a Live Photo's twin video under its still; the table keeps
   // the twin as a row right under the still. Counts and selection use `files`.
   const gridFiles = useMemo(() => collapseLiveTwins(files), [files]);
   const listFiles = useMemo(() => twinsUnderStills(files), [files]);
+
+  // ── Windowing for big folders (table and card views) ───────
+  // The listing returns every subfolder of a directory at once, so a folder
+  // with 10k subfolders used to mount 10k rows or cards. Past
+  // WINDOW_THRESHOLD items only what is near the viewport is mounted.
+  const [listScroller, setListScroller] = useState<HTMLDivElement | null>(null);
+  const [listWidth, setListWidth] = useState(0);
+  useEffect(() => {
+    if (!listScroller) return;
+    setListWidth(listScroller.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => setListWidth(entries[0].contentRect.width));
+    ro.observe(listScroller);
+    return () => ro.disconnect();
+  }, [listScroller]);
+  const tableCount = folders.length + listFiles.length;
+  const tableWin = useWindowedRows({
+    count: viewMode === "table" ? tableCount : 0,
+    scroller: listScroller,
+    estimate: () => TABLE_ROW_ESTIMATE,
+    getKey: (i) => (i < folders.length ? `d:${folders[i].id}` : `f:${listFiles[i - folders.length].id}`),
+  });
+  const cardCols = tileColumns(listWidth, CARD_MIN, CARD_GAP);
+  const cardRows = useMemo(() => buildCardRows(folders.length, gridFiles.length, cardCols), [folders.length, gridFiles.length, cardCols]);
+  const cardW = listWidth > 0 ? (listWidth - CARD_GAP * (cardCols - 1)) / cardCols : CARD_MIN;
+  const cardWin = useWindowedRows({
+    count: viewMode === "table" ? 0 : cardRows.length,
+    enabled: viewMode !== "table" && folders.length + gridFiles.length >= WINDOW_THRESHOLD,
+    scroller: listScroller,
+    estimate: (i) => {
+      const r = cardRows[i];
+      if (!r) return 0;
+      return r.type === "label" ? CARD_LABEL_ESTIMATE : r.type === "folders" ? FOLDER_CARD_ESTIMATE + CARD_GAP : Math.round((cardW * 2) / 3) + CARD_GAP;
+    },
+    getKey: (i) => {
+      const r = cardRows[i];
+      return r.type === "label" ? `label:${r.which}` : `${r.type}:${r.from}`;
+    },
+  });
 
   const selectableFiles = useMemo(
     () => files.filter((f) => f.lock_mode !== "full_lock" || unlockedFiles.has(f.id)),
@@ -811,11 +904,18 @@ export function FileBrowserPage() {
     return item.kind === "file" ? can("upload_files") : can("rename_folders");
   };
 
+  // The document-level end-of-drag watch (see lib/drag-end-watch.ts): in a
+  // windowed listing the source row can unmount mid-drag, and its own
+  // dragend never reaches React.
+  const stopDragWatch = useRef<(() => void) | null>(null);
   const endMoveDrag = () => {
+    stopDragWatch.current?.();
+    stopDragWatch.current = null;
     moveDragRef.current = null;
     setDropTarget(null);
     setCrumbsDragOpen(false);
   };
+  useEffect(() => () => stopDragWatch.current?.(), []);
 
   /** Props that make a row or tile a drag source. */
   const dragSourceProps = (item: { id: string; name: string; kind: "file" | "folder" }) => {
@@ -826,6 +926,8 @@ export function FileBrowserPage() {
         const { fileIds, folderIds, fromSelection } = dragItems(item, selected, selectedFolders);
         const payload: MovePayload = { fileIds, folderIds, name: item.name };
         moveDragRef.current = { payload, fromSelection };
+        stopDragWatch.current?.();
+        stopDragWatch.current = watchDragEnd(document, endMoveDrag);
         // A drag that starts on a thumbnail would otherwise also carry the
         // image (and could be dropped on the OS desktop as a file).
         e.dataTransfer.clearData();
@@ -1495,6 +1597,76 @@ export function FileBrowserPage() {
     CHECKBOX_COL + ACTIONS_COL + NAME_COL_MIN +
     visibleCols.reduce((sum, c) => sum + (c.width ?? 0), 0);
 
+  // One folder card and one file card, shared by the plain grid and the
+  // windowed strips below.
+  const renderFolderCard = (folder: FolderRow) => {
+    const isFolderSel = selectedFolders.has(folder.id);
+    return (
+      <div
+        key={folder.id}
+        className={`group relative cursor-pointer rounded-xl border p-4 transition-colors ${
+          dropTarget === folder.id ? "bg-[var(--color-primary)]/10 ring-2 ring-[var(--color-primary)]"
+          : `hover:bg-[var(--color-bg-secondary)] ${isFolderSel ? "ring-2 ring-[var(--color-primary)]" : ""}`
+        }`}
+        style={{ borderColor: dropTarget === folder.id ? "var(--color-primary)" : "var(--color-border)" }}
+        {...dragSourceProps({ id: folder.id, name: folder.name, kind: "folder" })}
+        {...dropTargetProps(folder.id, folder.name)}
+        onClick={(e) => { if (e.ctrlKey || e.metaKey) toggleSelectFolder(folder.id); else navigateToFolder(folder.id); }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY, item: { id: folder.id, name: folder.name, kind: "folder" } });
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={isFolderSel}
+          onChange={() => toggleSelectFolder(folder.id)}
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute inset-s-2 top-2 z-20 h-4 w-4 accent-[var(--color-primary)] transition-opacity ${isFolderSel || selectedFolders.size > 0 ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+        />
+        <span className="relative mb-3 inline-block">
+          <FolderIcon fileCount={folder.file_count} size={32} synced={!!(syncedFolderIds.has(folder.id) || folder.is_synced)} />
+          <OriginBadge origin={folder.origin} />
+        </span>
+        <p dir={ownDir} className="truncate text-sm font-medium" title={folder.name}>{folder.name}</p>
+        <p className="text-xs text-[var(--color-text-muted)]">{t("files.description.filecountItems", { fileCount: String(folder.file_count) })}</p>
+      </div>
+    );
+  };
+  const renderFileCard = (file: FileRow) => (
+    <FileCard
+      key={file.id}
+      file={file}
+      uploadThumb={canUploadThumb}
+      selected={selected.has(file.id)}
+      anySelected={selected.size > 0}
+      active={panel?.file.id === file.id}
+      isFavourite={favourites.has(file.id)}
+      dnd={dragSourceProps({ id: file.id, name: file.name, kind: "file" })}
+      onClick={(e) => {
+        if (e.ctrlKey || e.metaKey) toggleSelect(file.id);
+        else openFileWithLockCheck(file, "detail");
+      }}
+      onSelect={() => toggleSelect(file.id)}
+      onNameClick={() => openFileWithLockCheck(file, "view")}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setContextMenu({ x: e.clientX, y: e.clientY, item: { id: file.id, name: file.name, kind: "file" } });
+      }}
+      onFavourite={() => toggleFavourite(file.id)}
+      // A second, independent path to the same detail panel (and
+      // its live Delete button) - gate it the same way as the
+      // card's own onClick above, or the trash view stays only
+      // half read-only.
+      onComments={() => { if (showDeleted) toggleSelect(file.id); else setPanel({ file, tab: "comments" }); }}
+      onShare={() => setShareTarget({ target: { kind: "file", fileIds: [file.id] }, name: file.name })}
+      onMore={(e) => {
+        e.stopPropagation();
+        setContextMenu({ x: e.clientX, y: e.clientY, item: { id: file.id, name: file.name, kind: "file" } });
+      }}
+    />
+  );
+
   const ctxFile = contextMenu?.item.kind === "file" ? allFiles.find((f) => f.id === contextMenu.item.id) : undefined;
   const ctxFolder = contextMenu?.item.kind === "folder" ? allFolders.find((f) => f.id === contextMenu.item.id) : undefined;
 
@@ -1987,11 +2159,16 @@ export function FileBrowserPage() {
             selected={selected}
             favourites={favourites}
             unlockedFiles={unlockedFiles}
+            uploadThumbs={canUploadThumb}
             activeId={panel?.file.id ?? null}
             tileSize={tileSize}
             layout={libraryLayout}
             columns={activeColumns}
             onLoadMore={library.loadMore}
+            hasPrevious={library.hasPrevious}
+            isLoadingPrevious={library.isLoadingPrevious}
+            onLoadPrevious={library.loadPrevious}
+            viewKey={library.viewKey}
             onRetry={library.refresh}
             onUploadClick={() => navigate("/upload")}
             onOpen={(f) => openFileWithLockCheck(f, "view")}
@@ -2011,10 +2188,13 @@ export function FileBrowserPage() {
           ))}
         </div>
       ) : viewMode === "table" ? (
-        <div className="flex-1 overflow-auto" onContextMenu={openBlankMenu}>
+        <div ref={setListScroller} className="flex-1 overflow-auto" onContextMenu={openBlankMenu}>
           <table
             className="w-full table-fixed text-start text-sm"
             style={{ minWidth: tableMinWidth }}
+            // Windowed rows: the full count and each row's index (header = 1),
+            // since most rows are not in the DOM.
+            aria-rowcount={tableCount + 1}
           >
             {/* Explicit widths, so `table-fixed` honours them and Name absorbs
                 whatever is left. Without this the browser reflows every column
@@ -2028,7 +2208,7 @@ export function FileBrowserPage() {
               <col style={{ width: ACTIONS_COL }} />
             </colgroup>
             <thead>
-              <tr className="border-b text-xs text-[var(--color-text-muted)]" style={{ borderColor: "var(--color-border)" }}>
+              <tr aria-rowindex={1} className="border-b text-xs text-[var(--color-text-muted)]" style={{ borderColor: "var(--color-border)" }}>
                 <th className="w-8 py-2 ps-3 text-start">
                   <input
                     type="checkbox"
@@ -2073,10 +2253,19 @@ export function FileBrowserPage() {
                 <th className="w-10 py-2 text-start"></th>
               </tr>
             </thead>
-            <tbody>
-              {folders.map((folder) => (
+            <tbody ref={tableWin.boxRef}>
+              {/* Windowed past WINDOW_THRESHOLD rows: spacer rows stand in for
+                  everything above and below what is on screen. */}
+              {tableWin.padTop > 0 && <tr aria-hidden="true" style={{ height: tableWin.padTop }} />}
+              {tableWin.rows.map(({ index }) => {
+                if (index < folders.length) {
+                const folder = folders[index];
+                return (
                 <tr
                   key={folder.id}
+                  data-index={index}
+                  aria-rowindex={index + 2}
+                  ref={tableWin.measure}
                   className={`cursor-pointer border-b transition-colors ${dropTarget === folder.id ? ROW_DROP_ACTIVE : "hover:bg-[var(--color-bg-secondary)]"}`}
                   style={{ borderColor: "var(--color-border)" }}
                   {...dragSourceProps({ id: folder.id, name: folder.name, kind: "folder" })}
@@ -2135,13 +2324,17 @@ export function FileBrowserPage() {
                     </button>
                   </td>
                 </tr>
-              ))}
-              {listFiles.map((file) => {
+                );
+                }
+                const file = listFiles[index - folders.length];
                 const isSel = selected.has(file.id);
                 const isActive = panel?.file.id === file.id;
                 return (
                   <tr
                     key={file.id}
+                    data-index={index}
+                    aria-rowindex={index + 2}
+                    ref={tableWin.measure}
                     id={`file-${file.id}`}
                     className={`cursor-pointer border-b transition-colors ${isActive ? "bg-green-50" : isSel ? "bg-[var(--color-primary)]/5" : "hover:bg-[var(--color-bg-secondary)]"}`}
                     style={{ borderColor: "var(--color-border)" }}
@@ -2168,7 +2361,7 @@ export function FileBrowserPage() {
                         return (
                           <td key="name" className="py-2 pe-3">
                             <div className={`flex min-w-0 items-center gap-2.5 ${isLiveTwin(file) ? "ps-9" : ""}`}>
-                              <RowThumbnail fileId={file.id} fileName={file.name} />
+                              <RowThumbnail fileId={file.id} fileName={file.name} version={file.current_version ?? undefined} />
                               <span
                                 title={file.name}
                                 dir={ownDir}
@@ -2223,6 +2416,7 @@ export function FileBrowserPage() {
                   </tr>
                 );
               })}
+              {tableWin.padBottom > 0 && <tr aria-hidden="true" style={{ height: tableWin.padBottom }} />}
               {folders.length === 0 && files.length === 0 && (
                 <tr>
                   <td colSpan={visibleCols.length + 2} className="py-16 text-center text-sm text-[var(--color-text-muted)]">
@@ -2238,86 +2432,70 @@ export function FileBrowserPage() {
         </div>
       ) : (
         /* Card View */
-        <div className="flex-1 overflow-auto" onContextMenu={openBlankMenu}>
-          {folders.length > 0 && (
-            <div className="mb-5">
-              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.folders")}</p>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                {folders.map((folder) => {
-                  const isFolderSel = selectedFolders.has(folder.id);
+        <div ref={setListScroller} className="flex-1 overflow-auto" onContextMenu={openBlankMenu}>
+          {cardWin.windowed ? (
+            /* Windowed (a folder with WINDOW_THRESHOLD or more items): strips of
+               cardCols cards, only the ones near the viewport mounted. One list
+               across every strip (the strips and labels are presentational),
+               so assistive tech hears one set of folders + files with each
+               card's place in it, not a new list per strip. */
+            <div ref={cardWin.boxRef} role="list" style={{ paddingTop: cardWin.padTop, paddingBottom: cardWin.padBottom }}>
+              {cardWin.rows.map(({ index, key }) => {
+                const row = cardRows[index];
+                if (row.type === "label") {
                   return (
-                    <div
-                      key={folder.id}
-                      className={`group relative cursor-pointer rounded-xl border p-4 transition-colors ${
-                        dropTarget === folder.id ? "bg-[var(--color-primary)]/10 ring-2 ring-[var(--color-primary)]"
-                        : `hover:bg-[var(--color-bg-secondary)] ${isFolderSel ? "ring-2 ring-[var(--color-primary)]" : ""}`
-                      }`}
-                      style={{ borderColor: dropTarget === folder.id ? "var(--color-primary)" : "var(--color-border)" }}
-                      {...dragSourceProps({ id: folder.id, name: folder.name, kind: "folder" })}
-                      {...dropTargetProps(folder.id, folder.name)}
-                      onClick={(e) => { if (e.ctrlKey || e.metaKey) toggleSelectFolder(folder.id); else navigateToFolder(folder.id); }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setContextMenu({ x: e.clientX, y: e.clientY, item: { id: folder.id, name: folder.name, kind: "folder" } });
-                      }}
+                    <p
+                      key={key}
+                      data-index={index}
+                      ref={cardWin.measure}
+                      role="none"
+                      className={`pb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] ${row.which === "files" && folders.length > 0 ? "pt-2" : ""}`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={isFolderSel}
-                        onChange={() => toggleSelectFolder(folder.id)}
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute inset-s-2 top-2 z-20 h-4 w-4 accent-[var(--color-primary)] transition-all ${isFolderSel || selectedFolders.size > 0 ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                      />
-                      <span className="relative mb-3 inline-block">
-                        <FolderIcon fileCount={folder.file_count} size={32} synced={!!(syncedFolderIds.has(folder.id) || folder.is_synced)} />
-                        <OriginBadge origin={folder.origin} />
-                      </span>
-                      <p dir={ownDir} className="truncate text-sm font-medium" title={folder.name}>{folder.name}</p>
-                      <p className="text-xs text-[var(--color-text-muted)]">{t("files.description.filecountItems", { fileCount: String(folder.file_count) })}</p>
-                    </div>
+                      {row.which === "folders" ? t("common.label.folders") : t("common.label.files")}
+                    </p>
                   );
-                })}
-              </div>
+                }
+                return (
+                  <div
+                    key={key}
+                    data-index={index}
+                    ref={cardWin.measure}
+                    role="none"
+                    className="grid gap-3 pb-3"
+                    style={{ gridTemplateColumns: `repeat(${cardCols}, minmax(0, 1fr))` }}
+                  >
+                    {/* Each card's place in the whole set, since only a few
+                        strips are mounted; the wrapper takes no layout. */}
+                    {row.type === "folders"
+                      ? folders.slice(row.from, row.from + cardCols).map((f, k) => (
+                          <div key={f.id} role="listitem" aria-setsize={folders.length + gridFiles.length} aria-posinset={row.from + k + 1} className="contents">{renderFolderCard(f)}</div>
+                        ))
+                      : gridFiles.slice(row.from, row.from + cardCols).map((f, k) => (
+                          <div key={f.id} role="listitem" aria-setsize={folders.length + gridFiles.length} aria-posinset={folders.length + row.from + k + 1} className="contents">{renderFileCard(f)}</div>
+                        ))}
+                  </div>
+                );
+              })}
             </div>
-          )}
-          {files.length > 0 && (
-            <div>
-              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.files")}</p>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5">
-                {gridFiles.map((file) => (
-                  <FileCard
-                    key={file.id}
-                    file={file}
-                    selected={selected.has(file.id)}
-                    anySelected={selected.size > 0}
-                    active={panel?.file.id === file.id}
-                    isFavourite={favourites.has(file.id)}
-                    dnd={dragSourceProps({ id: file.id, name: file.name, kind: "file" })}
-                    onClick={(e) => {
-                      if (e.ctrlKey || e.metaKey) toggleSelect(file.id);
-                      else openFileWithLockCheck(file, "detail");
-                    }}
-                    onSelect={() => toggleSelect(file.id)}
-                    onNameClick={() => openFileWithLockCheck(file, "view")}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setContextMenu({ x: e.clientX, y: e.clientY, item: { id: file.id, name: file.name, kind: "file" } });
-                    }}
-                    onFavourite={() => toggleFavourite(file.id)}
-                    // A second, independent path to the same detail panel (and
-                    // its live Delete button) - gate it the same way as the
-                    // card's own onClick above, or the trash view stays only
-                    // half read-only.
-                    onComments={() => { if (showDeleted) toggleSelect(file.id); else setPanel({ file, tab: "comments" }); }}
-                    onShare={() => setShareTarget({ target: { kind: "file", fileIds: [file.id] }, name: file.name })}
-                    onMore={(e) => {
-                      e.stopPropagation();
-                      setContextMenu({ x: e.clientX, y: e.clientY, item: { id: file.id, name: file.name, kind: "file" } });
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
+          ) : (
+            <>
+              {folders.length > 0 && (
+                <div className="mb-5">
+                  <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.folders")}</p>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    {folders.map(renderFolderCard)}
+                  </div>
+                </div>
+              )}
+              {files.length > 0 && (
+                <div>
+                  <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.files")}</p>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5">
+                    {gridFiles.map(renderFileCard)}
+                  </div>
+                </div>
+              )}
+            </>
           )}
           {folders.length === 0 && files.length === 0 && (
             <div className="py-16 text-center text-sm text-[var(--color-text-muted)]">
@@ -2934,6 +3112,7 @@ export function FileBrowserPage() {
         open={!!shareTarget}
         target={shareTarget?.target ?? null}
         name={shareTarget?.name ?? ""}
+        workspaceId={active?.id ?? null}
         onClose={() => { setShareTarget(null); refresh(); }}
       />
       <LockModal
@@ -2975,6 +3154,7 @@ export function FileBrowserPage() {
       {viewerFile && (
         <FileViewer
           file={viewerFile}
+          unlockToken={unlockedFiles.get(viewerFile.id) ?? null}
           files={files}
           onClose={() => setViewerFile(null)}
           onNavigate={(f) => setViewerFile(f as FileRow)}
@@ -3016,11 +3196,12 @@ function Divider() {
 
 // ── Small row thumbnail (table view): preview if image, else icon ──
 
-function RowThumbnail({ fileId, fileName }: { fileId: string; fileName: string }) {
+function RowThumbnail({ fileId, fileName, version }: { fileId: string; fileName: string; version?: number }) {
   return (
     <FilePreviewImage
       fileId={fileId}
       fileName={fileName}
+      version={version}
       size={128}
       className="h-7 w-7 shrink-0 rounded bg-[var(--color-bg-tertiary)] object-cover"
       fallback={<FileIcon name={fileName} size={18} className="shrink-0" />}
@@ -3031,10 +3212,12 @@ function RowThumbnail({ fileId, fileName }: { fileId: string; fileName: string }
 // ── Web-style file card (grid view) ────────────────────────
 
 function FileCard({
-  file, selected, anySelected, active, isFavourite, dnd,
+  file, uploadThumb, selected, anySelected, active, isFavourite, dnd,
   onClick, onSelect, onNameClick, onContextMenu, onFavourite, onComments, onShare, onMore,
 }: {
   file: FileRow;
+  /** A locally made thumbnail may be uploaded for other devices. */
+  uploadThumb: boolean;
   /** Drag-to-move source props (draggable + handlers), or `{ draggable: false }`. */
   dnd?: Pick<React.HTMLAttributes<HTMLDivElement>, "draggable" | "onDragStart" | "onDragEnd">;
   selected: boolean;
@@ -3053,10 +3236,13 @@ function FileCard({
   const ownDir = useAutoDir();
   const t = useT();
   const ext = extOf(file.name).toUpperCase() || t("common.label.fileUppercase");
+  // Cards are 180-300px wide: 512 on HiDPI or a wide card, 256 otherwise
+  // (and always 256 on the low tier).
+  const thumbSize = gridThumbSize(240);
 
   return (
     <div
-      className={`group relative aspect-[3/2] cursor-pointer overflow-hidden rounded-xl transition-all hover:-translate-y-px hover:shadow-lg ${
+      className={`group relative aspect-[3/2] cursor-pointer overflow-hidden rounded-xl transition-[box-shadow,translate] hover:-translate-y-px hover:shadow-lg ${
         active ? "ring-2 ring-green-500" : selected ? "ring-2 ring-[var(--color-primary)]" : "ring-1 ring-black/10"
       }`}
       id={`file-${file.id}`}
@@ -3069,7 +3255,10 @@ function FileCard({
         <FilePreviewImage
           fileId={file.id}
           fileName={file.name}
-          size={512}
+          version={file.current_version ?? undefined}
+          size={thumbSize}
+          fileSize={file.size_bytes}
+          uploadThumb={uploadThumb && (!file.lock_mode || file.lock_mode === "none")}
           className="h-full w-full object-cover"
           fallback={
             <div
@@ -3096,29 +3285,29 @@ function FileCard({
           checked={selected}
           onChange={onSelect}
           onClick={(e) => e.stopPropagation()}
-          className={`absolute inset-s-2 top-2 z-20 h-4 w-4 accent-[var(--color-primary)] transition-all ${selected || anySelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+          className={`absolute inset-s-2 top-2 z-20 h-4 w-4 accent-[var(--color-primary)] transition-opacity ${selected || anySelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
         />
       )}
 
       {/* Top-right: lock (if any) + hidden (if any) + file-format pill */}
       <div className="absolute inset-e-2 top-2 z-10 flex items-center gap-1">
         {file.lock_mode !== "none" && (
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/60">
             <Lock size={12} className="text-white" />
           </span>
         )}
         {!!file.is_hidden && (
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/45 backdrop-blur-sm">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/60">
             <span title={hiddenTitle(file.hidden_mode)} className="inline-flex"><EyeOff size={12} className="text-white" /></span>
           </span>
         )}
-        <span className="rounded-full bg-black/45 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-white backdrop-blur-sm">{ext}</span>
+        <span className="rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-white">{ext}</span>
       </div>
 
       {/* Right vertical action rail */}
       <div className="absolute bottom-2 inset-e-2 z-20 flex flex-col gap-2 opacity-90 transition-opacity group-hover:opacity-100">
         <button
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 backdrop-blur-sm transition-colors hover:bg-black/55"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 transition-colors hover:bg-black/70"
           title={isFavourite ? t("files.accessibility.removeFromFavourites") : t("files.label.addToFavourites")}
           onClick={(e) => { e.stopPropagation(); onFavourite(); }}
         >
@@ -3126,7 +3315,7 @@ function FileCard({
         </button>
         {file.comment_count > 0 && (
           <button
-            className="relative flex h-8 w-8 items-center justify-center rounded-full bg-black/35 backdrop-blur-sm transition-colors hover:bg-black/55"
+            className="relative flex h-8 w-8 items-center justify-center rounded-full bg-black/55 transition-colors hover:bg-black/70"
             title={t("files.tooltip.commentOpen", { commentCount: file.comment_count })}
             onClick={(e) => { e.stopPropagation(); onComments(); }}
           >
@@ -3135,14 +3324,14 @@ function FileCard({
           </button>
         )}
         <button
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 backdrop-blur-sm transition-colors hover:bg-black/55"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 transition-colors hover:bg-black/70"
           title={file.share_count > 0 ? t("files.tooltip.sharedShareCountManage", { shareCount: String(file.share_count) }) : t("files.action.share")}
           onClick={(e) => { e.stopPropagation(); onShare(); }}
         >
           <Share2 size={16} className={file.share_count > 0 ? "text-green-400" : "text-white"} />
         </button>
         <button
-          className="flex h-7 w-7 items-center justify-center self-center rounded-full bg-white/10 backdrop-blur-sm transition-colors hover:bg-white/25"
+          className="flex h-7 w-7 items-center justify-center self-center rounded-full bg-black/40 transition-colors hover:bg-black/60"
           title={t("files.tooltip.more")}
           onClick={onMore}
         >
@@ -3154,7 +3343,7 @@ function FileCard({
       <div className="absolute inset-x-0 bottom-0 z-10 p-2.5 pe-12">
         <div className="flex min-w-0 items-center gap-1.5">
           <button
-            className="min-w-0 truncate text-start font-mono text-sm font-semibold text-white drop-shadow hover:underline"
+            className="min-w-0 truncate text-start font-mono text-sm font-semibold text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.6)] hover:underline"
             title={file.name}
             dir={ownDir}
             onClick={(e) => { e.stopPropagation(); onNameClick(); }}
@@ -3165,7 +3354,7 @@ function FileCard({
             <span className="shrink-0 rounded border border-white/30 px-1 font-mono text-[9px] text-white/80">{t("common.label.vVersion", { version: String(file.current_version) })}</span>
           )}
         </div>
-        <p className="truncate font-mono text-[11px] text-white/70 drop-shadow">
+        <p className="truncate font-mono text-[11px] text-white/70 [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
           <Part>{formatBytes(file.size_bytes)}</Part> · <Part>{formatDate(file.updated_at)}</Part>
         </p>
       </div>

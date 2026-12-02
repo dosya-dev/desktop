@@ -109,6 +109,8 @@ export interface MonthGroup {
   label: string;
   count: number;
   files: LibraryItem[];
+  /** Index of `files[0]` within the whole month; above 0 only when the page cap dropped the month's start. */
+  offset?: number;
 }
 
 export interface Library {
@@ -121,8 +123,31 @@ export interface Library {
   canHide: boolean;
 }
 
-export function mergeLibraryPages(pages: LibraryPage[]): Library {
-  const first = pages[0];
+/** What only the head page (no cursor) carries: totals and permissions. */
+export type LibraryHeadMeta = Pick<LibraryPage, "counts" | "total" | "can_lock" | "can_hide">;
+
+/** The head page's meta when it is among `pages`, else null. */
+export function libraryHeadMeta(pages: LibraryPage[]): LibraryHeadMeta | null {
+  const head = pages.find((p) => p.total !== undefined || p.counts !== undefined);
+  return head ? { counts: head.counts, total: head.total, can_lock: head.can_lock, can_hide: head.can_hide } : null;
+}
+
+/**
+ * Merge loaded pages into months. `headMeta` stands in for the head page once
+ * the page cap (maxPages) has dropped it from the front of the window: the
+ * totals and month counts only come with the head. `skippedBefore` is how
+ * many items the dropped pages held, so `loaded` stays the reader's position
+ * in the feed (and reaches `total` at the end) instead of the window's size.
+ *
+ * `order` is the feed's month order (taken_asc is the only ascending sort);
+ * with `skippedBefore` and the month counts it places the first month's
+ * window inside the whole month (`MonthGroup.offset`), so the grid can chunk
+ * rows from the month's real start.
+ */
+export function mergeLibraryPages(
+  pages: LibraryPage[], headMeta: LibraryHeadMeta | null = null, skippedBefore = 0, order: "desc" | "asc" = "desc",
+): Library {
+  const first = libraryHeadMeta(pages) ?? headMeta ?? pages[0];
   const counts = first?.counts ?? {};
   const months: MonthGroup[] = [];
   const files: LibraryItem[] = [];
@@ -138,14 +163,59 @@ export function mergeLibraryPages(pages: LibraryPage[]): Library {
     }
   }
   const lastPage = pages[pages.length - 1];
+  const hasMore = !!lastPage && lastPage.next_cursor != null;
+  if (months.length > 0 && skippedBefore > 0) {
+    months[0].offset = firstMonthOffset(months, counts, Math.floor(skippedBefore), hasMore, order);
+  }
   return {
     months, files,
     total: first?.total ?? 0,
-    loaded: files.length,
-    hasMore: !!lastPage && lastPage.next_cursor != null,
+    loaded: Math.max(0, skippedBefore) + files.length,
+    hasMore,
     canLock: first?.can_lock ?? false,
     canHide: first?.can_hide ?? false,
   };
+}
+
+/**
+ * Where the window's first file sits inside its month, when the window starts
+ * `skipped` files into the feed. Two exact routes, tried in order:
+ *  - the month ENDS inside the window (another month follows it, or the feed
+ *    ends): its start is its count minus the files the window holds;
+ *  - otherwise the month runs past both ends of the window: the months before
+ *    it in feed order hold `sum` files, so it starts `skipped - sum` in.
+ * Without counts the feed position itself is the fallback: still a fixed
+ * origin, so row boundaries stay put while pages come and go.
+ */
+function firstMonthOffset(
+  months: MonthGroup[], counts: Record<string, number>, skipped: number, hasMore: boolean, order: "desc" | "asc",
+): number {
+  const m = months[0];
+  const known = counts[m.key] !== undefined;
+  let offset: number;
+  if (known && (months.length > 1 || !hasMore)) {
+    offset = m.count - m.files.length;
+  } else if (known) {
+    let before = 0;
+    for (const [key, n] of Object.entries(counts)) {
+      if (order === "desc" ? key > m.key : key < m.key) before += n;
+    }
+    offset = skipped - before;
+  } else {
+    offset = skipped;
+  }
+  return Math.min(skipped, Math.max(0, offset));
+}
+
+/** Pages before a library cursor: each page param links to the one before it. */
+export function cursorDepth(cursor: { prev: unknown } | null | undefined): number {
+  let n = 0;
+  let c = cursor as { prev: unknown } | null | undefined;
+  while (c && c.prev) {
+    n++;
+    c = c.prev as { prev: unknown };
+  }
+  return n;
 }
 
 /** "Jun 15, 2024" - the hover caption under a tile. */

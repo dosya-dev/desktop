@@ -8,6 +8,7 @@ import { api, apiBase, ApiError } from "./api-client";
 import { isSessionLossResponse, sessionLoss } from "./session-loss";
 import { tl } from "./locale-state";
 import { trackUpload } from "./analytics";
+import { currentBudget } from "./resource-budget";
 import {
   cancelledError,
   type HttpResult,
@@ -56,6 +57,7 @@ function xhrPut(opts: PutOptions): Promise<HttpResult> {
 }
 
 export const uploadTransport: Transport = {
+  partConcurrency: () => currentBudget().uploadPartConcurrency,
   async init(body) {
     try {
       return await api.post<InitResponse>("/api/upload/init", body);

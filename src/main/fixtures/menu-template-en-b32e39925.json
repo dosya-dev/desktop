@@ -511,6 +511,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      }
     ]
    }
@@ -1088,6 +1095,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      }
     ]
    }
@@ -1660,6 +1674,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      }
     ]
    }
@@ -2129,6 +2150,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      },
      {
       "type": "separator"
@@ -2678,6 +2706,13 @@
       "accelerator": "CmdOrCtrl+Shift+B"
      },
      {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
+     },
+     {
       "type": "separator"
      },
      {
@@ -3221,6 +3256,13 @@
       "accelerator": "CmdOrCtrl+Shift+B"
      },
      {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
+     },
+     {
       "type": "separator"
      },
      {
@@ -3705,6 +3747,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      },
      {
       "type": "separator"
@@ -4254,6 +4303,13 @@
       "accelerator": "CmdOrCtrl+Shift+B"
      },
      {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
+     },
+     {
       "type": "separator"
      },
      {
@@ -4797,6 +4853,13 @@
       "accelerator": "CmdOrCtrl+Shift+B"
      },
      {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
+     },
+     {
       "type": "separator"
      },
      {
@@ -5326,6 +5389,13 @@
        "id": "report-problem"
       },
       "accelerator": "CmdOrCtrl+Shift+B"
+     },
+     {
+      "label": "Send Feedback…",
+      "action": {
+       "kind": "simple",
+       "id": "send-feedback"
+      }
      }
     ]
    }

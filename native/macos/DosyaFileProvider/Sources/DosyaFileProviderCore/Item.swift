@@ -65,6 +65,71 @@ enum WorkspaceAnchors {
   }
 }
 
+/// Files and folders this process built recently, so macOS asking for an item
+/// it was just handed is answered without a request per item. Without it a
+/// photo library meant one GET /api/files/:id per file, dozens a second, each
+/// also written to disk by the URL cache.
+///
+/// Short-lived and bounded on purpose: anything the server changes reaches the
+/// extension through the next poll, which rebuilds (and so replaces) the item,
+/// and a delete forgets it. Workspaces and the root are cheap and never stored.
+enum KnownItems {
+  static let lifetime: TimeInterval = 300
+  static let capacity = 20_000
+
+  private static let lock = NSLock()
+  private static var items: [String: (item: Item, at: Date)] = [:]
+
+  static func remember(_ item: Item, now: Date = Date()) {
+    lock.lock()
+    defer { lock.unlock() }
+    if items.count >= capacity {
+      items = items.filter { now.timeIntervalSince($0.value.at) < lifetime }
+      if items.count >= capacity { items.removeAll(keepingCapacity: true) }
+    }
+    items[item.itemIdentifier.rawValue] = (item, now)
+  }
+
+  /// What an enumeration just handed macOS. Only those: a lookup's answer
+  /// comes from GET /api/files/:id, whose raw dates differ from the feed's for
+  /// imported files, and storing it would overwrite the version macOS holds.
+  static func remember(_ reported: [NSFileProviderItem], now: Date = Date()) {
+    for case let item as Item in reported where ItemRef(item.itemIdentifier).map(isStored) ?? false {
+      remember(item, now: now)
+    }
+  }
+
+  private static func isStored(_ ref: ItemRef) -> Bool {
+    switch ref {
+    case .file, .folder: return true
+    case .root, .workspace: return false
+    }
+  }
+
+  static func recent(_ identifier: NSFileProviderItemIdentifier, now: Date = Date()) -> Item? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let entry = items[identifier.rawValue] else { return nil }
+    guard now.timeIntervalSince(entry.at) < lifetime else {
+      items[identifier.rawValue] = nil
+      return nil
+    }
+    return entry.item
+  }
+
+  static func forget(_ identifiers: [NSFileProviderItemIdentifier]) {
+    lock.lock()
+    defer { lock.unlock() }
+    for identifier in identifiers { items[identifier.rawValue] = nil }
+  }
+
+  static func forgetAll() {
+    lock.lock()
+    defer { lock.unlock() }
+    items.removeAll()
+  }
+}
+
 /// Folders under a view-only or full lock are left out, matching the sync feed,
 /// which drops their whole subtree: Finder cannot prompt for the passphrase.
 /// A file's OWN lock is not filtered - the sync feed does not report it, and an
@@ -82,7 +147,6 @@ final class Item: NSObject, NSFileProviderItem {
   let contentType: UTType
   let capabilities: NSFileProviderItemCapabilities
   let documentSize: NSNumber?
-  let creationDate: Date?
   let contentModificationDate: Date?
   let itemVersion: NSFileProviderItemVersion
 
@@ -93,7 +157,6 @@ final class Item: NSObject, NSFileProviderItem {
     contentType: UTType,
     capabilities: NSFileProviderItemCapabilities,
     size: Int64? = nil,
-    created: Double? = nil,
     modified: Double? = nil,
     contentVersion: String,
     metadataVersion: String
@@ -104,8 +167,7 @@ final class Item: NSObject, NSFileProviderItem {
     self.contentType = contentType
     self.capabilities = capabilities
     documentSize = size.map { NSNumber(value: $0) }
-    creationDate = created.map { Date(timeIntervalSince1970: $0) }
-    contentModificationDate = (modified ?? created).map { Date(timeIntervalSince1970: $0) }
+    contentModificationDate = modified.map { Date(timeIntervalSince1970: $0) }
     itemVersion = NSFileProviderItemVersion(
       contentVersion: Data(contentVersion.utf8),
       metadataVersion: Data(metadataVersion.utf8)
@@ -123,15 +185,15 @@ final class Item: NSObject, NSFileProviderItem {
   static func workspace(_ ws: WorkspaceDTO) -> Item {
     Item(ref: .workspace(ws.id), parent: .root, filename: ws.name, contentType: .folder,
          capabilities: [.allowsContentEnumerating, .allowsReading, .allowsAddingSubItems],
-         created: ws.created_at,
          contentVersion: "ws", metadataVersion: ws.name)
   }
 
-  static func folder(id: String, name: String, parent: ItemRef, created: Double?) -> Item {
+  /// No dates: the sync feed carries none for folders, so a date from the
+  /// listing or a lookup would read as a remote change on every poll.
+  static func folder(id: String, name: String, parent: ItemRef) -> Item {
     Item(ref: .folder(id), parent: parent, filename: name, contentType: .folder,
          capabilities: [.allowsContentEnumerating, .allowsReading, .allowsAddingSubItems,
                         .allowsRenaming, .allowsReparenting, .allowsDeleting],
-         created: created,
          // Name and parent only: the listing and the sync feed both carry them,
          // so an item seen through either reads as the same version.
          contentVersion: "folder", metadataVersion: "\(name)|\(parent.identifier.rawValue)")
@@ -146,7 +208,16 @@ final class Item: NSObject, NSFileProviderItem {
     return Item(ref: .file(f.id), parent: parent, filename: f.name, contentType: type,
                 capabilities: [.allowsReading, .allowsWriting, .allowsRenaming,
                                .allowsReparenting, .allowsDeleting],
-                size: size, created: f.created_at, modified: f.updated_at,
+                // The same dates from every source, or macOS reads the gap as
+                // a remote change: it rewrites the item, looks it up again and
+                // gets the other answer back, for every file, on every wake.
+                // No creation date at all, not even nil: the sync feed sends
+                // none, and leaving the property out makes macOS treat the field
+                // as unsupported instead of comparing it. The
+                // modified date is the display one (the original date of an
+                // imported file): the listing sends it as updated_at, the sync
+                // feed as source_modified_at beside the raw updated_at.
+                size: size, modified: f.source_modified_at ?? f.updated_at,
                 contentVersion: "\(version)|\(size)",
                 // No timestamp: the listing reports a display time (source
                 // modified time when known) and the sync feed the raw row time,

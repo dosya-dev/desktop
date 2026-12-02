@@ -35,6 +35,8 @@ import { personasPhotoRows, type PhotoRow } from "@/lib/personas-device/engine-h
 import type { ReadyStatus } from "@/lib/personas-progress";
 import { richText } from "@/lib/rich-text";
 import { useExitPresence } from "@/lib/use-exit-presence";
+import { scrollParentOf, useWindowedRows, WINDOW_THRESHOLD } from "@/lib/use-windowed-rows";
+import { tileColumns } from "@/lib/library-window";
 import { FaceAvatar } from "./FaceAvatar";
 import { MergeDialog } from "./MergeDialog";
 import { PersonaNameField } from "./NameField";
@@ -42,6 +44,11 @@ import { BORDER, DANGER_BUTTON, OUTLINE_BUTTON, SMALL } from "./ui";
 
 /** Photos per "Load more". */
 const PAGE = 60;
+/** The grid's minmax(8rem,1fr) and gap-1.5, as numbers the windowed rows can use. */
+const TILE_MIN = 128;
+const TILE_GAP = 6;
+/** A month heading: mt-8 (32) + the line (20) + mb-3 (12). */
+const MONTH_HEADING_H = 64;
 /** The engine's largest page. */
 const ENGINE_PAGE_MAX = 500;
 
@@ -146,6 +153,43 @@ export function PersonaView({ wsId, personaId, engine, status }: {
     }
     return out;
   }, [photos]);
+
+  // A person can be in thousands of photos, and "Load more" only ever adds.
+  // Past WINDOW_THRESHOLD photos the grid becomes rows (a month heading, then
+  // strips of tiles sized from the grid's width) and only the rows near the
+  // viewport are mounted, in the page's own scroller.
+  const [gridHost, setGridHost] = useState<HTMLDivElement | null>(null);
+  const [gridScroller, setGridScroller] = useState<HTMLElement | null>(null);
+  const [gridWidth, setGridWidth] = useState(0);
+  useEffect(() => {
+    if (!gridHost) return;
+    setGridScroller(scrollParentOf(gridHost));
+    setGridWidth(gridHost.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => setGridWidth(entries[0].contentRect.width));
+    ro.observe(gridHost);
+    return () => ro.disconnect();
+  }, [gridHost]);
+  const gridCols = tileColumns(gridWidth, TILE_MIN, TILE_GAP);
+  const gridRows = useMemo(() => {
+    const out: ({ type: "month"; m: number } | { type: "strip"; m: number; from: number })[] = [];
+    months.forEach((month, m) => {
+      out.push({ type: "month", m });
+      for (let i = 0; i < month.photos.length; i += gridCols) out.push({ type: "strip", m, from: i });
+    });
+    return out;
+  }, [months, gridCols]);
+  const tileH = gridWidth > 0 ? (gridWidth - TILE_GAP * (gridCols - 1)) / gridCols : TILE_MIN;
+  const gridWin = useWindowedRows({
+    count: gridRows.length,
+    enabled: photos.length >= WINDOW_THRESHOLD,
+    scroller: gridScroller,
+    estimate: (i) => (gridRows[i]?.type === "month" ? MONTH_HEADING_H : Math.round(tileH) + TILE_GAP),
+    getKey: (i) => {
+      const r = gridRows[i];
+      return r.type === "month" ? `m:${months[r.m].key}` : `s:${months[r.m].key}:${r.from}`;
+    },
+  });
 
   // The Remove dialog behaves like the other dialogs: Escape closes it (not
   // while the removal is running), Cancel takes focus when it opens, and
@@ -277,7 +321,49 @@ export function PersonaView({ wsId, personaId, engine, status }: {
       )}
       {rows && photos.length === 0 && <p className="mt-8 text-sm text-[var(--color-text-secondary)]">{t("personas.description.noPhotosToShow")}</p>}
 
-      {months.map((m) => (
+      <div ref={setGridHost}>
+      {gridWin.windowed ? (
+        <div ref={gridWin.boxRef} style={{ paddingTop: gridWin.padTop, paddingBottom: gridWin.padBottom }}>
+          {gridWin.rows.map(({ index, key }) => {
+            const r = gridRows[index];
+            const m = months[r.m];
+            if (r.type === "month") {
+              return (
+                <h2 key={key} data-index={index} ref={gridWin.measure} id={`month-${m.key}`} className="pb-3 pt-8 text-sm font-semibold">
+                  {m.label}<span className="font-normal text-[var(--color-text-muted)]"> · {m.photos.length.toLocaleString(intlLocale("en"))}</span>
+                </h2>
+              );
+            }
+            return (
+              <ul
+                key={key}
+                data-index={index}
+                ref={gridWin.measure}
+                // A label, not aria-labelledby: the month heading is a row of
+                // its own and unmounts once it scrolls out of the window.
+                aria-label={m.label}
+                className="grid gap-1.5 pb-1.5"
+                style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}
+              >
+                {m.photos.slice(r.from, r.from + gridCols).map((p, k) => (
+                  <PhotoTile
+                    key={p.file.id}
+                    setSize={m.photos.length}
+                    posInSet={r.from + k + 1}
+                    file={p.file}
+                    personaName={name}
+                    picking={pickingCover}
+                    onOpen={() => (pickingCover ? void makeCover(p) : setViewing(toViewerFile(p.file)))}
+                    onNotThis={() => void notThis(p)}
+                    onCover={() => void makeCover(p)}
+                    onShowInFolder={() => navigate(showInFolderHref(p.file))}
+                  />
+                ))}
+              </ul>
+            );
+          })}
+        </div>
+      ) : months.map((m) => (
         <section key={m.key} aria-labelledby={`month-${m.key}`} className="mt-8">
           <h2 id={`month-${m.key}`} className="mb-3 text-sm font-semibold">
             {m.label}<span className="font-normal text-[var(--color-text-muted)]"> · {m.photos.length.toLocaleString(intlLocale("en"))}</span>
@@ -298,6 +384,7 @@ export function PersonaView({ wsId, personaId, engine, status }: {
           </ul>
         </section>
       ))}
+      </div>
 
       {page.more && (
         <div className="mt-6 flex justify-center">
@@ -362,7 +449,10 @@ function BackLink() {
   );
 }
 
-function PhotoTile({ file, personaName, picking, onOpen, onNotThis, onCover, onShowInFolder }: {
+function PhotoTile({ file, personaName, picking, onOpen, onNotThis, onCover, onShowInFolder, setSize, posInSet }: {
+  /** The tile's place in its month, for a windowed grid where most tiles are not mounted. */
+  setSize?: number;
+  posInSet?: number;
   file: PhotoRow;
   personaName: string | null;
   picking: boolean;
@@ -377,7 +467,7 @@ function PhotoTile({ file, personaName, picking, onOpen, onNotThis, onCover, onS
     // The tile itself must not clip: the photo menu hangs off it (absolutely
     // positioned, 160 px or wider in German) and would lose its start side
     // and last item under an overflow-hidden tile. The image button clips.
-    <li className="group relative aspect-square">
+    <li className="group relative aspect-square" aria-setsize={setSize} aria-posinset={posInSet}>
       <button
         type="button"
         onClick={onOpen}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildUploadTree, visibleRows, type UploadTreeNode, type UploadLeaf } from "./upload-tree.ts";
+import { buildUploadTree, visibleRows, countRows, type UploadTreeNode, type UploadLeaf } from "./upload-tree.ts";
 
 /**
  * Run with `npm run test:unit` in apps/desktop - Node's own test runner.
@@ -82,6 +82,8 @@ test("visibleRows walks the tree depth-first and hides the contents of closed fo
     open.map((r) => `${r.depth}:${r.node.kind === "folder" ? r.node.name : r.node.item.id}`),
     ["0:X", "1:Y", "2:b", "1:a", "0:c"],
   );
+  // Each row's place among its siblings, for aria-setsize / aria-posinset.
+  assert.deepEqual(open.map((r) => `${r.posInSet}/${r.setSize}`), ["1/2", "1/2", "1/1", "2/2", "2/2"]);
   const closed = visibleRows(tree, (f) => f.path !== "X/Y");
   assert.deepEqual(
     closed.map((r) => (r.node.kind === "folder" ? r.node.name : r.node.item.id)),
@@ -91,4 +93,11 @@ test("visibleRows walks the tree depth-first and hides the contents of closed fo
 
 test("an empty queue is an empty tree", () => {
   assert.deepEqual(buildUploadTree([], leaf), []);
+});
+
+test("countRows counts every row of the fully open tree without building them", () => {
+  const leaf = (path: string): UploadLeaf => ({ path, size: 1, bytesDone: 0, state: "pending" });
+  const items = ["", "A", "A/B", "A/B", "C"].map((p, i) => ({ id: String(i), p }));
+  const tree = buildUploadTree(items, (i) => leaf(i.p));
+  assert.equal(countRows(tree), visibleRows(tree, () => true).length);
 });

@@ -12,7 +12,7 @@ test.describe("Login Page", () => {
 
     // Submit button
     await expect(
-      appPage.getByRole("button", { name: "Sign in" }),
+      appPage.getByRole("button", { name: "Sign in", exact: true }),
     ).toBeVisible();
 
     // OAuth buttons
@@ -46,7 +46,7 @@ test.describe("Login Page", () => {
 
     // Sign in button should be enabled
     await expect(
-      appPage.getByRole("button", { name: "Sign in" }),
+      appPage.getByRole("button", { name: "Sign in", exact: true }),
     ).toBeEnabled();
   });
 
@@ -55,7 +55,7 @@ test.describe("Login Page", () => {
 
     await appPage.getByPlaceholder("you@example.com").fill("test@dosya.dev");
     await appPage.getByPlaceholder("Enter your password").fill("Secure1!");
-    await appPage.getByRole("button", { name: "Sign in" }).click();
+    await appPage.getByRole("button", { name: "Sign in", exact: true }).click();
 
     // Should show "Signing in..." while loading
     await expect(
@@ -95,7 +95,7 @@ test.describe("Login Page", () => {
     await navigateTo(appPage, "/login");
     await appPage.getByPlaceholder("you@example.com").fill("test@dosya.dev");
     await appPage.getByPlaceholder("Enter your password").fill("SecurePass1!");
-    await appPage.getByRole("button", { name: "Sign in" }).click();
+    await appPage.getByRole("button", { name: "Sign in", exact: true }).click();
 
     await appPage.waitForFunction(
       () => window.location.hash.includes("/dashboard"),

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import maplibregl from 'maplibre-gl';
+// Loaded with this lazy page, not globally from styles/index.css.
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { Protocol } from 'pmtiles';
 import { MapPin as MapPinIcon, Loader2 } from 'lucide-react';
 import { useWorkspace } from "@/lib/workspace-context";

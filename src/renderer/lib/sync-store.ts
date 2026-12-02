@@ -1,13 +1,13 @@
 import { create } from "zustand";
 import { queryClient } from "./query-client";
-import { LIBRARY_QUERY_ROOT } from "./library-request";
+import { refreshLibraryAfterSync } from "./use-library";
 import { syncJustSettled } from "./sync-settled";
 import { syncSummaryKey, syncPairCardsKey } from "./sync-summary";
 import type { SyncPairStatus } from "../../main/sync/types";
 
 /** Mirrors SyncNotice in src/main/sync/types.ts. */
 export interface SyncNotice {
-  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held";
+  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash";
   message: string;
 }
 
@@ -149,7 +149,8 @@ export const useSyncStore = create<SyncStore>((set) => ({
           // Same gap for the library view (photos, videos, documents): a file pulled
           // down by sync is in no folder listing the user is looking at, but it is in
           // this one.
-          void queryClient.invalidateQueries({ queryKey: [LIBRARY_QUERY_ROOT] });
+          // The head page alone, not every loaded page (see refreshLibraryAfterSync).
+          void refreshLibraryAfterSync(queryClient);
           void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
         }
         set({ status: s, loadFailed: false });

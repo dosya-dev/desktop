@@ -406,3 +406,39 @@ test("planning twice over the same inputs returns identical ops", () => {
   };
   assert.deepEqual(plan(inputs), plan(inputs));
 });
+
+// ── Final review 2026-11-28: mtime 0 is a real date, not only the sentinel ──
+// A file dated 1970-01-01 (touch -d @0, SOURCE_DATE_EPOCH=0 builds, archive
+// exports) is recorded with localMtimeMs 0 and onDisk. It must behave like
+// any synced file: its deletion is planned, a same-size edit is seen (and
+// handed to the hash check), and it is never re-downloaded as "not yet here".
+
+test("a synced 1970 file (mtime 0, onDisk): deleted locally plans delete-remote", () => {
+  const record = baseRecord({ localMtimeMs: 0, onDisk: true });
+  const twoWay = run({
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+    base: makeBase([record]),
+  });
+  assert.deepEqual(twoWay, [{ kind: "delete-remote", remoteId: "f_1", relPath: "a.txt" }]);
+  const push = run({ remote: null, base: makeBase([record]) });
+  assert.deepEqual(push, [{ kind: "delete-remote", remoteId: "f_1", relPath: "a.txt" }]);
+});
+
+test("a synced 1970 file edited at the same size goes to the content check", () => {
+  const ops = run({
+    remote: null,
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1_700_000_000_000 }]),
+    base: makeBase([baseRecord({ localMtimeMs: 0, onDisk: true })]),
+  });
+  assert.deepEqual(kinds(ops), ["check-content"]);
+});
+
+test("an adopted row (mtime 0, no onDisk) is still never a deletion", () => {
+  const adopted = baseRecord({ localMtimeMs: 0 });
+  const twoWay = run({
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+    base: makeBase([adopted]),
+  });
+  assert.deepEqual(kinds(twoWay), ["download-new"]);
+  assert.deepEqual(run({ remote: null, base: makeBase([adopted]) }), []);
+});

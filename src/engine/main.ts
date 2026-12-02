@@ -16,9 +16,11 @@
  * that is the first thing to check if the child dies immediately.
  */
 import * as Sentry from "@sentry/electron/utility";
+import { getHeapStatistics } from "v8";
 import { scrubEvent } from "../main/telemetry-config";
 import { SyncEngine } from "../main/sync";
 import { setSyncDataDir } from "../main/sync/config";
+import { sanitizeBudget } from "../main/resource-budget";
 import { createParentEnv, type HostCall } from "./parent-env";
 import {
   isParentToChild,
@@ -100,12 +102,13 @@ function buildHandlers(e: SyncEngine): Record<EngineRpcMethod, (args: unknown[])
     clearFileErrors: (a) => e.clearFileErrors(a[0] as string),
     confirmPendingDeletion: (a) => e.confirmPendingDeletion(a[0] as string),
     dismissPendingDeletion: (a) => e.dismissPendingDeletion(a[0] as string),
+    setResourceBudget: (a) => e.setResourceBudget(sanitizeBudget(a[0])),
   };
 }
 
 let handlers: Record<EngineRpcMethod, (args: unknown[]) => unknown> | null = null;
 
-function init(apiBase: string, userDataDir: string, isDev: boolean): void {
+function init(apiBase: string, userDataDir: string, isDev: boolean, budget: unknown): void {
   if (engine) return; // a duplicate init would open a second index on the same file
 
   // Must happen before anything touches a path: config.ts still has an
@@ -116,6 +119,11 @@ function init(apiBase: string, userDataDir: string, isDev: boolean): void {
   const env = createParentEnv(callHost, { userDataDir, isDev });
   engine = new SyncEngine(apiBase, env);
   handlers = buildHandlers(engine);
+  if (budget !== undefined) engine.setResourceBudget(sanitizeBudget(budget));
+  // The heap ceiling main forked us with (--js-flags), as V8 sees
+  // it. One line per engine start: proof the flag took, and the number an
+  // out-of-memory exit is measured against.
+  console.log(`[sync-engine] heap limit ${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)} MB`);
 
   engine.on("status-changed", (data) => post({ t: "event", name: "status-changed", data }));
   engine.on("conflict-detected", (data) => post({ t: "event", name: "conflict-detected", data }));
@@ -142,7 +150,7 @@ parentPort.on("message", (e) => {
 
   switch (msg.t) {
     case "init":
-      init(msg.apiBase, msg.userDataDir, msg.isDev);
+      init(msg.apiBase, msg.userDataDir, msg.isDev, msg.budget);
       return;
 
     case "rpc": {

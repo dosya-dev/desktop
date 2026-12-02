@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { SyncEngine } from "./index";
 import { NULL_ENV } from "./env-provider";
 import { EMPTY_PAIR_STATE, type SyncPair } from "./types";
+import { SyncIndex } from "./index-db";
 
 describe("initial reconcile refuses a truncated listing", () => {
   let base: string;
@@ -20,7 +21,8 @@ describe("initial reconcile refuses a truncated listing", () => {
     root = join(base, "root");
     await mkdir(root);
   });
-  afterEach(async () => { await rm(base, { recursive: true, force: true }); });
+  let real: SyncIndex | null = null;
+  afterEach(async () => { real?.close(); real = null; await rm(base, { recursive: true, force: true }); });
 
   async function fixture(tracked: boolean) {
     const abs = join(root, "keep.txt");
@@ -61,7 +63,14 @@ describe("initial reconcile refuses a truncated listing", () => {
     };
     const engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: join(base, "appdata") }) as any;
     engine.started = true;
-    Object.defineProperty(engine, "index", { value: index });
+    // The base rows are the fake's; anything else (the streamed seed listing
+    // pre-population writes to disk) goes to a real index.
+    real = SyncIndex.open(join(base, "index.db"));
+    const backing = real;
+    const proxied = new Proxy(index, {
+      get: (t: any, k) => (k in t ? t[k] : typeof (backing as any)[k] === "function" ? (backing as any)[k].bind(backing) : (backing as any)[k]),
+    });
+    Object.defineProperty(engine, "index", { value: proxied });
     engine.client = client;
     engine.emitStatus = () => {};
     engine.putPairMeta = vi.fn();
@@ -112,8 +121,9 @@ describe("initial reconcile refuses a truncated listing", () => {
     engine.putFile = SyncEngine.prototype["putFile" as keyof SyncEngine];
     engine.putFolder = SyncEngine.prototype["putFolder" as keyof SyncEngine];
     const depthAtWrite: number[] = [];
-    index.upsertFile.mockImplementation(() => { depthAtWrite.push(index.txDepth); });
-    index.upsertFolder.mockImplementation(() => { depthAtWrite.push(index.txDepth); });
+    const txAtWrite = new Set<number>();
+    index.upsertFile.mockImplementation(() => { depthAtWrite.push(index.txDepth); txAtWrite.add(index.transactions); });
+    index.upsertFolder.mockImplementation(() => { depthAtWrite.push(index.txDepth); txAtWrite.add(index.transactions); });
     const file = (id: string) => ({
       id, name: `${id}.txt`, folder_id: "sub", size_bytes: 1, mime_type: "text/plain", extension: "txt",
       region: "auto", updated_at: 1, current_version: 1,
@@ -123,10 +133,13 @@ describe("initial reconcile refuses a truncated listing", () => {
       folders: [{ id: "sub", name: "sub", parent_id: "root-folder", file_count: 3 }],
       deleted: { files: [], folders: [] }, truncated: false,
     }) as any);
+    // Streamed through a temporary on-disk listing; nothing is held or returned.
     const snapshot = await engine.prePopulateStateFromRemote(rt);
-    expect(snapshot?.files.size).toBe(3);
+    expect(snapshot).toBeNull();
     expect(depthAtWrite.length).toBe(4);
     expect(depthAtWrite.every((d) => d > 0)).toBe(true);
-    expect(index.transactions).toBe(1);
+    // Every base row in the same (one) transaction; the temporary listing's
+    // own writes are separate and are not base rows.
+    expect(txAtWrite.size).toBe(1);
   });
 });

@@ -109,7 +109,8 @@ export type SimpleActionId =
   | "sync-resume"
   | "shortcuts"
   | "open-log-folder"
-  | "report-problem";
+  | "report-problem"
+  | "send-feedback";
 
 export type MenuAction =
   | { kind: "simple"; id: SimpleActionId }
@@ -389,6 +390,7 @@ function helpMenu(ctx: MenuContext): TemplateItem {
       SEP,
       simple(t("menus.action.openLogFolder"), "open-log-folder"),
       simple(t("menus.action.reportAProblem"), "report-problem", { accelerator: "CmdOrCtrl+Shift+B" }),
+      simple(t("menus.action.sendFeedback"), "send-feedback"),
       ...(mac ? [] : [SEP, ...(update ? [update] : []), simple(t("about.window.aboutDosya"), "about")]),
     ],
   };

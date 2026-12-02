@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, History, MoreVertical, Star, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, History, MessageCircle, MoreVertical, Star, Volume2, VolumeX, X } from "lucide-react";
 import { useSupportChat } from "@/lib/support-chat/store";
 import { useLocale, useT } from "@/lib/i18n";
 import { Thread } from "./Thread";
@@ -28,6 +28,11 @@ export function ChatView({ onBack }: { onBack: () => void }) {
   const history = useSupportChat((s) => s.history);
   const muted = useSupportChat((s) => s.muted);
   const lastError = useSupportChat((s) => s.lastError);
+  const justEnded = useSupportChat((s) => s.justEnded);
+  const ratingSkipped = useSupportChat((s) => s.ratingSkipped);
+  const skipRating = useSupportChat((s) => s.skipRating);
+  const typing = useSupportChat((s) => s.typing);
+  const emptyThread = useSupportChat((s) => s.messages.length === 0);
   // The room refuses to end a conversation nobody wrote in (system lines do not count).
   const somethingSaid = useSupportChat((s) => s.messages.some((m) => m.author_type !== "system"));
   const showChat = useSupportChat((s) => s.showChat);
@@ -57,8 +62,12 @@ export function ChatView({ onBack }: { onBack: () => void }) {
 
   const pastView = viewing !== null && viewing !== conversation?.id;
   const pastItem = pastView ? history.find((h) => h.id === viewing) ?? null : null;
-  const ended = conversation?.status === "ended";
-  const canEnd = !ended && !!conversation && somethingSaid;
+  // Coming back after a conversation ended (or before anyone wrote) opens as a new chat;
+  // the ended thread and its rating ask only show when it ended while the chat was on screen.
+  const fresh = !pastView && (conversation?.status === "ended" ? !justEnded : emptyThread && !typing);
+  const ended = conversation?.status === "ended" && !fresh;
+  // The new-chat screen after an end still holds the old thread: nothing there to end.
+  const canEnd = !!conversation && conversation.status !== "ended" && somethingSaid;
 
   let status: string;
   if (ended) status = t("support-chat.label.conversationEnded");
@@ -94,16 +103,39 @@ export function ChatView({ onBack }: { onBack: () => void }) {
       </>
     );
   } else if (ended) {
+    const rating = conversation?.rating ?? null;
     body = (
       <>
         <Thread />
         <div className="flex flex-col gap-2 border-t p-3" style={{ borderColor: "var(--color-border)" }}>
-          <RatingCard name={persona?.name ?? null} rating={conversation?.rating ?? null} closed={ratingClosed(conversation)} onRate={rate} />
+          {(rating || !ratingSkipped) && (
+            <RatingCard key={conversation?.id} name={persona?.name ?? null} rating={rating} closed={ratingClosed(conversation)} onRate={rate} onSkip={skipRating} />
+          )}
           {lastError === "too_many_conversations" && (
             <p role="alert" className="text-xs text-[var(--color-text-muted)]">{t("support-chat.description.youHaveStartedTooManyConversationsToday")}</p>
           )}
           {startButton}
         </div>
+      </>
+    );
+  } else if (fresh) {
+    body = (
+      <>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center">
+          {persona ? (
+            <PersonaAvatar persona={persona} size={48} />
+          ) : (
+            <span aria-hidden="true" className="flex size-12 items-center justify-center rounded-full bg-[var(--color-bg-secondary)] text-[var(--color-text-secondary)]">
+              <MessageCircle size={24} />
+            </span>
+          )}
+          <p className="mt-1 text-base font-semibold">{t("support-chat.heading.howCanWeHelp")}</p>
+          <p className="max-w-64 text-sm text-[var(--color-text-secondary)]">{t("support-chat.description.askAnythingAboutYourFilesPlanOrApps")}</p>
+          {lastError === "too_many_conversations" && (
+            <p role="alert" className="max-w-64 text-xs text-[var(--color-text-muted)]">{t("support-chat.description.youHaveStartedTooManyConversationsToday")}</p>
+          )}
+        </div>
+        <Composer />
       </>
     );
   } else {

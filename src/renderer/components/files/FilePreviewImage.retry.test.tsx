@@ -1,7 +1,7 @@
 // Ported from apps/web/src/components/file-preview-image.retry.test.tsx - keep in sync.
 // The one thumbnail retry: a failed `/thumb` is asked for once more after a
 // short pause (new URL via `retry=1`) before the component gives up on the
-// server and falls back to the raw original.
+// server. A tile then shows its fallback; only viewer sizes load the original.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,6 +13,10 @@ vi.mock("@/lib/api-client", async (orig) => ({
   apiBase: () => "https://api.test",
 }));
 
+// A failed tile of a format that can be made locally is probed with fetch
+// first; a 503 there means "transient", so the usual retry follows.
+vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+
 const { FilePreviewImage, THUMB_RETRY_MS } = await import("./FilePreviewImage");
 
 let root: Root | null = null;
@@ -22,21 +26,23 @@ beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REAC
 beforeEach(() => { vi.useFakeTimers(); container = document.createElement("div"); document.body.appendChild(container); });
 afterEach(() => { if (root) act(() => root!.unmount()); root = null; container.remove(); vi.useRealTimers(); });
 
-async function mount(fileName: string) {
+async function mount(fileName: string, size: 128 | 1600 = 128) {
   await act(async () => {
     root = createRoot(container);
-    root.render(<FilePreviewImage fileId="f1" fileName={fileName} size={128} fallback={<i data-testid="fallback" />} />);
+    root.render(<FilePreviewImage fileId="f1" fileName={fileName} size={size} fallback={<i data-testid="fallback" />} />);
   });
 }
 const img = () => container.querySelector("img");
 async function fail() { await act(async () => { img()!.dispatchEvent(new Event("error")); }); }
 
 describe("FilePreviewImage thumbnail retry", () => {
-  it("retries the thumbnail once after the pause, then falls back to /raw", async () => {
-    await mount("photo.jpg");
+  it("retries a tile thumbnail once after the pause, then shows the fallback, never /raw", async () => {
+    await mount("photo.webp");
     const first = img()!.src;
     expect(first).toContain("/api/files/f1/thumb?");
+    expect(first).toContain("noraw=1");
     expect(first).not.toContain("retry=");
+    expect(img()!.getAttribute("decoding")).toBe("async");
 
     await fail();
     expect(img()!.src).toBe(first);
@@ -45,8 +51,17 @@ describe("FilePreviewImage thumbnail retry", () => {
     expect(img()!.src).toContain("w=128");
 
     await fail();
+    expect(img()).toBeNull();
+    expect(container.querySelector('[data-testid="fallback"]')).not.toBeNull();
+  });
+
+  it("the viewer size still falls back to /raw, without noraw", async () => {
+    await mount("photo.jpg", 1600);
+    expect(img()!.src).not.toContain("noraw");
+    await fail();
+    await act(async () => { vi.advanceTimersByTime(THUMB_RETRY_MS); });
+    await fail();
     expect(img()!.src).toContain("/api/files/f1/raw");
-    expect(container.querySelector('[data-testid="fallback"]')).toBeNull();
   });
 
   it("keeps the caller's own query on the retried URL", async () => {

@@ -48,7 +48,10 @@ async function enginePid(page: Page): Promise<number | null> {
 /** The IPC the Sync page issues on mount. Forces the child to exist. */
 async function touchSyncIpc(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    await (window as unknown as { electronAPI: { getSyncConfig(): Promise<unknown> } }).electronAPI.getSyncConfig();
+    // getSyncConfig is answered from main's snapshot without forking the engine
+    // (no pairs, no fork); the folder tree needs the engine, so it forks it. The mock has no
+    // workspace "ws", so the call itself rejects; only the fork matters here.
+    await (window as unknown as { electronAPI: { getSyncFolderTree(ws: string): Promise<unknown> } }).electronAPI.getSyncFolderTree("ws").catch(() => {});
   });
 }
 

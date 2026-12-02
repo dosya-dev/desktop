@@ -34,7 +34,7 @@ describe("keep-both never loops", () => {
     // Stand-in for the real rename + upload: take the card off the list, as
     // resolveConflict does on success.
     const resolve = vi.fn(async (id: string) => {
-      engine.conflicts = engine.conflicts.filter((c: SyncConflict) => c.id !== id);
+      engine.conflicts.remove(id);
     });
     engine.resolveConflict = resolve;
     const rt: any = { pair, state: EMPTY_PAIR_STATE(pair.id), notices: new Map() };
@@ -55,12 +55,12 @@ describe("keep-both never loops", () => {
     const { engine, rt, resolve, pair } = fixture();
     await engine.raiseConflict(rt, conflict(pair, "01-overview.png"));
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(engine.conflicts).toHaveLength(0);
+    expect(engine.conflicts.size).toBe(0);
 
     // Next cycle: the same path is a conflict again.
     await engine.raiseConflict(rt, conflict(pair, "01-overview.png"));
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(engine.conflicts).toHaveLength(1);
+    expect(engine.conflicts.size).toBe(1);
     expect(rt.notices.get("conflict-copy")?.message).toMatch(/paused/);
   });
 
@@ -68,7 +68,7 @@ describe("keep-both never loops", () => {
     const { engine, rt, resolve, pair } = fixture();
     await engine.raiseConflict(rt, conflict(pair, "01-overview (conflict copy 2026-10-15 09-09-08 from Frats-MacBook-Air.local).png"));
     expect(resolve).not.toHaveBeenCalled();
-    expect(engine.conflicts).toHaveLength(1);
+    expect(engine.conflicts.size).toBe(1);
   });
 
   it("still keeps both for different files in the same cycle", async () => {
@@ -76,12 +76,12 @@ describe("keep-both never loops", () => {
     await engine.raiseConflict(rt, conflict(pair, "a.png"));
     await engine.raiseConflict(rt, conflict(pair, "b.png"));
     expect(resolve).toHaveBeenCalledTimes(2);
-    expect(engine.conflicts).toHaveLength(0);
+    expect(engine.conflicts.size).toBe(0);
   });
 
   it("pages the list and reports counts per pair in status", async () => {
     const { engine, pair } = fixture();
-    for (let i = 0; i < 120; i++) engine.conflicts.push(conflict(pair, `f${i}.png`));
+    for (let i = 0; i < 120; i++) engine.conflicts.add(conflict(pair, `f${i}.png`));
     const page = await engine.listConflicts({ pairIds: [pair.id], offset: 100, limit: 50 });
     expect(page.total).toBe(120);
     expect(page.conflicts).toHaveLength(20);
@@ -89,20 +89,19 @@ describe("keep-both never loops", () => {
 
   it("bulk resolve works through a snapshot and does not retry failures in a loop", async () => {
     const { engine, pair } = fixture();
-    for (let i = 0; i < 5; i++) engine.conflicts.push(conflict(pair, `f${i}.png`));
+    for (let i = 0; i < 5; i++) engine.conflicts.add(conflict(pair, `f${i}.png`));
     let calls = 0;
     // Every resolution fails and re-queues, like an unsafe path does.
     engine.resolveConflict = vi.fn(async (id: string) => {
       calls++;
-      const idx = engine.conflicts.findIndex((c: SyncConflict) => c.id === id);
-      const [c] = engine.conflicts.splice(idx, 1);
-      engine.conflicts.push(c);
+      const c = engine.conflicts.remove(id);
+      engine.conflicts.add(c);
       throw new Error("Unsafe sync path");
     });
     const { queued } = await engine.resolveConflicts([pair.id], "keep-both");
     expect(queued).toBe(5);
     await vi.waitFor(() => expect(engine.bulkResolving).toBe(false));
     expect(calls).toBe(5);
-    expect(engine.conflicts).toHaveLength(5);
+    expect(engine.conflicts.size).toBe(5);
   });
 });

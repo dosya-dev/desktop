@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { memo, useState, useEffect, useMemo, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../lib/auth-context";
 import { useDistribution } from "../lib/use-distribution";
@@ -45,7 +46,9 @@ import { ConflictList } from "../components/sync/ConflictList";
 import { intlLocale } from "@/lib/locale-state";
 import { translateExternal, useDir, useT } from "@/lib/i18n";
 import { usePairFolderLabel } from "@/lib/root-pairs";
+import { useNow } from "@/lib/use-now";
 import { DEFAULT_ROOT_FOLDER_NAME, DEFAULT_WORKSPACE_NAME } from "../../main/sync-pair-label";
+import { isEngineParkedMessage } from "../../main/engine-parked";
 import type { MessageKey } from "../../i18n/keys";
 
 type Tab = "overview" | "conflicts" | "activity" | "settings";
@@ -54,6 +57,17 @@ type Tab = "overview" | "conflicts" | "activity" | "settings";
 // reference on every render when the store is momentarily empty.
 const EMPTY_PAIRS: SyncPairRuntimeStatus[] = [];
 const EMPTY_TRANSFERS: ActiveTransfer[] = [];
+const EMPTY_LOGS: SyncLogEntry[] = [];
+
+/**
+ * An elapsed-time readout that ticks on its own. Only this label re-renders
+ * each second (one shared clock, see use-now.ts), not the page around it.
+ */
+function Elapsed({ since, format }: { since: number; format?: (time: string) => string }) {
+  const now = useNow();
+  const time = formatElapsed(now - since);
+  return <>{format ? format(time) : time}</>;
+}
 
 /** Format an elapsed duration as m:ss or h:mm:ss. */
 function formatElapsed(ms: number): string {
@@ -102,7 +116,11 @@ export function SyncPage() {
   const ownDir = useAutoDir();
   const t = useT();
   const { active, workspaces } = useWorkspace();
-  const { status, isLoading, loadFailed, init, refresh } = useSyncStore();
+  // Field selectors, so a change to anything else in the store does not
+  // re-render the page. `status` itself still changes on every engine tick.
+  const { status, isLoading, loadFailed, init, refresh } = useSyncStore(
+    useShallow((s) => ({ status: s.status, isLoading: s.isLoading, loadFailed: s.loadFailed, init: s.init, refresh: s.refresh })),
+  );
   const [tab, setTab] = useState<Tab>("overview");
   const [showAdd, setShowAdd] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -126,16 +144,10 @@ export function SyncPage() {
     await refresh();
   };
 
-  // Tick every second while anything is syncing so the elapsed-time readouts
-  // advance even when the engine emits no status updates (a slow or stuck
-  // phase) - that ticking clock is what tells the user it's alive, not frozen.
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  const anySyncing = (status?.pairs ?? EMPTY_PAIRS).some((p) => p.status === "syncing");
-  useEffect(() => {
-    if (!anySyncing) return;
-    const id = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [anySyncing]);
+  // The elapsed-time readouts advance every second even when the engine
+  // emits no status updates (a slow or stuck phase) - that ticking clock is
+  // what tells the user it's alive, not frozen. <Elapsed> owns that tick, so
+  // the page itself no longer re-renders once a second.
 
   const allPairs = status?.pairs ?? EMPTY_PAIRS;
   const allTransfers = status?.activeTransfers ?? EMPTY_TRANSFERS;
@@ -154,6 +166,15 @@ export function SyncPage() {
   // "Root" on a workspace-root pair in the chosen language; other names as stored.
   const folderName = usePairFolderLabel(pairs);
   const transfers = useMemo(() => allTransfers.filter((t) => pairIds.has(t.pairId)), [allTransfers, pairIds]);
+  const transfersByPair = useMemo(() => {
+    const m = new Map<string, ActiveTransfer[]>();
+    for (const tr of transfers) {
+      const list = m.get(tr.pairId);
+      if (list) list.push(tr);
+      else m.set(tr.pairId, [tr]);
+    }
+    return m;
+  }, [transfers]);
   // Status carries counts only; ConflictList pages the list itself.
   const conflictCountByPair = status?.conflictCountByPair;
   const wsPairIds = useMemo(() => [...pairIds], [pairIds]);
@@ -284,7 +305,7 @@ export function SyncPage() {
                 {syncProgress.syncStartedAt > 0 && (
                   <span className="ms-auto flex items-center gap-1 text-xs text-[var(--color-text-muted)] tabular-nums">
                     <Clock size={11} />
-                    {t("sync.label.timeElapsed", { time: formatElapsed(nowTick - syncProgress.syncStartedAt) })}
+                    <Elapsed since={syncProgress.syncStartedAt} format={(time) => t("sync.label.timeElapsed", { time })} />
                   </span>
                 )}
               </div>
@@ -528,7 +549,7 @@ export function SyncPage() {
                     <SyncPairRow
                       key={pair.pairId}
                       pair={pair}
-                      transfers={transfers.filter((t) => t.pairId === pair.pairId)}
+                      transfers={transfersByPair.get(pair.pairId) ?? EMPTY_TRANSFERS}
                       onRefresh={refresh}
                     />
                   ))}
@@ -595,11 +616,18 @@ export function SyncPage() {
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <button
-                        onClick={() => { window.electronAPI.syncNow(p.pairId); refresh(); }}
+                        // A parked engine answers no sync-now; it needs a restart.
+                        onClick={() => {
+                          const run = isEngineParkedMessage(p.errorMessage) ? window.electronAPI.restartSyncEngine() : window.electronAPI.syncNow(p.pairId);
+                          // A failed restart or sync-now says so instead of vanishing.
+                          void Promise.resolve(run)
+                            .catch((e: { message?: string } | undefined) => { toast.error(ipcErrorText(e?.message, t("sync.error.couldNotRetry"))); });
+                          void refresh().catch(() => {});
+                        }}
                         className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-bg-secondary)]"
                         style={{ borderColor: "var(--color-border)" }}
                       >
-                        {t("common.retry")}
+                        {t(isEngineParkedMessage(p.errorMessage) ? "common.action.tryAgain" : "common.retry")}
                       </button>
                       <button
                         onClick={() => openReport({ errorMessage: p.errorMessage ?? "Sync folder in error" })}
@@ -654,7 +682,7 @@ export function SyncPage() {
         );
       })()}
 
-      {tab === "activity" && <SyncActivityLog logs={status?.recentLogs ?? []} pairs={allPairs} />}
+      {tab === "activity" && <SyncActivityLog logs={status?.recentLogs ?? EMPTY_LOGS} pairs={allPairs} />}
 
       {tab === "settings" && <SyncSettings />}
 
@@ -774,7 +802,7 @@ export function SyncPage() {
 
 // ── SyncPairRow (table row) ─────────────────────────────────────────
 
-function SyncPairRow({
+const SyncPairRow = memo(function SyncPairRow({
   pair,
   transfers,
   onRefresh,
@@ -965,7 +993,11 @@ function SyncPairRow({
         <td className="py-2.5 px-2">
           <div className="flex items-center justify-end gap-0.5">
             <button
-              onClick={() => { window.electronAPI.syncNow(pair.pairId); onRefresh(); }}
+              onClick={() => {
+                void Promise.resolve(window.electronAPI.syncNow(pair.pairId))
+                  .catch((e: { message?: string } | undefined) => { toast.error(ipcErrorText(e?.message, t("sync.error.couldNotRetry"))); });
+                onRefresh();
+              }}
               disabled={pair.status === "syncing" || isSyncing}
               className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)] disabled:opacity-30 disabled:pointer-events-none"
               title={isSyncing ? t("sync.tooltip.syncInProgress") : t("sync.tooltip.syncNow")}
@@ -1108,7 +1140,7 @@ function SyncPairRow({
       )}
     </>
   );
-}
+});
 
 // ── PendingDeletionBanner ───────────────────────────────────────────
 
@@ -1187,7 +1219,7 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
 
 // ── SyncActivityLog ────────────────────────────────────────────────
 
-function SyncActivityLog({ logs, pairs }: { logs: SyncLogEntry[]; pairs: SyncPairRuntimeStatus[] }) {
+const SyncActivityLog = memo(function SyncActivityLog({ logs, pairs }: { logs: SyncLogEntry[]; pairs: SyncPairRuntimeStatus[] }) {
   const ownDir = useAutoDir();
   const t = useT();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1203,12 +1235,6 @@ function SyncActivityLog({ logs, pairs }: { logs: SyncLogEntry[]; pairs: SyncPai
   // is syncing so the elapsed clock advances even during a silent phase - the
   // difference between "working on something big" and "wedged" is now visible.
   const syncingPairs = pairs.filter((p) => p.status === "syncing");
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (syncingPairs.length === 0) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [syncingPairs.length]);
 
   const folderName = usePairFolderLabel(pairs);
   const pairNameMap = new Map(pairs.map(p => [p.pairId, folderName(p)]));
@@ -1234,7 +1260,7 @@ function SyncActivityLog({ logs, pairs }: { logs: SyncLogEntry[]; pairs: SyncPai
           {p.syncStartedAt > 0 && (
             <span className="shrink-0 flex items-center gap-1 text-xs text-[var(--color-text-muted)] tabular-nums">
               <Clock size={11} />
-              {formatElapsed(now - p.syncStartedAt)}
+              <Elapsed since={p.syncStartedAt} />
             </span>
           )}
         </div>
@@ -1284,7 +1310,7 @@ function SyncActivityLog({ logs, pairs }: { logs: SyncLogEntry[]; pairs: SyncPai
       </div>
     </div>
   );
-}
+});
 
 // ── SyncSettings ────────────────────────────────────────────────────
 

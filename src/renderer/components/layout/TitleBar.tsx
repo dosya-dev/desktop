@@ -92,7 +92,7 @@ export function TitleBar() {
         </>
       ) : syncSyncing ? (
         <>
-          <RefreshCw size={12} className="animate-spin" />
+          <RefreshCw size={12} className="animate-spin motion-reduce:animate-none" />
           {t("navigation.status.syncing")}
         </>
       ) : (
