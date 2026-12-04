@@ -1,5 +1,5 @@
 // Ported from apps/web/src/components/share-modal.tsx - keep in sync with the web copy.
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useId } from "react";
 import { Mail, Link2, X, Loader2, Copy, ChevronDown, Files, Folder, Lock, Check } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api-client";
@@ -183,13 +183,14 @@ function ExpiryPicker({ value, onChange, isLocked, lockedHint, labelledBy }: {
           aria-labelledby={labelledBy}
           aria-activedescendant={`share-expiry-opt-${EXPIRY_OPTIONS[active].value}`}
           onKeyDown={onListKey}
-          className="anim-pop-in absolute inset-x-0 top-full z-50 mt-1 rounded-lg border bg-[var(--color-bg)] p-1 shadow-lg outline-none"
+          className="anim-pop-in absolute inset-x-0 top-full z-50 mt-1 rounded-lg border bg-[var(--color-bg)] p-1 shadow-lg outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-primary)]"
           style={{ borderColor: "var(--color-border)", transformOrigin: "top center" }}
         >
           {EXPIRY_OPTIONS.map((opt, i) => {
             const locked = isLocked(opt.value);
             const selected = opt.value === value;
             return (
+              // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- listbox option driven by aria-activedescendant; focus and keys stay on the combobox
               <div
                 key={opt.value}
                 id={`share-expiry-opt-${opt.value}`}
@@ -247,6 +248,7 @@ function expiryError(t: T, expiresAt: number | null, nowSeconds: number): string
 }
 
 export function ShareModal({ open, target, name, workspaceId, onClose }: ShareModalProps) {
+  const fid = useId();
   const ownDir = useAutoDir();
   const t = useT();
   const dir = useDir();
@@ -562,7 +564,7 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
         ) : isBundle ? (
           <Files size={15} className="shrink-0" />
         ) : (
-          <svg viewBox="0 0 14 14" fill="none" width="15" height="15" className="shrink-0">
+          <svg aria-hidden="true" viewBox="0 0 14 14" fill="none" width="15" height="15" className="shrink-0">
             <path d="M3.5 1h5l3.5 3.5V12a1 1 0 01-1 1H3.5a1 1 0 01-1-1V2a1 1 0 011-1z" stroke="currentColor" strokeWidth="1.1" />
             <path d="M8.5 1v3.5h3.5" stroke="currentColor" strokeWidth="1.1" />
           </svg>
@@ -574,7 +576,8 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
         {/* Email tab */}
         {tab === "email" && (
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">{t("sharing.label.recipients")}</label>
+            <label htmlFor={`${fid}-recipients`} className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">{t("sharing.label.recipients")}</label>
+            {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- click-to-focus padding around the recipients input, which is the real control */}
             <div
               className="flex min-h-9 cursor-text flex-wrap gap-1 rounded-lg border px-2 py-1.5 focus-within:border-[var(--color-primary)]"
               style={borderStyle}
@@ -584,12 +587,13 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
                 <span key={i} className="inline-flex items-center gap-1 rounded bg-[var(--color-bg-tertiary)] px-1.5 py-0.5 text-[11px] font-medium">
                   {/* The chip follows the page (remove at its inline end); only the address is left to right. */}
                   {dir === "rtl" ? <span dir="ltr">{e}</span> : e}
-                  <button onClick={() => removeEmail(i)} className="hover:text-[var(--color-danger)]">
+                  <button onClick={() => removeEmail(i)} aria-label={t("file-requests.tooltip.removeRecipient")} className="hover:text-[var(--color-danger)]">
                     <X size={10} />
                   </button>
                 </span>
               ))}
               <input
+                id={`${fid}-recipients`}
                 ref={emailRef}
                 type="email"
                 value={emailInput}
@@ -678,10 +682,11 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
             {showAdvanced && (
               <div className="mt-2 space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                  <label htmlFor={`${fid}-password`} className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
                     {t("sharing.label.passwordOptional")}
                   </label>
                   <input
+                    id={`${fid}-password`}
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -707,10 +712,11 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
                   </span>
                 </label>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                  <label htmlFor={`${fid}-title`} className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
                     {t("sharing.label.titleOptional")}
                   </label>
                   <input
+                    id={`${fid}-title`}
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={t("sharing.placeholder.shareLinkTitle")}
@@ -720,10 +726,11 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
                 </div>
                 {tab === "email" && (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
+                    <label htmlFor={`${fid}-message`} className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">
                       {t("common.label.messageOptional")}
                     </label>
                     <textarea
+                      id={`${fid}-message`}
                       value={message}
                       onChange={(e) => setMessage(e.target.value)}
                       placeholder={t("sharing.placeholder.addAMessageForTheRecipient")}
@@ -743,7 +750,7 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
             <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">{t("sharing.label.shareLinkCreated")}</label>
             <div className="flex items-center gap-2 rounded-lg border bg-[var(--color-bg-secondary)] px-3 py-2" style={borderStyle}>
               <span dir="ltr" className="ltr-value flex-1 truncate font-mono text-[11px] text-[var(--color-text-muted)]">{resultUrl}</span>
-              <button onClick={handleCopyUrl} className="shrink-0 text-xs font-semibold text-[var(--color-primary)] hover:opacity-80">
+              <button onClick={handleCopyUrl} aria-label={t("common.action.copyLink")} className="shrink-0 text-xs font-semibold text-[var(--color-primary)] hover:opacity-80">
                 <Copy size={14} />
               </button>
             </div>

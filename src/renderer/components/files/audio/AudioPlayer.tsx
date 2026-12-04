@@ -157,6 +157,7 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
 
   return (
     <div className="flex w-full flex-1 flex-col self-stretch min-h-0">
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user files carry no caption track to offer */}
       <audio ref={audioRef} src={rawUrl} preload="metadata" onError={() => setFailedUrl(rawUrl)} />
 
       <div className="flex flex-col px-8 pt-7 pb-6">

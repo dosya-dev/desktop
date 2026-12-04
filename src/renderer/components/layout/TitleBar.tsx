@@ -84,6 +84,13 @@ export function TitleBar() {
             : "bg-[var(--color-primary)]/10 text-[var(--color-primary)] hover:bg-[var(--color-primary)]/20"
       }`}
       title={syncPaused ? t("navigation.action.resumeSync") : t("navigation.action.pauseSync")}
+      // The visible text is the state while syncing ("Syncing..."), but a press
+      // pauses: the name says both, what it does first.
+      aria-label={
+        syncPaused
+          ? `${t("navigation.action.resumeSync")}, ${t("navigation.tooltip.syncPaused")}`
+          : `${t("navigation.action.pauseSync")}, ${syncSyncing ? t("sync.label.syncing") : t("common.status.synced")}`
+      }
     >
       {syncPaused ? (
         <>

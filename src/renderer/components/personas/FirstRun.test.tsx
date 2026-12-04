@@ -80,7 +80,7 @@ describe('FirstRun, Personas off', () => {
 
   it('links to how Personas protects privacy', async () => {
     await mount('off');
-    const link = container!.querySelector<HTMLAnchorElement>('a[href="https://dosya.dev/biometric-data-policy"]')!;
+    const link = container!.querySelector<HTMLAnchorElement>('a[href="https://dosya.dev/biometric-data-policy/"]')!;
     expect(link.textContent).toBe('How Personas protects your privacy');
     expect(link.getAttribute('target')).toBe('_blank');
   });

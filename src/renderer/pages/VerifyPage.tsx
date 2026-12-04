@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, useId } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { api } from "@/lib/api-client";
 import { authErrorMessage } from "@/lib/auth-error";
@@ -10,6 +10,7 @@ import { richText } from "@/lib/rich-text";
 import { trackEvent } from "@/lib/analytics";
 
 export function VerifyPage() {
+  const fid = useId();
   const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
@@ -110,7 +111,7 @@ export function VerifyPage() {
         </div>
 
         {error && (
-          <div role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
         )}
         {notice && !error && (
           <div role="status" className="mb-4 rounded-lg bg-green-50 px-4 py-3 text-sm text-green-700">{notice}</div>
@@ -118,8 +119,13 @@ export function VerifyPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium">{t("common.label.verificationCode")}</label>
+            <label htmlFor={`${fid}-code`} className="mb-1 block text-sm font-medium">{t("common.label.verificationCode")}</label>
             <input
+              id={`${fid}-code`}
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${fid}-error` : undefined}
               type="text"
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}

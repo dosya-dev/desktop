@@ -419,7 +419,7 @@ function PayerView({ data, people, colorOf, dark, email, setEmail, onInvite, inv
       )}
       {data.eligible ? (
         <form onSubmit={onInvite} className="flex gap-2 pt-1">
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("family.placeholder.familyExampleCom")} disabled={full || over || inviting}
+          <input type="email" required aria-label={t("common.label.email")} value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("family.placeholder.familyExampleCom")} disabled={full || over || inviting}
             className="flex-1 rounded-lg border bg-transparent px-3 py-2 text-sm" style={{ borderColor: "var(--color-border)" }} />
           <button type="submit" disabled={full || over || inviting} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
             {inviting ? t("common.status.sending") : t("common.action.invite")}

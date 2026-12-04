@@ -1,7 +1,7 @@
 import { guestTest as test, expect, navigateTo } from "../fixtures";
 
-const TERMS_URL = "https://dosya.dev/terms-of-service";
-const PRIVACY_URL = "https://dosya.dev/privacy-policy";
+const TERMS_URL = "https://dosya.dev/terms-of-service/";
+const PRIVACY_URL = "https://dosya.dev/privacy-policy/";
 
 /**
  * Every entry point into an account has to name both documents: the Terms are

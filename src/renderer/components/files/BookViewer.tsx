@@ -84,7 +84,10 @@ export function BookViewer({
     let cancelled = false;
 
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== frameRef.current?.contentWindow) return;
+      // Only our own reader frame may drive this UI: the page is served from
+      // this origin (app://bundle/reader/, or the dev server), so anything
+      // else - another window, or the frame after it navigated away - is ignored.
+      if (e.source !== frameRef.current?.contentWindow || e.origin !== window.location.origin) return;
       let msg: Record<string, any>;
       try {
         msg = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
@@ -113,7 +116,7 @@ export function BookViewer({
         setError(msg.message != null ? { raw: String(msg.message) } : null);
         setState("error");
       }
-      if (msg.type === "externalLink" && typeof msg.href === "string") {
+      if (msg.type === "externalLink" && isWebLink(msg.href)) {
         window.open(msg.href, "_blank", "noopener,noreferrer");
       }
     };
@@ -357,6 +360,7 @@ export function BookViewer({
               <div data-testid="book-search">
                 <div className="flex items-center gap-1 px-2 pb-2">
                   <input
+                    aria-label={t("common.placeholder.searchInThisBook")}
                     data-testid="book-search-input"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
@@ -452,6 +456,23 @@ class DownloadError extends Error {
 function toHit(item: unknown): SearchHit {
   const h = (item ?? {}) as { cfi?: unknown; excerpt?: unknown };
   return { cfi: String(h.cfi ?? ""), excerpt: String(h.excerpt ?? "").trim() };
+}
+
+/**
+ * The href comes from inside a book anyone could have uploaded, so only an
+ * explicit http(s) URL gets opened - never javascript:, data:, blob: or a
+ * path that would resolve against the app itself. (The main process's
+ * window-open handler also refuses non-web schemes; this keeps the renderer
+ * from relying on it.)
+ */
+function isWebLink(href: unknown): href is string {
+  if (typeof href !== "string") return false;
+  try {
+    const { protocol } = new URL(href);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** Bytes to base64 without blowing the argument limit on a large book. */

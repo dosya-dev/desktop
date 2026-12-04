@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useId } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -34,6 +34,7 @@ import {
   Check,
   Minus,
   Plus,
+  UserX,
 } from "lucide-react";
 import { api, ApiError, apiRequest } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
@@ -62,6 +63,7 @@ import { autoDir } from "@/lib/bidi-ui";
 import { THEMES, type Mode } from "@/lib/themes";
 import { useThemePref } from "@/lib/use-theme-pref";
 import { webAppUrl } from "../lib/web-app-url";
+import { useDialog } from "@/lib/use-dialog";
 import { useDistribution } from "../lib/use-distribution";
 import { FAMILY_KEY, getFamily, showsFamilyEntry } from "@/lib/family-api";
 import { FamilySection } from "@/components/family/FamilySection";
@@ -74,8 +76,9 @@ import { ChatView } from "@/components/support-chat/ChatView";
 import { PresenceDot } from "@/components/support-chat/PersonaAvatar";
 import { UnreadBadge } from "@/components/support-chat/UnreadBadge";
 import { LIVE_CHAT_PATH } from "@/components/support-chat/SupportChatBoot";
+import { BlockedPeopleSection } from "@/components/settings/BlockedPeopleSection";
 
-type Tab = "identity" | "appearance" | "password" | "api-keys" | "sessions" | "notifications" | "billing" | "family" | "about" | "help" | "delete";
+type Tab = "identity" | "appearance" | "password" | "api-keys" | "sessions" | "notifications" | "blocked" | "billing" | "family" | "about" | "help" | "delete";
 
 const TABS: { id: Tab; label: MessageKey; icon: React.ReactNode; danger?: boolean }[] = [
   { id: "identity", label: "profile.heading.identity", icon: <User size={16} /> },
@@ -84,6 +87,8 @@ const TABS: { id: Tab; label: MessageKey; icon: React.ReactNode; danger?: boolea
   { id: "api-keys", label: "profile.heading.apiKeys", icon: <Key size={16} /> },
   { id: "sessions", label: "profile.heading.sessions", icon: <Monitor size={16} /> },
   { id: "notifications", label: "common.heading.notifications", icon: <Bell size={16} /> },
+  // Free on every build (store ones too): App Review Guideline 1.2.
+  { id: "blocked", label: "safety.heading.blockedPeople", icon: <UserX size={16} /> },
   { id: "billing", label: "profile.heading.billing", icon: <CreditCard size={16} /> },
   { id: "family", label: "profile.label.family", icon: <Users size={16} /> },
   { id: "about", label: "profile.heading.about", icon: <Info size={16} /> },
@@ -176,6 +181,7 @@ export function ProfilePage() {
         {activeTab === "api-keys" && <ApiKeysSection />}
         {activeTab === "sessions" && <SessionsSection />}
         {activeTab === "notifications" && <NotificationsSection />}
+        {activeTab === "blocked" && <BlockedPeopleSection />}
         {activeTab === "billing" && showsBillingTab(distribution) && <BillingSection />}
         {activeTab === "family" && showFamily && <FamilySection showWebLink={distribution !== null && showsBillingTab(distribution)} />}
         {activeTab === "about" && <AboutSection />}
@@ -346,6 +352,7 @@ function ZoomControl() {
 // ── Identity Section ────────────────────────────────────────────────
 
 function IdentitySection({ apiBase }: { apiBase: string }) {
+  const fid = useId();
   const t = useT();
   const { user, refreshUser } = useAuth();
   const [name, setName] = useState(user?.name ?? "");
@@ -438,6 +445,7 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
           )}
           <button
             onClick={() => fileRef.current?.click()}
+            aria-label={t("settings.action.changePhoto")}
             className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40 text-white opacity-0 group-hover:opacity-100 transition-opacity"
           >
             <Pencil size={16} />
@@ -472,9 +480,11 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
 
       {/* Name */}
       <div>
-        <label className="mb-1 block text-sm font-medium">{t("profile.label.fullName")}</label>
+        <label htmlFor={`${fid}-name`} className="mb-1 block text-sm font-medium">{t("profile.label.fullName")}</label>
         <div className="flex gap-2">
           <input
+            id={`${fid}-name`}
+            autoComplete="name"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -495,9 +505,10 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
 
       {/* Email */}
       <div>
-        <label className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
+        <label htmlFor={`${fid}-email`} className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
         <div className="flex gap-2">
           <input
+            id={`${fid}-email`}
             type="email"
             value={user?.email ?? ""}
             disabled
@@ -530,8 +541,10 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
               </p>
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-sm font-medium">{t("profile.label.newEmail")}</label>
+                  <label htmlFor={`${fid}-newemail`} className="mb-1 block text-sm font-medium">{t("profile.label.newEmail")}</label>
                   <input
+                    id={`${fid}-newemail`}
+                    autoComplete="email"
                     type="email"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
@@ -562,8 +575,11 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
                 {richText(t, "profile.description.enterThe6DigitCodeSentToNewEmail", {}, { newEmail: <span className="font-medium">{newEmail}</span> })}
               </p>
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.verificationCode")}</label>
+                <label htmlFor={`${fid}-code`} className="mb-1 block text-sm font-medium">{t("common.label.verificationCode")}</label>
                 <input
+                  id={`${fid}-code`}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
                   type="text"
                   value={verifyCode}
                   onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -596,6 +612,7 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
 // ── Password & 2FA Section ──────────────────────────────────────────
 
 function PasswordSection() {
+  const fid = useId();
   const t = useT();
   const queryClient = useQueryClient();
   const [showPwModal, setShowPwModal] = useState(false);
@@ -795,12 +812,12 @@ function PasswordSection() {
             <summary className="cursor-pointer text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)]">{t("profile.action.canTScanEnterKeyManually")}</summary>
             <div className="mt-2 flex items-center gap-2 rounded-lg bg-[var(--color-bg-tertiary)] px-3 py-2">
               <code className="flex-1 break-all text-xs font-mono">{totpSecret}</code>
-              <button onClick={() => { navigator.clipboard.writeText(totpSecret); toast.success(t("common.status.copied")); }} className="rounded p-1 hover:bg-black/5"><Copy size={12} /></button>
+              <button onClick={() => { navigator.clipboard.writeText(totpSecret); toast.success(t("common.status.copied")); }} aria-label={t("common.copy")} className="rounded p-1 hover:bg-black/5"><Copy size={12} /></button>
             </div>
           </details>
           <div className="mb-4">
-            <label className="mb-1 block text-sm font-medium">{t("common.label.sixDigitCode")}</label>
-            <input type="text" value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} autoFocus placeholder="000000" className="w-full rounded-lg border px-3 py-2 text-center text-lg font-mono tracking-[0.3em] outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+            <label htmlFor={`${fid}-totp`} className="mb-1 block text-sm font-medium">{t("common.label.sixDigitCode")}</label>
+            <input id={`${fid}-totp`} autoComplete="one-time-code" inputMode="numeric" type="text" value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} autoFocus placeholder="000000" className="w-full rounded-lg border px-3 py-2 text-center text-lg font-mono tracking-[0.3em] outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
           </div>
           <div className="flex justify-end gap-2">
             <button onClick={() => { setTfaModal(null); setEnrollPw(""); }} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
@@ -958,7 +975,7 @@ function SessionsSection() {
                 <p className="text-xs text-[var(--color-text-muted)]">{s.meta}</p>
               </div>
               {!s.is_current && (
-                <button onClick={() => revokeMut.mutate(s.id)} className="rounded p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"><Trash2 size={14} /></button>
+                <button onClick={() => revokeMut.mutate(s.id)} aria-label={t("common.action.revoke")} className="rounded p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"><Trash2 size={14} /></button>
               )}
             </div>
           ))}
@@ -988,12 +1005,14 @@ interface NotifGroup {
   options: { key: string; label: string; description: string; enabled: boolean }[];
 }
 
-function GroupSwitch({ on, onClick, disabled }: { on: boolean; onClick: () => void; disabled?: boolean }) {
+function GroupSwitch({ on, onClick, disabled, labelledBy, describedBy }: { on: boolean; onClick: () => void; disabled?: boolean; labelledBy: string; describedBy: string }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={onClick}
       className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"} ${disabled ? "opacity-50" : ""}`}
@@ -1006,6 +1025,7 @@ function GroupSwitch({ on, onClick, disabled }: { on: boolean; onClick: () => vo
 
 function NotificationsSection() {
   const t = useT();
+  const switchId = useId();
   const [groups, setGroups] = useState<NotifGroup[]>([]);
   const loaded = useRef(false);
 
@@ -1064,14 +1084,14 @@ function NotificationsSection() {
           <div key={g.key} data-testid={`notif-group-${g.key}`}>
             <div className="flex items-start justify-between gap-4 rounded-lg px-1 py-1.5">
               <div className="min-w-0">
-                <p className="text-sm font-medium">{g.label}</p>
-                <p className="text-xs text-[var(--color-text-secondary)]">{g.description}</p>
+                <p id={`${switchId}-${g.key}-label`} className="text-sm font-medium">{g.label}</p>
+                <p id={`${switchId}-${g.key}-desc`} className="text-xs text-[var(--color-text-secondary)]">{g.description}</p>
                 {g.note && <p className="mt-0.5 text-xs italic text-[var(--color-text-secondary)]">{g.note}</p>}
               </div>
               {g.alwaysOn === "all" ? (
                 <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{t("profile.label.alwaysOn")}</span>
               ) : (
-                <GroupSwitch on={g.enabled} onClick={() => toggle(g.key, !g.enabled)} />
+                <GroupSwitch on={g.enabled} labelledBy={`${switchId}-${g.key}-label`} describedBy={`${switchId}-${g.key}-desc`} onClick={() => toggle(g.key, !g.enabled)} />
               )}
             </div>
             {g.options.length > 0 && (
@@ -1079,12 +1099,12 @@ function NotificationsSection() {
                 {g.options.map((o) => (
                   <div key={o.key} className="flex items-start justify-between gap-4 px-1 py-1.5">
                     <div className="min-w-0">
-                      <p className="text-xs font-medium">{o.label}</p>
-                      <p className="text-xs text-[var(--color-text-secondary)]">{o.description}</p>
+                      <p id={`${switchId}-${o.key}-label`} className="text-xs font-medium">{o.label}</p>
+                      <p id={`${switchId}-${o.key}-desc`} className="text-xs text-[var(--color-text-secondary)]">{o.description}</p>
                     </div>
                     {/* A sub-switch under a muted group can only lie: the group
                         gate runs first, whatever this says. */}
-                    <GroupSwitch on={o.enabled} disabled={!g.enabled} onClick={() => toggle(o.key, !o.enabled)} />
+                    <GroupSwitch on={o.enabled} disabled={!g.enabled} labelledBy={`${switchId}-${o.key}-label`} describedBy={`${switchId}-${o.key}-desc`} onClick={() => toggle(o.key, !o.enabled)} />
                   </div>
                 ))}
               </div>
@@ -1131,11 +1151,11 @@ function BillingSection() {
 // ── Help Section ─────────────────────────────────────────────────────
 
 const HELP_LINKS: { label: MessageKey; desc: MessageKey; url: string }[] = [
-  { label: "profile.label.helpCenter", desc: "profile.label.browseGuidesAndFAQs", url: "https://dosya.dev/help" },
-  { label: "profile.label.contactSupport", desc: "profile.label.getInTouchWithOurTeam", url: "https://dosya.dev/contact" },
-  { label: "profile.label.apiDocumentation", desc: "profile.label.developerDocsAndAPIReference", url: "https://dosya.dev/developer/api" },
-  { label: "profile.label.privacyPolicy", desc: "profile.label.howWeHandleYourData", url: "https://dosya.dev/privacy-policy" },
-  { label: "profile.label.termsOfService", desc: "profile.label.ourTermsAndConditions", url: "https://dosya.dev/terms-of-service" },
+  { label: "profile.label.helpCenter", desc: "profile.label.browseGuidesAndFAQs", url: "https://dosya.dev/help/" },
+  { label: "profile.label.contactSupport", desc: "profile.label.getInTouchWithOurTeam", url: "https://dosya.dev/contact/" },
+  { label: "profile.label.apiDocumentation", desc: "profile.label.developerDocsAndAPIReference", url: "https://dosya.dev/developer/api/" },
+  { label: "profile.label.privacyPolicy", desc: "profile.label.howWeHandleYourData", url: "https://dosya.dev/privacy-policy/" },
+  { label: "profile.label.termsOfService", desc: "profile.label.ourTermsAndConditions", url: "https://dosya.dev/terms-of-service/" },
 ];
 
 function HelpSection({ chat, chatOn }: { chat: boolean; chatOn: boolean }) {
@@ -1323,6 +1343,8 @@ function DeleteSection() {
             </p>
             <div className="flex items-center gap-2">
               <input
+                aria-label={t("common.label.verificationCode")}
+                autoComplete="one-time-code"
                 value={code}
                 onChange={(e) => setCode(normaliseDeleteCode(e.target.value))}
                 placeholder="000000"
@@ -1570,12 +1592,12 @@ function AboutSection() {
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
           {link("dosya.dev", "https://dosya.dev")}
           {link(t("about.label.releaseNotes"), "https://dosya.dev/changelog/")}
-          {link(t("profile.label.helpCenter"), "https://dosya.dev/help")}
+          {link(t("profile.label.helpCenter"), "https://dosya.dev/help/")}
           <button onClick={() => setShowAck((v) => !v)} aria-expanded={showAck} className="text-[var(--color-text)] underline decoration-[var(--color-border)] underline-offset-[3px] hover:decoration-current">
             {t("about.label.acknowledgements")}
           </button>
-          {link(t("profile.label.termsOfService"), "https://dosya.dev/terms-of-service")}
-          {link(t("profile.label.privacyPolicy"), "https://dosya.dev/privacy-policy")}
+          {link(t("profile.label.termsOfService"), "https://dosya.dev/terms-of-service/")}
+          {link(t("profile.label.privacyPolicy"), "https://dosya.dev/privacy-policy/")}
         </div>
         {showAck && (
           <div className="max-h-80 overflow-y-auto rounded-lg border p-3" style={{ borderColor: "var(--color-border)" }}>
@@ -1593,23 +1615,41 @@ function AboutSection() {
 // ── Shared Components ───────────────────────────────────────────────
 
 function Modal({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  const dialog = useDialog(onClose);
+  const headingId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const { ref: dialogRef } = dialog;
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    panelRef.current = el;
+    return dialogRef(el);
+  }, [dialogRef]);
+  // Every caller opens with a heading (and the change-email flow swaps it per
+  // step): the dialog takes its name from whichever heading is showing.
+  useEffect(() => {
+    const heading = panelRef.current?.querySelector("h2, h3");
+    if (heading && !heading.id) heading.id = headingId;
+  });
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-      <div className="w-full max-w-md rounded-xl bg-[var(--color-bg)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+      <div {...dialog} ref={ref} aria-labelledby={headingId} className="w-full max-w-md rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
         {children}
       </div>
-      <div className="fixed inset-0 -z-10" onClick={onClose} />
+      <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={onClose} />
     </div>
   );
 }
 
 function PasswordInput({ label, value, onChange, autoComplete }: { label: string; value: string; onChange: (v: string) => void; autoComplete?: string }) {
+  const fid = useId();
+  const t = useT();
   const [show, setShow] = useState(false);
   return (
     <div>
-      <label className="mb-1 block text-sm font-medium">{label}</label>
+      <label htmlFor={`${fid}-input`} className="mb-1 block text-sm font-medium">{label}</label>
       <div className="relative">
         <input
+          id={`${fid}-input`}
           type={show ? "text" : "password"}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -1617,7 +1657,7 @@ function PasswordInput({ label, value, onChange, autoComplete }: { label: string
           className="w-full rounded-lg border px-3 py-2 pe-10 text-sm outline-none focus:border-[var(--color-primary)]"
           style={{ borderColor: "var(--color-border)" }}
         />
-        <button type="button" onClick={() => setShow(!show)} className="absolute inset-e-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]">
+        <button type="button" onClick={() => setShow(!show)} aria-label={show ? t("common.accessibility.hidePassword") : t("common.accessibility.showPassword")} className="absolute inset-e-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]">
           {show ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>
       </div>

@@ -764,6 +764,7 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
     if (e.key === " ") { e.preventDefault(); if (!locked) onToggle(); }
   };
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the OpenControl inside is the keyboard and screen reader path
     <div
       data-testid={`photo-${file.id}`}
       className={`group relative aspect-square cursor-pointer overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
@@ -838,6 +839,7 @@ const VideoCard = memo(function VideoCard({ file, selected, anySelected, active,
     if (e.key === " ") { e.preventDefault(); if (!locked) onToggle(); }
   };
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the OpenControl inside is the keyboard and screen reader path
     <div
       data-testid={`video-${file.id}`}
       data-kind="video"
@@ -902,6 +904,7 @@ const DocumentTile = memo(function DocumentTile({ file, selected, anySelected, a
     if (e.key === " ") { e.preventDefault(); if (!locked) onToggle(); }
   };
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the OpenControl inside is the keyboard and screen reader path
     <div
       data-testid={`document-${file.id}`}
       data-kind="document"
@@ -972,6 +975,7 @@ const LibraryListRow = memo(function LibraryListRow({ file, kind, columns, selec
     if (e.key === " ") { e.preventDefault(); if (!locked) onToggle(); }
   };
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the OpenControl inside is the keyboard and screen reader path
     <div
       data-testid={`library-row-${file.id}`}
       data-kind={KIND_COPY[kind].noun}

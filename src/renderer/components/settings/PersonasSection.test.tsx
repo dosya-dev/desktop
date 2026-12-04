@@ -194,7 +194,7 @@ describe("Personas settings section", () => {
   it("has its heading and a link to how Personas protects privacy", async () => {
     await mount();
     expect(container!.querySelector("h1")!.textContent).toBe("Personas settings");
-    const link = container!.querySelector<HTMLAnchorElement>('a[href="https://dosya.dev/biometric-data-policy"]')!;
+    const link = container!.querySelector<HTMLAnchorElement>('a[href="https://dosya.dev/biometric-data-policy/"]')!;
     expect(link.textContent).toBe("How Personas protects your privacy");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");

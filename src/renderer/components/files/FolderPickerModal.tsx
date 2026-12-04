@@ -9,6 +9,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { FolderIcon } from "@/components/files/FileIcon";
 import { useT } from "@/lib/i18n";
 import { useAutoDir } from "@/lib/bidi-ui";
+import { useDialog } from "@/lib/use-dialog";
 
 export type PickerFolder = { id: string; name: string; parent_id: string | null; file_count: number };
 
@@ -35,6 +36,7 @@ export function FolderPickerModal({
 }) {
   const ownDir = useAutoDir();
   const t = useT();
+  const dialog = useDialog(onClose);
   type Folder = { id: string; name: string; parent_id: string | null; file_count: number };
 
   // Flatten the (always-expanded) tree into a single ordered list ONCE, in
@@ -73,8 +75,10 @@ export function FolderPickerModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
       <div
-        className="mx-4 w-full min-w-0 max-w-sm rounded-xl bg-[var(--color-bg)] shadow-xl"
+        {...dialog}
+        className="mx-4 w-full min-w-0 max-w-sm rounded-xl bg-[var(--color-bg)] shadow-xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="border-b px-5 py-4" style={{ borderColor: "var(--color-border)" }}>
@@ -142,7 +146,7 @@ export function FolderPickerModal({
           </button>
         </div>
       </div>
-      <div className="fixed inset-0 -z-10" onClick={onClose} />
+      <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={onClose} />
     </div>
   );
 }

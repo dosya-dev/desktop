@@ -1,4 +1,4 @@
-import { appendFile, mkdir, rename, stat } from "fs/promises";
+import { appendFile, chmod, mkdir, rename, stat } from "fs/promises";
 import { join } from "path";
 import { format } from "util";
 
@@ -14,6 +14,9 @@ import { format } from "util";
  * Logging must never break the app: every fs error is swallowed.
  */
 
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+
 export interface FileLogger {
   write(level: string, args: unknown[]): void;
   flush(): Promise<void>;
@@ -23,7 +26,12 @@ export function createFileLogger(dir: string, opts?: { maxBytes?: number; fileNa
   const maxBytes = opts?.maxBytes ?? 5 * 1024 * 1024;
   const flushMs = opts?.flushMs ?? 250;
   const file = join(dir, opts?.fileName ?? "main.log");
-  let chain: Promise<void> = mkdir(dir, { recursive: true }).then(() => {}, () => {});
+  // Owner-only: the log holds file names and local paths. mkdir's mode only
+  // applies to a folder it creates, so a folder left by an older build is
+  // tightened with chmod (a no-op on Windows, where ACLs already scope userData).
+  let chain: Promise<void> = mkdir(dir, { recursive: true, mode: DIR_MODE })
+    .then(() => chmod(dir, DIR_MODE))
+    .then(() => {}, () => {});
   let approxSize = -1; // unknown until the first write stats the file
 
   // Lines are batched rather than written one at a time. A console line is
@@ -39,12 +47,17 @@ export function createFileLogger(dir: string, opts?: { maxBytes?: number; fileNa
     const payload = buffer.join("");
     buffer = [];
     try {
-      if (approxSize < 0) approxSize = await stat(file).then((s) => s.size, () => 0);
+      if (approxSize < 0) {
+        approxSize = await stat(file).then((s) => s.size, () => 0);
+        // Files written by older builds were created 0644; tighten them once.
+        await chmod(file, FILE_MODE).catch(() => {});
+        await chmod(`${file}.old`, FILE_MODE).catch(() => {});
+      }
       if (approxSize > 0 && approxSize + payload.length > maxBytes) {
         await rename(file, `${file}.old`).catch(() => {});
         approxSize = 0;
       }
-      await appendFile(file, payload, "utf-8");
+      await appendFile(file, payload, { encoding: "utf-8", mode: FILE_MODE });
       approxSize += payload.length;
     } catch {
       // Logging must never break the app.

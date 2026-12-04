@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useId } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   FileUp,
@@ -89,6 +90,7 @@ const STATUS_LABEL: Record<RequestStatus, MessageKey> = {
 };
 
 export function FileRequestsPage() {
+  const fid = useId();
   const ownDir = useAutoDir();
   const { active } = useWorkspace();
   const queryClient = useQueryClient();
@@ -96,6 +98,8 @@ export function FileRequestsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [closeTarget, setCloseTarget] = useState<FileRequest | null>(null);
+  const createDialog = useDialog(() => setShowCreate(false));
+  const closeDialog = useDialog(() => setCloseTarget(null));
   const [title, setTitle] = useState("");
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
@@ -264,29 +268,30 @@ export function FileRequestsPage() {
       {/* Create Modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-md rounded-xl bg-[var(--color-bg)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+          <div {...createDialog} className="w-full max-w-md rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
             <h3 className="mb-4 text-lg font-semibold">{t("file-requests.heading.newFileRequest")}</h3>
             <div className="space-y-3">
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("file-requests.label.title")}</label>
-                <input data-testid="create-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder={t("file-requests.placeholder.eGBrandAssetsForQ2Campaign")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                <label htmlFor={`${fid}-title`} className="mb-1 block text-sm font-medium">{t("file-requests.label.title")}</label>
+                <input id={`${fid}-title`} data-testid="create-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder={t("file-requests.placeholder.eGBrandAssetsForQ2Campaign")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("file-requests.label.inviteByEmailOptional")}</label>
-                <input data-testid="create-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("file-requests.placeholder.recipientExampleCom")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                <label htmlFor={`${fid}-email`} className="mb-1 block text-sm font-medium">{t("file-requests.label.inviteByEmailOptional")}</label>
+                <input id={`${fid}-email`} data-testid="create-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("file-requests.placeholder.recipientExampleCom")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.messageOptional")}</label>
-                <textarea data-testid="create-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={2} placeholder={t("file-requests.placeholder.anyInstructionsForTheUploader")} className="w-full resize-none rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                <label htmlFor={`${fid}-message`} className="mb-1 block text-sm font-medium">{t("common.label.messageOptional")}</label>
+                <textarea id={`${fid}-message`} data-testid="create-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={2} placeholder={t("file-requests.placeholder.anyInstructionsForTheUploader")} className="w-full resize-none rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-sm font-medium">{t("file-requests.label.expiresInDays")}</label>
-                  <input data-testid="create-expiry" type="number" value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} min={1} max={90} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                  <label htmlFor={`${fid}-expiry`} className="mb-1 block text-sm font-medium">{t("file-requests.label.expiresInDays")}</label>
+                  <input id={`${fid}-expiry`} data-testid="create-expiry" type="number" value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} min={1} max={90} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium">{t("file-requests.label.maxFiles")}</label>
-                  <input data-testid="create-max-files" type="number" value={maxFiles} onChange={(e) => setMaxFiles(e.target.value)} min={1} placeholder={t("file-requests.placeholder.unlimited")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                  <label htmlFor={`${fid}-maxfiles`} className="mb-1 block text-sm font-medium">{t("file-requests.label.maxFiles")}</label>
+                  <input id={`${fid}-maxfiles`} data-testid="create-max-files" type="number" value={maxFiles} onChange={(e) => setMaxFiles(e.target.value)} min={1} placeholder={t("file-requests.placeholder.unlimited")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
                 </div>
               </div>
             </div>
@@ -297,13 +302,13 @@ export function FileRequestsPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setShowCreate(false)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setShowCreate(false)} />
         </div>
       )}
 
       {closeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...closeDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="text-lg font-semibold">{t("file-requests.heading.closeThisRequest")}</h3>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {t("file-requests.description.itStopsAcceptingUploadsFilesAlreadyReceivedAreKept")}
@@ -335,7 +340,9 @@ export function FileRequestsPage() {
  * desktop's shell has no nested routing for it.
  */
 function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClose: () => void }) {
+  const addErrorId = useId();
   const ownDir = useAutoDir();
+  const dialog = useDialog(onClose);
   const queryClient = useQueryClient();
   const t = useT();
   const [newEmail, setNewEmail] = useState("");
@@ -406,16 +413,18 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/20" onClick={onClose}>
+    <div role="presentation" className="fixed inset-0 z-40 flex justify-end bg-black/20" onClick={onClose}>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
       <aside
+        {...dialog}
         data-testid="request-detail"
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-[420px] flex-col overflow-y-auto border-s bg-[var(--color-bg)]"
+        className="flex h-full w-[min(420px,100%)] flex-col overflow-y-auto border-s bg-[var(--color-bg)] outline-none"
         style={{ borderColor: "var(--color-border)" }}
       >
         <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: "var(--color-border)" }}>
           <p dir={request.title ? ownDir : undefined} className="truncate text-sm font-semibold">{request.title || t("file-requests.label.untitledRequest")}</p>
-          <button data-testid="request-detail-close" onClick={onClose} className="text-[var(--color-text-muted)]">
+          <button data-testid="request-detail-close" onClick={onClose} aria-label={t("common.close")} className="text-[var(--color-text-muted)]">
             <X size={16} />
           </button>
         </div>
@@ -515,8 +524,11 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
             <div className="mt-3">
               <div className="flex items-center gap-2">
                 <input
+                  aria-label={t("file-requests.placeholder.inviteAnotherAddress")}
                   data-testid="recipient-add-input"
                   type="email"
+                  aria-invalid={addInvalid || addError ? true : undefined}
+                  aria-describedby={addInvalid || addError ? addErrorId : undefined}
                   value={newEmail}
                   onChange={(e) => { setNewEmail(e.target.value); if (addError) setAddError(null); setAddInvalid(false); }}
                   placeholder={t("file-requests.placeholder.inviteAnotherAddress")}
@@ -525,6 +537,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
                 />
                 <button
                   data-testid="recipient-add"
+                  aria-label={t("common.action.invite")}
                   onClick={() => {
                     const value = newEmail.trim().toLowerCase();
                     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) { setAddError(null); setAddInvalid(true); return; }
@@ -539,7 +552,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
                 </button>
               </div>
               {(addInvalid || addError) && (
-                <p data-testid="recipient-add-error" dir={!addInvalid && addErrorRaw ? ownDir : undefined} className="mt-1 text-xs text-[var(--color-danger)]">{addInvalid ? t("file-requests.error.enterAValidEmailAddress") : addError}</p>
+                <p id={addErrorId} data-testid="recipient-add-error" dir={!addInvalid && addErrorRaw ? ownDir : undefined} className="mt-1 text-xs text-[var(--color-danger)]">{addInvalid ? t("file-requests.error.enterAValidEmailAddress") : addError}</p>
               )}
             </div>
           )}
@@ -550,6 +563,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
           {editing ? (
             <div className="space-y-2">
               <input
+                aria-label={t("file-requests.placeholder.title")}
                 data-testid="request-edit-title"
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
@@ -558,6 +572,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
                 style={{ borderColor: "var(--color-border)" }}
               />
               <textarea
+                aria-label={t("file-requests.placeholder.message")}
                 data-testid="request-edit-message"
                 value={editMessage}
                 onChange={(e) => setEditMessage(e.target.value)}

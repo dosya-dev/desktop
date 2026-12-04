@@ -4,7 +4,7 @@ import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
 import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, UnsafeSyncPathError } from "./filesystem-safety";
-import { isProtectedName, isRemotePathIgnored, isSyncTrashName, SYNC_TRASH_DIR } from "./ignore-rules";
+import { isProtectedName, isRemotePathIgnored, isSyncTrashName, REMOTE_FOLDS_CASE, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
 import type { SyncIndex, PairMeta } from "./index-db";
 import { migrateJsonStateIfNeeded } from "./index-migrate";
@@ -1536,7 +1536,7 @@ export class SyncEngine extends EventEmitter {
    * mode or poller delivered it (bounty 2026-11-07, recheck 2026-11-11).
    */
   private remotePathIgnored(rt: PairRuntime, relPath: string, isDirectory: boolean): boolean {
-    return isRemotePathIgnored(relPath, isDirectory, rt.pair.excludedPatterns, rt.pair.localPath, FOLDS_CASE);
+    return isRemotePathIgnored(relPath, isDirectory, rt.pair.excludedPatterns, rt.pair.localPath, REMOTE_FOLDS_CASE);
   }
 
   /** The executor-side form of remotePathIgnored: refuse, never write. */

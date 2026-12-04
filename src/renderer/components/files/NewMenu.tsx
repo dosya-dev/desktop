@@ -124,10 +124,11 @@ export function NewMenuButton({
         <div
           ref={menuRef}
           role="menu"
+          tabIndex={-1}
           aria-label={t("files.action.new")}
           data-closing={closing ? "" : undefined}
           onKeyDown={onMenuKey}
-          className="anim-popover absolute inset-e-0 top-full z-50 mt-1 w-48 rounded-lg border bg-[var(--color-bg)] py-1 shadow-lg"
+          className="anim-popover absolute inset-e-0 top-full z-50 mt-1 w-48 rounded-lg border bg-[var(--color-bg)] py-1 shadow-lg outline-none"
           // The panel hangs from the button's inline-end corner and grows from it.
           style={{ borderColor: "var(--color-border)", transformOrigin: dir === "rtl" ? "top left" : "top right" }} // rtl-ok: mirrored
         >

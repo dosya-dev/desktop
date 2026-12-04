@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
@@ -52,6 +53,8 @@ export function GroupsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Group | null>(null);
+  const createDialog = useDialog(() => setCreating(false));
+  const deleteDialog = useDialog(() => setDeleteTarget(null));
 
   const { data: groups, isLoading, isError, refetch } = useQuery({
     queryKey: ["groups", active?.id],
@@ -156,6 +159,7 @@ export function GroupsPage() {
                 {editingId === g.id ? (
                   <>
                     <input
+                      aria-label={t("common.label.name")}
                       data-testid="group-rename-input"
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
@@ -169,13 +173,14 @@ export function GroupsPage() {
                     />
                     <button
                       data-testid="group-rename-save"
+                      aria-label={t("common.save")}
                       onClick={() => editName.trim() && renameMut.mutate({ id: g.id, name: editName.trim() })}
                       disabled={!editName.trim() || editName.trim().length > MAX_GROUP_NAME}
                       className="text-[var(--color-primary)] disabled:opacity-40"
                     >
                       <Check size={14} />
                     </button>
-                    <button data-testid="group-rename-cancel" onClick={() => setEditingId(null)} className="text-[var(--color-text-muted)]">
+                    <button data-testid="group-rename-cancel" onClick={() => setEditingId(null)} aria-label={t("common.cancel")} className="text-[var(--color-text-muted)]">
                       <X size={14} />
                     </button>
                   </>
@@ -271,9 +276,10 @@ export function GroupsPage() {
       {/* Create */}
       {creating && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...createDialog} className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="mb-4 text-lg font-semibold">{t("groups.heading.newGroup")}</h3>
             <input
+              aria-label={t("common.label.name")}
               data-testid="group-create-name"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -322,7 +328,7 @@ export function GroupsPage() {
       {/* Delete confirm */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...deleteDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="text-lg font-semibold">{t("groups.heading.deleteDeleteTargetName", { deleteTargetName: deleteTarget.name })}</h3>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {t("groups.description.theGroupGoesTheFilesAndFoldersInIt")}

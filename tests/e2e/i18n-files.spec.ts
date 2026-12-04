@@ -100,20 +100,20 @@ test.describe("Files page in Turkish", () => {
     await openFiles(page);
 
     await page.locator("tbody").getByText("Launch plan.docx", { exact: true }).click({ button: "right" });
-    await expect(page.getByRole("button", { name: "Düzenleyicide aç" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Sürüm geçmişi" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Düzenleyicide aç" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Sürüm geçmişi" })).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
 
     // Move to... opens the destination picker.
-    await page.getByRole("button", { name: "Taşıma hedefi seç…" }).click();
+    await page.getByRole("menuitem", { name: "Taşıma hedefi seç…" }).click();
     await expect(page.getByText("Taşıma: “Launch plan.docx”")).toBeVisible();
     await expect(page.getByText("Kök (en üst düzey)")).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
     await page.getByRole("button", { name: "İptal" }).click();
 
     await page.locator("tbody").getByText("Client Work", { exact: true }).click({ button: "right" });
-    await expect(page.getByRole("button", { name: "Aç", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Bilgileri göster" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Aç", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Bilgileri göster" })).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
     await page.keyboard.press("Escape");
     await page.mouse.click(5, 5);
@@ -127,7 +127,7 @@ test.describe("Files page in Turkish", () => {
   test("delete confirmation", async ({ appPage: page }) => {
     await openFiles(page);
     await page.locator("tbody").getByText("Meeting notes.txt", { exact: true }).click({ button: "right" });
-    await page.getByRole("button", { name: "Sil", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sil", exact: true }).click();
     await expect(page.getByText(/Bu işlemi Silinenler filtresinden geri alabilirsiniz/)).toBeVisible();
     await expect(page.getByRole("heading", { name: "1 öğe silinsin mi?" })).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
@@ -139,9 +139,9 @@ test.describe("Files page in Turkish", () => {
     expect(await leftoverEnglish(page)).toEqual([]);
 
     await page.locator("tbody").getByText("Budget sheet.xlsx", { exact: true }).click({ button: "right" });
-    await expect(page.getByRole("button", { name: "Geri yükle" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Geri yükle" })).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
-    await page.getByRole("button", { name: "Kalıcı olarak sil" }).click();
+    await page.getByRole("menuitem", { name: "Kalıcı olarak sil" }).click();
     await expect(page.getByRole("heading", { name: "Kalıcı olarak silinsin mi?" })).toBeVisible();
     expect(await leftoverEnglish(page)).toEqual([]);
   });

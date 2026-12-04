@@ -316,7 +316,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
           the buttons opt out or the drag region would swallow their clicks. */}
       <div data-testid="viewer-header" className="titlebar-inset titlebar-drag flex shrink-0 items-center justify-between border-b pe-4 py-2.5" style={{ borderColor: "var(--color-border)" }}>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <svg viewBox="0 0 14 14" fill="none" width="14" height="14" className="shrink-0 text-[var(--color-text-muted)]">
+          <svg aria-hidden="true" viewBox="0 0 14 14" fill="none" width="14" height="14" className="shrink-0 text-[var(--color-text-muted)]">
             <path d="M1 7s2.5-4.5 6-4.5S13 7 13 7s-2.5 4.5-6 4.5S1 7 1 7z" stroke="currentColor" strokeWidth="1.1" />
             <circle cx="7" cy="7" r="2" stroke="currentColor" strokeWidth="1.1" />
           </svg>
@@ -479,7 +479,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
                 {isLiveStill(f) && <LiveBadge size="glyph" className="absolute top-0.5 inset-s-0.5" />}
                 {isVideo(f.name) && (
                   <div className="absolute bottom-0.5 inset-e-0.5 flex h-3.5 w-3.5 items-center justify-center rounded bg-black/50">
-                    <svg viewBox="0 0 8 8" fill="none" width="8" height="8"><path d="M2 1.5l4.5 2.5L2 6.5z" fill="#fff" /></svg>
+                    <svg aria-hidden="true" viewBox="0 0 8 8" fill="none" width="8" height="8"><path d="M2 1.5l4.5 2.5L2 6.5z" fill="#fff" /></svg>
                   </div>
                 )}
               </button>

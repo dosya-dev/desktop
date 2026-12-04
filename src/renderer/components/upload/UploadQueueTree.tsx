@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronRight, Loader2, AlertCircle, RefreshCw, X } from "lucide-react";
 import { FileIcon, FolderIcon } from "@/components/files/FileIcon";
 import { formatBytes } from "@/lib/format";
@@ -92,18 +92,89 @@ export function UploadQueueTree({
   // A big drop lists thousands of rows: past the threshold only the ones in
   // view (the box is max-h-80) are mounted.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const rowKey = (i: number) => {
+    const node = rows[i].node;
+    return node.kind === "folder" ? `d:${node.path}` : node.item.id;
+  };
   const win = useWindowedRows({
     count: rows.length,
     scroller,
     estimate: () => 42,
-    getKey: (i) => {
-      const node = rows[i].node;
-      return node.kind === "folder" ? `d:${node.path}` : node.item.id;
-    },
+    getKey: rowKey,
   });
 
+  // Keyboard, the ARIA tree pattern: one Tab stop (roving tabindex), Up/Down
+  // between visible rows, Right opens a folder or steps into it, Left closes
+  // it or steps out to its parent, Enter/Space toggle, Home/End jump. Tab from
+  // a row reaches that row's own Retry/Remove buttons.
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const keyIndex = useMemo(() => {
+    const m = new Map<string, number>();
+    rows.forEach((r, i) => m.set(r.node.kind === "folder" ? `d:${r.node.path}` : r.node.item.id, i));
+    return m;
+  }, [rows]);
+  const tabKey = focusKey !== null && keyIndex.has(focusKey) ? focusKey : rows.length > 0 ? rowKey(0) : null;
+  const pendingFocus = useRef<string | null>(null);
+  const rowElement = (key: string): HTMLElement | null => {
+    for (const el of scroller?.querySelectorAll<HTMLElement>("[data-tree-key]") ?? []) {
+      if (el.getAttribute("data-tree-key") === key) return el;
+    }
+    return null;
+  };
+  const focusRow = (i: number) => {
+    const key = rowKey(i);
+    setFocusKey(key);
+    const el = rowElement(key);
+    if (el) { el.focus(); return; }
+    pendingFocus.current = key;
+    win.scrollToIndex(i);
+  };
+  useLayoutEffect(() => {
+    const key = pendingFocus.current;
+    if (key === null) return;
+    const el = rowElement(key);
+    if (el) { pendingFocus.current = null; el.focus(); }
+  });
+
+  const onTreeKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    // Keys on a row's own buttons are theirs.
+    if (target.getAttribute("role") !== "treeitem") return;
+    const i = keyIndex.get(target.getAttribute("data-tree-key") ?? "");
+    if (i === undefined) return;
+    const { node, depth } = rows[i];
+    const last = rows.length - 1;
+    let to = -1;
+    switch (e.key) {
+      case "ArrowDown": to = Math.min(last, i + 1); break;
+      case "ArrowUp": to = Math.max(0, i - 1); break;
+      case "Home": to = 0; break;
+      case "End": to = last; break;
+      case "ArrowRight":
+      case "ArrowLeft": {
+        // Right steps in, Left steps out - mirrored in a right-to-left layout.
+        const rtl = getComputedStyle(target).direction === "rtl";
+        const inward = (e.key === "ArrowRight") !== rtl;
+        if (node.kind === "folder" && inward !== isOpen(node)) { e.preventDefault(); toggle(node); return; }
+        if (inward) { if (node.kind === "folder" && rows[i + 1]?.depth > depth) to = i + 1; }
+        else for (let j = i - 1; j >= 0; j--) if (rows[j].depth === depth - 1) { to = j; break; }
+        if (to < 0) { e.preventDefault(); return; }
+        break;
+      }
+      case "Enter":
+      case " ":
+        if (node.kind === "folder") { e.preventDefault(); toggle(node); }
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    focusRow(to);
+  };
+
   return (
-    <div ref={setScroller} className="max-h-80 overflow-auto" role="tree" aria-label={t("upload.heading.uploadQueue")}>
+    // eslint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: the treeitems take focus, not the tree
+    <div ref={setScroller} className="max-h-80 overflow-auto" role="tree" aria-label={t("upload.heading.uploadQueue")} onKeyDown={onTreeKey}>
       <div ref={win.boxRef} className="space-y-0.5" style={win.windowed ? { paddingTop: win.padTop, paddingBottom: win.padBottom } : undefined}>
       {win.rows.map(({ index }) => {
         const { node, depth, setSize, posInSet } = rows[index];
@@ -115,6 +186,9 @@ export function UploadQueueTree({
             index={index}
             measure={win.measure}
             pos={pos}
+            treeKey={`d:${node.path}`}
+            tabbable={tabKey === `d:${node.path}`}
+            onFocusRow={setFocusKey}
             folder={node}
             depth={depth}
             open={isOpen(node)}
@@ -128,6 +202,9 @@ export function UploadQueueTree({
             index={index}
             measure={win.measure}
             pos={pos}
+            treeKey={node.item.id}
+            tabbable={tabKey === node.item.id}
+            onFocusRow={setFocusKey}
             item={node.item}
             depth={depth}
             onRetry={() => onRetry([node.item.id])}
@@ -145,10 +222,27 @@ interface RowSlot {
   index: number;
   measure: (el: Element | null) => void;
   pos: { level: number; setSize: number; posInSet: number };
+  /** The row's key in the tree's roving focus, and whether it holds the Tab stop. */
+  treeKey: string;
+  tabbable: boolean;
+  onFocusRow: (key: string) => void;
 }
 
+/** A treeitem's focus props: in the Tab order only while it is the tree's current row. */
+function rowFocusProps(slot: RowSlot) {
+  return {
+    "data-tree-key": slot.treeKey,
+    tabIndex: slot.tabbable ? 0 : -1,
+    onFocus: (e: React.FocusEvent<HTMLElement>) => { if (e.target === e.currentTarget) slot.onFocusRow(slot.treeKey); },
+  };
+}
+
+const ROW_FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-primary)]";
+/** A row's action buttons: shown on hover, and while the row or a button in it has keyboard focus. */
+const ROW_ACTIONS = "shrink-0 flex gap-0.5 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-opacity";
+
 function FolderRow({
-  index, measure, pos, folder, depth, open, onToggle, onRetry, onRemove,
+  index, measure, pos, folder, depth, open, onToggle, onRetry, onRemove, ...slot
 }: RowSlot & {
   folder: UploadFolderNode<UploadQueueItem>;
   depth: number;
@@ -164,16 +258,19 @@ function FolderRow({
   const t = useT();
   const counts = { doneCount: folder.doneCount, fileCount: folder.fileCount, totalBytes: formatBytes(folder.totalBytes) };
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- tabIndex comes from rowFocusProps; Enter and arrows are handled by the tree's onTreeKey
     <div
       ref={measure}
       data-index={index}
+      // eslint-disable-next-line jsx-a11y/role-has-required-aria-props -- ARIA 1.2 does not require aria-selected on treeitem, and this tree has no selection
       role="treeitem"
       aria-level={pos.level}
       aria-setsize={pos.setSize}
       aria-posinset={pos.posInSet}
       aria-expanded={open}
       aria-label={folder.name}
-      className="group flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] cursor-pointer select-none"
+      {...rowFocusProps({ index, measure, pos, ...slot })}
+      className={`group flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] cursor-pointer select-none ${ROW_FOCUS}`}
       style={{ paddingInlineStart: `${12 + depth * INDENT}px` }}
       onClick={onToggle}
     >
@@ -195,7 +292,7 @@ function FolderRow({
           </span>
         </div>
         {!finished && (
-          <div className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
+          <div role="progressbar" aria-label={folder.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
             <div
               className="h-1 rounded-full transition-[width] duration-300"
               style={{
@@ -209,9 +306,10 @@ function FolderRow({
       {finished ? (
         <Check size={16} className="text-[var(--color-primary)] shrink-0" />
       ) : (
-        <div className="shrink-0 flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className={ROW_ACTIONS}>
           {folder.errorCount > 0 && (
             <button
+              tabIndex={slot.tabbable ? 0 : -1}
               onClick={(e) => { e.stopPropagation(); onRetry(); }}
               className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
               title={t("upload.tooltip.retryFailedInThisFolder")}
@@ -221,6 +319,7 @@ function FolderRow({
           )}
           {unfinished > 0 && (
             <button
+              tabIndex={slot.tabbable ? 0 : -1}
               onClick={(e) => { e.stopPropagation(); onRemove(); }}
               className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
               title={t("upload.tooltip.removeThisFolderSUnfinishedUploads")}
@@ -235,7 +334,7 @@ function FolderRow({
 }
 
 function FileRow({
-  index, measure, pos, item, depth, onRetry, onRemove,
+  index, measure, pos, item, depth, onRetry, onRemove, ...slot
 }: RowSlot & {
   item: UploadQueueItem;
   depth: number;
@@ -248,11 +347,13 @@ function FileRow({
     <div
       ref={measure}
       data-index={index}
+      // eslint-disable-next-line jsx-a11y/role-has-required-aria-props -- ARIA 1.2 does not require aria-selected on treeitem, and this tree has no selection
       role="treeitem"
       aria-level={pos.level}
       aria-setsize={pos.setSize}
       aria-posinset={pos.posInSet}
-      className="group flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)]"
+      {...rowFocusProps({ index, measure, pos, ...slot })}
+      className={`group flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] ${ROW_FOCUS}`}
       // A file sits under its folder's name, past where the chevron would be.
       style={{ paddingInlineStart: `${12 + depth * INDENT + (depth > 0 ? 22 : 0)}px` }}
     >
@@ -279,7 +380,7 @@ function FileRow({
         </div>
         {/* Per-file progress bar */}
         {item.status === "uploading" && (
-          <div className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
+          <div role="progressbar" aria-label={item.file.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress)} className="mt-1 h-1 w-full rounded-full bg-[var(--color-border)]">
             <div
               className="h-1 rounded-full transition-[width] duration-200"
               style={{ width: `${Math.max(item.progress, 1)}%`, background: "var(--color-primary)" }}
@@ -292,14 +393,14 @@ function FileRow({
       </div>
 
       {/* Actions */}
-      <div className="shrink-0 flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className={ROW_ACTIONS}>
         {item.status === "error" && (
-          <button onClick={onRetry} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]" title={t("common.retry")}>
+          <button tabIndex={slot.tabbable ? 0 : -1} onClick={onRetry} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]" title={t("common.retry")}>
             <RefreshCw size={13} />
           </button>
         )}
         {(item.status === "pending" || item.status === "uploading" || item.status === "error") && (
-          <button onClick={onRemove} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title={t("common.remove")}>
+          <button tabIndex={slot.tabbable ? 0 : -1} onClick={onRemove} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title={t("common.remove")}>
             <X size={13} />
           </button>
         )}

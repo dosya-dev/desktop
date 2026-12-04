@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useId } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useLocation } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -87,6 +88,7 @@ const TABS: { id: Tab; label: MessageKey; icon: React.ReactNode }[] = [
 
 
 export function SettingsPage() {
+  const fid = useId();
   const t = useT();
   const { active } = useWorkspace();
   const queryClient = useQueryClient();
@@ -245,8 +247,9 @@ export function SettingsPage() {
               />
 
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.name")}</label>
+                <label htmlFor={`${fid}-name`} className="mb-1 block text-sm font-medium">{t("common.label.name")}</label>
                 <input
+                  id={`${fid}-name`}
                   type="text"
                   value={wsName}
                   onChange={(e) => setWsName(e.target.value)}
@@ -428,6 +431,7 @@ function TroubleshootingSection() {
   const t = useT();
   const [confirmReset, setConfirmReset] = useState(false);
   const [busy, setBusy] = useState<"cache" | "reset" | null>(null);
+  const resetDialog = useDialog(() => { if (busy !== "reset") setConfirmReset(false); });
   const queryClient = useQueryClient();
 
   const clearCache = async () => {
@@ -521,7 +525,9 @@ function TroubleshootingSection() {
       {confirmReset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div
-            className="w-full max-w-md rounded-xl border bg-[var(--color-bg)] p-6 shadow-xl"
+            {...resetDialog}
+            role="alertdialog"
+            className="w-full max-w-md rounded-xl border bg-[var(--color-bg)] p-6 shadow-xl outline-none"
             style={{ borderColor: "var(--color-border)" }}
           >
             <h3 className="mb-2 text-lg font-semibold">{t("settings.heading.resetAppDataQuestionSentenceCase")}</h3>
@@ -642,10 +648,12 @@ function NumberInput({
   value: number;
   onChange: (v: number) => void;
 }) {
+  const fid = useId();
   return (
     <div>
-      <label className="mb-1 block text-sm font-medium">{label}</label>
+      <label htmlFor={`${fid}-input`} className="mb-1 block text-sm font-medium">{label}</label>
       <input
+        id={`${fid}-input`}
         type="number"
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
@@ -657,7 +665,7 @@ function NumberInput({
   );
 }
 
-function Toggle({
+export function Toggle({
   label,
   description,
   checked,
@@ -668,13 +676,19 @@ function Toggle({
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
+  const id = useId();
   return (
     <div className="flex items-start justify-between gap-4">
       <div>
-        <p className="text-sm font-medium">{label}</p>
-        <p className="text-xs text-[var(--color-text-muted)]">{description}</p>
+        <p id={`${id}-label`} className="text-sm font-medium">{label}</p>
+        <p id={`${id}-desc`} className="text-xs text-[var(--color-text-muted)]">{description}</p>
       </div>
       <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-desc`}
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
           checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"
@@ -763,6 +777,7 @@ function WorkspaceIconUpload({
           )}
           <button
             onClick={() => fileRef.current?.click()}
+            aria-label={hasImage ? t("settings.action.changePhoto") : t("settings.action.uploadPhoto")}
             className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100"
           >
             <Pencil size={16} />

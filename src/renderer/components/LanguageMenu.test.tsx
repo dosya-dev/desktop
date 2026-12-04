@@ -56,7 +56,8 @@ describe("LanguageMenu", () => {
   it("shows the active language and lists every language by its own name", async () => {
     await mount();
     expect(trigger().textContent).toBe("en");
-    expect(trigger().getAttribute("aria-label")).toBe("Language: English");
+    // The code on screen leads the name (WCAG 2.5.3 label in name).
+    expect(trigger().getAttribute("aria-label")).toBe("EN Language: English");
 
     await act(async () => trigger().click());
     const { LOCALES, LOCALE_LABELS } = await import("../../i18n/locales");

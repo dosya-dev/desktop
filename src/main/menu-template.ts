@@ -98,6 +98,10 @@ export type SimpleActionId =
   | "new-folder"
   | "download-selected"
   | "share-selected"
+  | "open-selected"
+  | "rename-selected"
+  | "move-selected"
+  | "delete-selected"
   | "find"
   | "toggle-sidebar"
   | "toggle-details"
@@ -153,7 +157,7 @@ const simple = (label: string, id: SimpleActionId, extra: Partial<TemplateItem> 
   ({ label, action: { kind: "simple", id }, ...extra });
 const external = (label: string, url: string): TemplateItem => ({ label, action: { kind: "external", url } });
 
-export const HELP_URL = "https://dosya.dev/help";
+export const HELP_URL = "https://dosya.dev/help/";
 export const CHANGELOG_URL = "https://dosya.dev/changelog/";
 
 /**
@@ -217,6 +221,14 @@ function fileMenu(ctx: MenuContext): TemplateItem {
       SEP,
       simple(t("menus.action.downloadSelected"), "download-selected", { enabled: hasSelection }),
       simple(t("menus.action.shareSelected"), "share-selected", { enabled: hasSelection }),
+      SEP,
+      // The selection's own commands, a keyboard path that does not need the
+      // context menu. No accelerators: on macOS a menu key wins over the page,
+      // and F2 or Delete would stop working in every text field.
+      simple(t("files.open"), "open-selected", { enabled: onFiles && ctx.state.selectionCount === 1 }),
+      simple(t("common.action.rename"), "rename-selected", { enabled: onFiles && ctx.state.selectionCount === 1 }),
+      simple(t("files.label.moveTo"), "move-selected", { enabled: hasSelection }),
+      simple(t("common.delete"), "delete-selected", { enabled: hasSelection }),
       SEP,
       role("close", closeLabel(ctx)),
       ...(mac ? [] : [simple(t("menus.action.signOut"), "sign-out", { enabled: signedIn }), SEP, role("quit", quitLabel(ctx))]),

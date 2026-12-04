@@ -4,13 +4,14 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   X, Download, Copy, Trash2, Eye, Share2, Lock, RotateCcw, Loader2,
-  MessageCircle, Send, CornerDownRight, Pencil,
+  MessageCircle, Send, CornerDownRight, Pencil, Flag, Ban,
 } from "lucide-react";
 import { toast } from "sonner";
 import { autoDir, Bdi, Part, useAutoDir } from "@/lib/bidi-ui";
 import { api, ApiError, apiBase } from "@/lib/api-client";
 import { LIMITS, validateCommentBody } from "@dosya-dev/shared";
 import { useT } from "@/lib/i18n";
+import { useDialog } from "@/lib/use-dialog";
 import type { T } from "../../../i18n/translator";
 import { richText } from "@/lib/rich-text";
 import { useAvatarVersion, userAvatarUrl } from "@/lib/avatar-version";
@@ -21,6 +22,8 @@ import { FilePreviewImage } from "@/components/files/FilePreviewImage";
 import { fileIconSrc } from "@/components/files/FileIcon";
 import { type ViewerFile, downloadViaDialog } from "@/components/files/FileViewer";
 import { DosyaVideo } from "@dosya-dev/video-player/react";
+import { ReportDialog } from "@/components/safety/ReportDialog";
+import { BlockConfirmDialog } from "@/components/safety/BlockConfirmDialog";
 import "@dosya-dev/video-player/skin.css";
 
 interface Version {
@@ -88,6 +91,7 @@ function commentsQuery(fileId: string, workspaceId: string) {
 const COMMENTS_PREFETCH_DELAY_MS = 400;
 
 export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVersions = false, onClose, onCopy, onDelete, onShare, onView, onRefresh }: FileDetailPanelProps) {
+  const dialog = useDialog(onClose);
   const ownDir = useAutoDir();
   const t = useT();
   const [tab, setTab] = useState<"info" | "comments">(initialTab);
@@ -212,16 +216,18 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/20">
-      <div className="fixed inset-0" onClick={onClose} />
+      <div className="fixed inset-0" aria-hidden="true" onClick={onClose} />
       <div
+        {...dialog}
+        aria-label={t("files.label.fileDetails")}
         data-testid="file-detail-panel"
-        className="relative z-10 flex h-full w-80 flex-col border-s bg-[var(--color-bg)] shadow-xl"
+        className="relative z-10 flex h-full w-80 max-w-full flex-col border-s bg-[var(--color-bg)] shadow-xl outline-none"
         style={borderStyle}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b px-5 py-3" style={borderStyle}>
           <span className="text-sm font-semibold">{t("files.label.fileDetails")}</span>
-          <button onClick={onClose} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
+          <button onClick={onClose} aria-label={t("common.close")} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
             <X size={14} />
           </button>
         </div>
@@ -240,6 +246,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                 {lockError && <div dir={lockErrorRaw ? ownDir : undefined} className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-[var(--color-danger)]">{lockError}</div>}
                 <input
                   type="password"
+                  aria-label={t("common.label.password")}
                   value={lockPassword}
                   onChange={(e) => setLockPassword(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleUnlock()}
@@ -547,6 +554,7 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
   if (isAudio(file.name)) {
     return (
       <div className="flex h-20 w-full items-center justify-center bg-[var(--color-bg-secondary)] px-4">
+        {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user files carry no caption track to offer */}
         <audio src={rawWithUt} controls className="h-10 w-full" preload="metadata" />
       </div>
     );
@@ -587,6 +595,9 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
   const [editBody, setEditBody] = useState("");
   const { userId, roleName } = usePermissions();
   const queryClient = useQueryClient();
+  // Report and Block, offered on other people's comments (Guideline 1.2).
+  const [reportComment, setReportComment] = useState<Comment | null>(null);
+  const [blockComment, setBlockComment] = useState<Comment | null>(null);
 
   const { data: commentsData, isLoading: commentsLoading } = useQuery(commentsQuery(file.id, workspaceId));
 
@@ -704,6 +715,10 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
     },
     onCancelEdit: () => setEditId(null),
     onDelete: () => deleteMut.mutate(c.id),
+    // Only once the viewer is known: an unknown viewer might be the author.
+    isOthers: !!userId && c.user_id !== userId,
+    onReport: () => setReportComment(c),
+    onBlock: () => setBlockComment(c),
   });
 
   return (
@@ -738,6 +753,27 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
         )}
       </div>
 
+      {reportComment && (
+        <ReportDialog
+          target={{
+            type: "comment",
+            id: reportComment.id,
+            name: reportComment.body,
+            workspaceId,
+            reportedUserId: reportComment.user_id,
+          }}
+          onClose={() => setReportComment(null)}
+        />
+      )}
+      {blockComment && (
+        <BlockConfirmDialog
+          name={blockComment.user_name}
+          target={{ userId: blockComment.user_id }}
+          onClose={() => setBlockComment(null)}
+          onBlocked={() => { if (replyTo?.user_id === blockComment.user_id) setReplyTo(null); }}
+        />
+      )}
+
       {replyTo && (
         <div
           data-testid="comment-reply-strip"
@@ -765,6 +801,7 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
       <div className="border-t px-4 py-3" style={{ borderColor: "var(--color-border)" }}>
         <div className="flex items-end gap-2">
           <textarea
+            aria-label={t("files.placeholder.writeAComment")}
             data-testid="comment-input"
             value={newComment}
             onChange={(e) => setNewComment(e.target.value)}
@@ -781,6 +818,7 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
           />
           <button
             data-testid="comment-send"
+            aria-label={t("sharing.action.send")}
             onClick={submit}
             disabled={!newComment.trim() || postMut.isPending}
             className="rounded-lg p-2 text-[var(--color-primary-fg)] disabled:opacity-50"
@@ -835,6 +873,10 @@ function CommentBubble(props: {
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onDelete: () => void;
+  /** Someone else's comment: offer Report and Block. */
+  isOthers: boolean;
+  onReport: () => void;
+  onBlock: () => void;
 }) {
   const ownDir = useAutoDir();
   const { comment } = props;
@@ -888,12 +930,35 @@ function CommentBubble(props: {
               <Trash2 size={12} />
             </button>
           )}
+          {props.isOthers && (
+            <>
+              <button
+                data-testid={`comment-${comment.id}-report`}
+                onClick={props.onReport}
+                title={t("safety.action.report")}
+                aria-label={t("safety.action.report")}
+                className="rounded p-0.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
+              >
+                <Flag size={12} />
+              </button>
+              <button
+                data-testid={`comment-${comment.id}-block`}
+                onClick={props.onBlock}
+                title={t("safety.action.blockName", { name: comment.user_name })}
+                aria-label={t("safety.action.blockName", { name: comment.user_name })}
+                className="rounded p-0.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
+              >
+                <Ban size={12} />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {props.editing ? (
         <div>
           <textarea
+            aria-label={t("files.placeholder.writeAComment")}
             data-testid="comment-edit-input"
             value={props.editBody}
             onChange={(e) => props.onEditBody(e.target.value)}

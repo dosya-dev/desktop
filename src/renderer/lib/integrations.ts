@@ -74,7 +74,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.mountYourWorkspaceAsANetworkDriveOnMacOS",
     tag: "integrations.label.mountAsDrive",
     icon: HardDrive,
-    docsUrl: "https://dosya.dev/developer/webdav",
+    docsUrl: "https://dosya.dev/developer/webdav/",
   },
   {
     slug: "s3",
@@ -82,7 +82,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.pointAnyS3CompatibleToolOrSDKAtYour",
     tag: "integrations.label.s3API",
     icon: Cloud,
-    docsUrl: "https://dosya.dev/developer/s3",
+    docsUrl: "https://dosya.dev/developer/s3/",
   },
   {
     slug: "sftp",
@@ -90,7 +90,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.uploadAndManageFilesWithAnySFTPClientFileZilla",
     tag: "integrations.label.secureTransfer",
     icon: Server,
-    docsUrl: "https://dosya.dev/developer/sftp",
+    docsUrl: "https://dosya.dev/developer/sftp/",
   },
   {
     slug: "rclone",
@@ -98,7 +98,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.copySyncAndMountYourFilesFromTheCommand",
     tag: "integrations.label.syncMount",
     icon: RefreshCw,
-    docsUrl: "https://dosya.dev/developer/rclone",
+    docsUrl: "https://dosya.dev/developer/rclone/",
   },
   {
     slug: "cli",
@@ -106,7 +106,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.scriptUploadsDownloadsAndFolderSyncFromYourTerminal",
     tag: "integrations.label.terminal",
     icon: Terminal,
-    docsUrl: "https://dosya.dev/developer/cli",
+    docsUrl: "https://dosya.dev/developer/cli/",
   },
   {
     slug: "rest-api",
@@ -114,7 +114,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.automateEverythingWithTheDosyaRESTAPIAndBearer",
     tag: "integrations.label.httpAPI",
     icon: Code2,
-    docsUrl: "https://dosya.dev/developer/api",
+    docsUrl: "https://dosya.dev/developer/api/",
   },
   {
     slug: "google",
@@ -146,7 +146,7 @@ export const INTEGRATIONS: IntegrationMeta[] = [
     description: "integrations.description.getRealtimeHTTPNotificationsWhenFilesAreUploadedDeleted",
     tag: "integrations.label.events",
     icon: Webhook,
-    docsUrl: "https://dosya.dev/developer/api#webhooks",
+    docsUrl: "https://dosya.dev/developer/api/#webhooks",
   },
   {
     slug: "remote-download",

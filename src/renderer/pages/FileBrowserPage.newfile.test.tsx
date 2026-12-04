@@ -174,7 +174,8 @@ describe("right-click on empty space", () => {
   it("leaves a row to its own menu", async () => {
     await renderPage();
     rightClick(row("a.txt"));
-    expect(menuItems()).toEqual([]);
+    // The row's own menu, not the New menu.
+    expect(document.querySelector('[role="menu"]')?.getAttribute("aria-label")).toBe("Actions for a.txt");
     expect(button("Rename")).toBeTruthy();
     expect(button("Markdown file")).toBeUndefined();
   });

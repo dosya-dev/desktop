@@ -40,7 +40,7 @@ export function UnlockGate() {
           {t("vault.description.yourFilesAreEncryptedOnThisComputerBeforeThey")}
         </p>
         <a
-          href="https://dosya.dev/vault"
+          href="https://dosya.dev/vault/"
           target="_blank"
           rel="noopener noreferrer"
           className="text-xs font-medium text-[var(--color-primary)] underline underline-offset-2 hover:opacity-80"

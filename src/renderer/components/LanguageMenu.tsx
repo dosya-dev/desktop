@@ -61,7 +61,9 @@ export function LanguageMenu({
         }
         style={field ? { borderColor: "var(--color-border)" } : undefined}
         title={t("appearance.accessibility.languageName", { name: LOCALE_LABELS[locale] })}
-        aria-label={t("appearance.accessibility.languageName", { name: LOCALE_LABELS[locale] })}
+        // The titlebar chip shows only the code, and a name has to contain what
+        // is on screen (WCAG 2.5.3), so its name leads with that code.
+        aria-label={`${field ? "" : `${locale.toUpperCase()} `}${t("appearance.accessibility.languageName", { name: LOCALE_LABELS[locale] })}`}
         aria-haspopup="menu"
         data-testid={field ? "language-field-button" : "language-menu-button"}
         aria-expanded={open}

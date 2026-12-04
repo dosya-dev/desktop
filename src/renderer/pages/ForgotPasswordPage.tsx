@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, useId } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api-client";
 import { authErrorMessage } from "@/lib/auth-error";
@@ -14,6 +14,7 @@ import { passwordError } from "@/lib/password-error";
 type Step = "email" | "code" | "done";
 
 export function ForgotPasswordPage() {
+  const fid = useId();
   const t = useT();
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>("email");
@@ -116,15 +117,19 @@ export function ForgotPasswordPage() {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
             )}
 
             <form onSubmit={handleSendCode} className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
+                <label htmlFor={`${fid}-email`} className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
                 <div className="relative">
                   <Mail size={16} className="absolute inset-s-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
                   <input
+                    id={`${fid}-email`}
+                    autoComplete="email"
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? `${fid}-error` : undefined}
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -173,13 +178,18 @@ export function ForgotPasswordPage() {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
             )}
 
             <form onSubmit={handleResetPassword} className="space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.sixDigitCode")}</label>
+                <label htmlFor={`${fid}-code`} className="mb-1 block text-sm font-medium">{t("common.label.sixDigitCode")}</label>
                 <input
+                  id={`${fid}-code`}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? `${fid}-error` : undefined}
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -192,8 +202,12 @@ export function ForgotPasswordPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.newPassword")}</label>
+                <label htmlFor={`${fid}-password`} className="mb-1 block text-sm font-medium">{t("common.label.newPassword")}</label>
                 <input
+                  id={`${fid}-password`}
+                  autoComplete="new-password"
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? `${fid}-error` : undefined}
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -205,8 +219,12 @@ export function ForgotPasswordPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("forgot-password.label.confirmPassword")}</label>
+                <label htmlFor={`${fid}-confirm`} className="mb-1 block text-sm font-medium">{t("forgot-password.label.confirmPassword")}</label>
                 <input
+                  id={`${fid}-confirm`}
+                  autoComplete="new-password"
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? `${fid}-error` : undefined}
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}

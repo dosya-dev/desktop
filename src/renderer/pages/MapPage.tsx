@@ -6,6 +6,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { Protocol } from 'pmtiles';
 import { MapPin as MapPinIcon, Loader2 } from 'lucide-react';
 import { useWorkspace } from "@/lib/workspace-context";
+import { currentBudget } from "@/lib/resource-budget";
 import { subscribeThemeChange } from "@/lib/theme";
 import { fetchMapPins, type MapPin, type FilePin, type MapFilters } from "@/lib/map/map-pins";
 import { MapFilterPanel } from "@/components/map/MapFilterPanel";
@@ -236,7 +237,9 @@ export function MapPage() {
           // first of them instead of easing into a view that looks identical.
           onClick: () => {
             if (item.expandable) {
-              map.easeTo({ center: [item.lon, item.lat], zoom: item.expansionZoom });
+              // Jump instead of gliding when motion is reduced (system setting or the app's reduced effects).
+              const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || currentBudget().reduceEffects;
+              map.easeTo({ center: [item.lon, item.lat], zoom: item.expansionZoom, ...(still ? { duration: 0 } : {}) });
             } else {
               const first = samples.find((p): p is FilePin => p.kind === 'file');
               if (first) setViewerFile(first);

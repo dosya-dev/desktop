@@ -38,6 +38,8 @@ export interface WindowedRows {
   /** Ref for the element that holds the rows; its offset in the scroller is measured. */
   boxRef: (el: HTMLElement | null) => void;
   windowed: boolean;
+  /** Bring row `index` into view (mounting it when windowed); a no-op when every row is already mounted. */
+  scrollToIndex: (index: number) => void;
 }
 
 interface Options {
@@ -201,7 +203,7 @@ export function useWindowedRows({ count, scroller, estimate, getKey, enabled }: 
   if (!windowed) {
     const rows: WindowedRow[] = [];
     for (let i = 0; i < count; i++) rows.push({ index: i, key: getKey(i) });
-    return { rows, padTop: 0, padBottom: 0, measure: noop, boxRef: setBox, windowed: false };
+    return { rows, padTop: 0, padBottom: 0, measure: noop, boxRef: setBox, windowed: false, scrollToIndex: noop };
   }
 
   const items = virtualizer.getVirtualItems();
@@ -213,5 +215,6 @@ export function useWindowedRows({ count, scroller, estimate, getKey, enabled }: 
     measure: virtualizer.measureElement,
     boxRef: setBox,
     windowed: true,
+    scrollToIndex: (index: number) => virtualizer.scrollToIndex(index, { align: "auto" }),
   };
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Link2,
@@ -10,6 +11,8 @@ import {
   Clock,
   ExternalLink,
   Search,
+  Flag,
+  Ban,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api-client";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -19,6 +22,9 @@ import { autoDir, useAutoDir } from "@/lib/bidi-ui";
 import { useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
 import type { MessageKey } from "../../i18n/keys";
+import { ReportDialog } from "@/components/safety/ReportDialog";
+import { BlockConfirmDialog } from "@/components/safety/BlockConfirmDialog";
+import { BLOCKS_KEY, fetchBlocks } from "@/lib/safety-api";
 
 interface ShareLink {
   link_id: string;
@@ -36,6 +42,8 @@ interface ShareLink {
   region: string | null;
   folder_name: string | null;
   sharer_name: string | null;
+  /** Who shared it; lets a link someone else shared offer "Block sender". */
+  created_by?: string | null;
   status: "active" | "expiring" | "expired" | "revoked";
   display_name: string;
   url: string;
@@ -85,6 +93,10 @@ export function SharedLinksPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
   const [revokeTarget, setRevokeTarget] = useState<ShareLink | null>(null);
+  // Report / Block sender on links other people shared (Guideline 1.2).
+  const [reportLink, setReportLink] = useState<ShareLink | null>(null);
+  const [blockLink, setBlockLink] = useState<ShareLink | null>(null);
+  const revokeDialog = useDialog(() => setRevokeTarget(null));
 
   const { data, isLoading } = useQuery({
     queryKey: ["shares", active?.id],
@@ -107,9 +119,16 @@ export function SharedLinksPage() {
     },
   });
 
+  // People the user blocked. Their links leave the "With me" tab only: this
+  // page is the workspace's management list, so the server keeps returning
+  // every link an admin may need to revoke, and "Mine" is unaffected.
+  const blocks = useQuery({ queryKey: BLOCKS_KEY, queryFn: fetchBlocks, enabled: tab === "shared" });
+  const blockedIds = new Set((blocks.data ?? []).map((b) => b.id));
+
   const links = (data?.links ?? []).filter((l) => {
     if (tab === "mine" && !l.is_mine) return false;
     if (tab === "shared" && l.is_mine) return false;
+    if (tab === "shared" && l.created_by && blockedIds.has(l.created_by)) return false;
     if (statusFilter !== "all" && l.status !== statusFilter) return false;
     if (search && !l.display_name.toLowerCase().includes(search.toLowerCase()))
       return false;
@@ -177,10 +196,11 @@ export function SharedLinksPage() {
             />
             <input
               type="text"
+              aria-label={t("shared-links.placeholder.filter")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("shared-links.placeholder.filter")}
-              className="rounded-lg border py-1.5 ps-8 pe-3 text-sm outline-none"
+              className="rounded-lg border py-1.5 ps-8 pe-3 text-sm outline-none focus:border-[var(--color-primary)]"
               style={{ borderColor: "var(--color-border)", width: 180 }}
             />
           </div>
@@ -210,7 +230,7 @@ export function SharedLinksPage() {
                   <th className="py-2 text-start font-medium w-14">{t("shared-links.column.views")}</th>
                   <th className="py-2 text-start font-medium w-24">{t("shared-links.column.expiry")}</th>
                   <th className="py-2 text-start font-medium w-20">{t("common.column.status")}</th>
-                  <th className="py-2 text-start w-16"></th>
+                  <th className="py-2 text-start w-24"></th>
                 </tr>
               </thead>
               <tbody>
@@ -274,6 +294,28 @@ export function SharedLinksPage() {
                             <Trash2 size={14} />
                           </button>
                         )}
+                        {!link.is_mine && (
+                          <button
+                            data-testid={`share-report-${link.link_id}`}
+                            onClick={() => setReportLink(link)}
+                            className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)] hover:text-[var(--color-danger)]"
+                            title={t("safety.action.report")}
+                            aria-label={t("safety.action.report")}
+                          >
+                            <Flag size={14} />
+                          </button>
+                        )}
+                        {!link.is_mine && link.created_by && (
+                          <button
+                            data-testid={`share-block-${link.link_id}`}
+                            onClick={() => setBlockLink(link)}
+                            className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)] hover:text-[var(--color-danger)]"
+                            title={t("safety.action.blockSender")}
+                            aria-label={t("safety.action.blockSender")}
+                          >
+                            <Ban size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -304,10 +346,30 @@ export function SharedLinksPage() {
         </div>
       </div>
 
+      {reportLink && (
+        <ReportDialog
+          target={{
+            type: "share",
+            id: reportLink.link_id,
+            name: reportLink.display_name,
+            workspaceId: active?.id,
+            reportedUserId: reportLink.created_by ?? null,
+          }}
+          onClose={() => setReportLink(null)}
+        />
+      )}
+      {blockLink?.created_by && (
+        <BlockConfirmDialog
+          name={blockLink.sharer_name}
+          target={{ userId: blockLink.created_by }}
+          onClose={() => setBlockLink(null)}
+        />
+      )}
+
       {/* Revoke Modal */}
       {revokeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...revokeDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="mb-2 text-lg font-semibold">{t("shared-links.heading.revokeShareLink")}</h3>
             <p className="mb-4 text-sm text-[var(--color-text-secondary)]">
               {richText(t, "shared-links.description.areYouSureYouWantToRevokeTheShare", {}, {
@@ -334,7 +396,7 @@ export function SharedLinksPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setRevokeTarget(null)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setRevokeTarget(null)} />
         </div>
       )}
     </div>

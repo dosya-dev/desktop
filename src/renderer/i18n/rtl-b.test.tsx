@@ -272,7 +272,7 @@ const SCREENS: Screen[] = [
   { name: "shared links", node: () => <SharedLinksPage />, hash: "c020bf649c77" },
   { name: "dashboard", node: () => <DashboardPage />, hash: "9aad8b870af4" },
   { name: "workspace dashboard", node: () => <WorkspaceDashboardPage />, hash: "9537ec5db1d1" },
-  { name: "upload page", node: () => <UploadPage />, hash: "904fb4351311" },
+  { name: "upload page", node: () => <UploadPage />, hash: "14ae210c3ea5" },
   {
     name: "upload queue tree",
     node: () => (
@@ -288,7 +288,7 @@ const SCREENS: Screen[] = [
   { name: "file requests", node: () => <FileRequestsPage />, hash: "d4b97d844f24" },
   { name: "file request details", node: () => <FileRequestsPage />, after: () => clickNth(1), hash: "7fb7083ace63" },
   { name: "file request create", node: () => <FileRequestsPage />, after: () => clickNth(0), hash: "3a1fe3c625cb" },
-  { name: "upload folder picker", node: () => <UploadPage />, after: () => clickNth(2), hash: "2e6bb4fd3bbd" },
+  { name: "upload folder picker", node: () => <UploadPage />, after: () => clickNth(2), hash: "0549ca4ba34d" },
   // The day heading and the row's age ("{days}d") are read against the clock,
   // so a real clock changed this hash every day: the old "ee8fb4295490" was
   // this same text as "Earlier" and "377d", the day it was recorded. Pinned

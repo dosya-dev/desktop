@@ -83,7 +83,7 @@ test.describe("a plain open does not re-trigger the restore effect", () => {
     await expect(page.getByText("Photo.png")).toBeVisible();
 
     await page.getByText("Photo.png").click({ button: "right" });
-    await page.getByRole("button", { name: "Comments" }).click();
+    await page.getByRole("menuitem", { name: "Comments" }).click();
 
     // Opened straight onto the comments tab.
     await expect(page.getByTestId("comment-input")).toBeVisible();

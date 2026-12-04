@@ -11,6 +11,7 @@ import {
   Plus,
   Upload,
   FileCheck2,
+  FilePlus,
 } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
 import { LanSession, type LanState } from "@/lib/lan-peer";
@@ -169,6 +170,7 @@ export function LanTransferPage() {
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   placeholder={t("common.label.sixDigitCode")}
+                  aria-label={t("common.label.sixDigitCode")}
                   dir="ltr"
                   inputMode="numeric"
                   className="ltr-value flex-1 rounded-lg border px-3 py-2 font-mono text-sm"
@@ -264,6 +266,7 @@ export function LanTransferPage() {
     const ownDir = useAutoDir();
     return (
       <div className="space-y-3">
+        {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- drop zone is a pointer target; the Select files button inside is the keyboard path */}
         <div
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
@@ -283,6 +286,16 @@ export function LanTransferPage() {
           <Upload size={22} className="mx-auto mb-2 text-[var(--color-text-muted)]" />
           <p className="text-sm font-medium">{t("lan-transfer.label.dropFilesToSend")}</p>
           <p className="text-xs text-[var(--color-text-muted)]">{t("lan-transfer.label.orClickToChooseThem")}</p>
+          {/* The zone itself is a mouse target; this is the keyboard and screen reader path to the picker. */}
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
+            className="mx-auto mt-3 flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--color-bg-secondary)]"
+            style={{ borderColor: "var(--color-border)" }}
+          >
+            <FilePlus size={13} aria-hidden />
+            {t("upload.action.selectFiles")}
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -304,7 +317,7 @@ export function LanTransferPage() {
                 {t("lan-transfer.label.sentOfTotal", { sent: formatBytes(sending.sent), total: formatBytes(sending.total) })}
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-bg-secondary)]">
+            <div role="progressbar" aria-label={sending.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={sending.total ? Math.round((sending.sent / sending.total) * 100) : 100} className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-bg-secondary)]">
               <div
                 className="h-full rounded-full transition-[width]"
                 style={{

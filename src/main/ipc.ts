@@ -26,6 +26,7 @@ import { detectDistribution } from "./distribution";
 import { clearSessionCookie } from "./session";
 import { isSessionCookieName, sessionCookieHeader } from "./session-cookie";
 import { buildDownloadUrl } from "./download-url";
+import { markFromInternet } from "./mark-of-the-web";
 import { tMain as t } from "./i18n";
 import { osDirection } from "./os-direction";
 import { clampZoom, createZoomSaver } from "./zoom";
@@ -405,7 +406,12 @@ export function registerIpcHandlers(apiBase: string): void {
     openSink(name, size));
   handle("lan:recv-chunk", (_event, { id, bytes }: { id: unknown; bytes: unknown }) =>
     writeSink(id, bytes));
-  handle("lan:recv-close", (_event, { id }: { id: unknown }) => closeSink(id));
+  // A peer's file is as foreign as a download, so it gets the same mark.
+  handle("lan:recv-close", async (_event, { id }: { id: unknown }) => {
+    const out = await closeSink(id);
+    await markFromInternet(out.path, "");
+    return out;
+  });
   handle("lan:recv-abort", (_event, { id }: { id: unknown }) => abortSink(id));
 
   // ── File Open ─────────────────────────────────────────────────────
@@ -460,6 +466,9 @@ export function registerIpcHandlers(apiBase: string): void {
       // but this keeps the file itself owner-only if that ever changes.
       const fileStream = createWriteStream(longPath(filePath), { mode: 0o600 });
       await pipeline(Readable.fromWeb(res.body as any), fileStream);
+      // Before opening: SmartScreen and Office only warn about a file that
+      // says it came from the internet. See mark-of-the-web.ts.
+      await markFromInternet(filePath, apiBase);
 
       // shell.openPath resolves to an error STRING ("" on success), so ignoring
       // it made every failure look like a successful open. Note the `\\?\`
@@ -537,6 +546,7 @@ export function registerIpcHandlers(apiBase: string): void {
 
       const fileStream = createWriteStream(longPath(filePath));
       await pipeline(Readable.fromWeb(res.body as any), fileStream);
+      await markFromInternet(filePath, apiBase);
       getAnalytics()?.track("file_download", { kind: "file" });
       return { ok: true, path: filePath };
     },
@@ -567,6 +577,7 @@ export function registerIpcHandlers(apiBase: string): void {
 
       const fileStream = createWriteStream(longPath(filePath));
       await pipeline(Readable.fromWeb(res.body as any), fileStream);
+      await markFromInternet(filePath, apiBase);
       getAnalytics()?.track("file_download", { kind: "archive" });
       return { ok: true, path: filePath };
     },
@@ -595,7 +606,11 @@ export function registerIpcHandlers(apiBase: string): void {
   handle("vault:save-open", (_event, { name }: { name: unknown }) => openVaultSink(name));
   handle("vault:save-chunk", (_event, { id, bytes, index }: { id: unknown; bytes: unknown; index: unknown }) =>
     writeVaultSink(id, bytes, index));
-  handle("vault:save-close", (_event, { id }: { id: unknown }) => closeVaultSink(id));
+  handle("vault:save-close", async (_event, { id }: { id: unknown }) => {
+    const out = await closeVaultSink(id);
+    await markFromInternet(out.path, apiBase);
+    return out;
+  });
   handle("vault:save-abort", (_event, { id }: { id: unknown }) => abortVaultSink(id));
 
   // ── 2FA QR generation ────────────────────────────────────────────

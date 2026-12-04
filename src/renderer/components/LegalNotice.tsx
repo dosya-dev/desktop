@@ -17,8 +17,8 @@ import type { ReactNode } from "react";
 import { useT } from "@/lib/i18n";
 import type { MessageKey } from "../../i18n/keys";
 
-const TERMS_URL = "https://dosya.dev/terms-of-service";
-const PRIVACY_URL = "https://dosya.dev/privacy-policy";
+const TERMS_URL = "https://dosya.dev/terms-of-service/";
+const PRIVACY_URL = "https://dosya.dev/privacy-policy/";
 
 function LegalLink({ href, children }: { href: string; children: React.ReactNode }) {
   return (

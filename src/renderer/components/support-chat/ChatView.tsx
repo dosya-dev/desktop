@@ -180,6 +180,7 @@ export function ChatView({ onBack }: { onBack: () => void }) {
             <History size={16} />
           </button>
           {canEnd && (
+            // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling from the controls inside; not an interaction of its own
             <div ref={menuRef} className="relative" onKeyDown={(e) => { if (e.key === "Escape") setMenuOpen(false); }}>
               <button
                 type="button"
@@ -241,6 +242,7 @@ function ConversationList({ onClose }: { onClose: () => void }) {
   useEffect(() => { void loadHistory(); }, [loadHistory]);
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- catches Escape bubbling from the controls inside; not an interaction of its own
     <div
       role="region"
       aria-label={t("support-chat.action.conversations")}

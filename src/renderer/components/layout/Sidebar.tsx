@@ -36,6 +36,8 @@ import {
 } from "lucide-react";
 import type { Workspace } from "@dosya-dev/shared";
 import { useAuth } from "@/lib/auth-context";
+import { Menu } from "@/components/ui/Menu";
+import { useDialog } from "@/lib/use-dialog";
 import { useWorkspace } from "@/lib/workspace-context";
 import { useSyncPaused, useSyncStore, useWorkspaceSyncSummaryKey } from "@/lib/sync-store";
 import { syncNavBadge, workspaceSyncSummary } from "@/lib/sync-summary";
@@ -192,6 +194,10 @@ export function Sidebar() {
   const [showCreate, setShowCreate] = useState(false);
   const [newWsName, setNewWsName] = useState("");
   const [newWsColor, setNewWsColor] = useState("#22c55e");
+  /** The workspace menu was opened from the keyboard: its first item takes focus. */
+  const wsByKeyboard = useRef(false);
+  const closeCreate = () => { setShowCreate(false); setNewWsName(""); setNewWsColor("#22c55e"); };
+  const createDialog = useDialog(closeCreate);
   // Two inputs decide this. The user's own choice, and the window being too
   // narrow to afford 260px of navigation - below that threshold a 700px window
   // would have had well under half its width left for actual content, so the
@@ -538,7 +544,7 @@ export function Sidebar() {
         <span className="relative">
           <Icon size={18} />
           {showPing && (
-            <span className="absolute -inset-e-1 -top-1 flex h-2.5 w-2.5">
+            <span aria-hidden="true" className="absolute -inset-e-1 -top-1 flex h-2.5 w-2.5">
               {/* Three pulses to catch the eye, then the solid dot alone: a
                   ping looping forever kept the compositor awake for as long
                   as any pair stayed in error. */}
@@ -547,10 +553,14 @@ export function Sidebar() {
             </span>
           )}
           {showPausedDot && (
-            <span className="absolute -inset-e-1 -top-1 h-2.5 w-2.5 rounded-full bg-gray-400" />
+            <span aria-hidden="true" className="absolute -inset-e-1 -top-1 h-2.5 w-2.5 rounded-full bg-gray-400" />
           )}
         </span>
         {!collapsed && <span className="flex-1">{label}</span>}
+        {/* The collapsed rail shows only a dot: say what it means. */}
+        {collapsed && <span className="sr-only">{label}</span>}
+        {collapsed && showPing && <span className="sr-only">{t("common.status.error")}</span>}
+        {collapsed && showPausedDot && <span className="sr-only">{t("common.status.paused")}</span>}
         {!collapsed && showPing && (
           <span className="text-[10px] font-medium text-red-500">{t("common.status.error")}</span>
         )}
@@ -622,7 +632,10 @@ export function Sidebar() {
         <button
           ref={wsBtnRef}
           data-testid="workspace-switcher"
-          onClick={() => {
+          aria-haspopup="menu"
+          aria-expanded={wsOpen}
+          onClick={(e) => {
+            wsByKeyboard.current = e.detail === 0;
             if (wsOpen) {
               setWsOpen(false);
               return;
@@ -661,8 +674,11 @@ export function Sidebar() {
             the inner wrapper's overflow-hidden cannot clip it). */}
         {wsOpen && (
           <>
-            <div className="fixed inset-0 z-40" onClick={() => setWsOpen(false)} />
-            <div
+            <div className="fixed inset-0 z-40" aria-hidden="true" onClick={() => setWsOpen(false)} />
+            <Menu
+              onClose={() => setWsOpen(false)}
+              initialFocus={wsByKeyboard.current ? "first" : "menu"}
+              aria-label={t("navigation.label.selectWorkspace")}
               data-testid="workspace-menu"
               className={`${
                 wsFlyout
@@ -687,6 +703,10 @@ export function Sidebar() {
                 return (
                   <button
                     key={ws.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={ws.id === active?.id}
+                    tabIndex={-1}
                     onClick={() => {
                       setWsOpen(false);
                       if (ws.id === active?.id) return;
@@ -694,7 +714,7 @@ export function Sidebar() {
                       setActive(ws);
                       window.setTimeout(() => setSwitchingWs(null), 2000);
                     }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] transition-colors"
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-sm hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] transition-colors"
                   >
                     <WorkspaceBadge ws={ws} className="h-6 w-6 rounded text-xs" />
                     <div className="min-w-0 flex-1 text-start">
@@ -735,28 +755,34 @@ export function Sidebar() {
                   </button>
                 );
               })}
-              <div className="my-1 h-px bg-[var(--color-border)]" />
+              <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />
               <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
                 onClick={() => {
                   setWsOpen(false);
                   navigate("/workspaces");
                 }}
-                className="flex w-full items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] transition-colors"
               >
                 <LayoutGrid size={14} />
                 {t("workspaces.heading.workspaceDashboard")}
               </button>
               <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
                 onClick={() => {
                   setWsOpen(false);
                   setShowCreate(true);
                 }}
-                className="flex w-full items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] transition-colors"
               >
                 <Plus size={14} />
                 {t("common.action.createWorkspace")}
               </button>
-            </div>
+            </Menu>
           </>
         )}
       </div>
@@ -825,7 +851,7 @@ export function Sidebar() {
           positioned panel would be clipped at 60px wide. */}
       {flyout && collapsed && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setFlyout(null)} />
+          <div className="fixed inset-0 z-40" aria-hidden="true" onClick={() => setFlyout(null)} />
           <div
             data-testid="nav-files-flyout"
             className="anim-pop-in fixed z-50 w-52 overflow-y-auto rounded-lg border p-1.5 shadow-lg"
@@ -862,7 +888,7 @@ export function Sidebar() {
               </div>
               <span className="text-xs font-medium">{storage.label}%</span>
             </div>
-            <div className="mb-1.5 h-1.5 rounded-full bg-[var(--color-border)]">
+            <div role="progressbar" aria-label={t("navigation.label.storage")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(storage.pct))} aria-valuetext={`${formatBytes(storageUsed)} / ${formatBytes(storageCap)}`} className="mb-1.5 h-1.5 rounded-full bg-[var(--color-border)]">
               <div
                 className="h-1.5 rounded-full transition-all"
                 style={{
@@ -929,8 +955,10 @@ export function Sidebar() {
       {/* Create Workspace Modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
           <div
-            className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl"
+            {...createDialog}
+            className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="mb-4 text-lg font-semibold">{t("navigation.heading.createWorkspace")}</h3>
@@ -946,6 +974,7 @@ export function Sidebar() {
               </div>
               <input
                 type="text"
+                aria-label={t("create-workspace.label.workspaceName")}
                 value={newWsName}
                 onChange={(e) => setNewWsName(e.target.value)}
                 onKeyDown={(e) =>
@@ -964,7 +993,7 @@ export function Sidebar() {
             </div>
             <div className="flex justify-end gap-2">
               <button
-                onClick={() => { setShowCreate(false); setNewWsName(""); setNewWsColor("#22c55e"); }}
+                onClick={closeCreate}
                 className="rounded-lg border px-4 py-2 text-sm"
                 style={{ borderColor: "var(--color-border)" }}
               >
@@ -980,7 +1009,7 @@ export function Sidebar() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => { setShowCreate(false); setNewWsName(""); setNewWsColor("#22c55e"); }} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={closeCreate} />
         </div>
       )}
       </div>{/* end inner scrollable */}

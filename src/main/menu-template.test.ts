@@ -310,7 +310,7 @@ test("Window differs per platform the way it always did", () => {
 test("Help opens the help centre, shortcuts, release notes, the log folder and the bug report", () => {
   const help = find(buildMenuTemplate(ctx()), "help");
   assert.equal(help.role, "help");
-  assert.deepEqual(item(help, "dosya Help").action, { kind: "external", url: "https://dosya.dev/help" });
+  assert.deepEqual(item(help, "dosya Help").action, { kind: "external", url: "https://dosya.dev/help/" });
   assert.deepEqual(item(help, "Keyboard Shortcuts").action, { kind: "simple", id: "shortcuts" });
   assert.equal(item(help, "Keyboard Shortcuts").accelerator, "CmdOrCtrl+/");
   assert.deepEqual(item(help, "What's New").action, { kind: "external", url: "https://dosya.dev/changelog/" });

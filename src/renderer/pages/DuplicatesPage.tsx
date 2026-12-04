@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CopyX, Folder, Loader2, Trash2 } from "lucide-react";
@@ -32,6 +33,7 @@ export function DuplicatesPage() {
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
+  const confirmDialog = useDialog(() => setConfirming(false));
   const [deleting, setDeleting] = useState(false);
 
   const query = useQuery({
@@ -214,7 +216,7 @@ export function DuplicatesPage() {
 
       {confirming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...confirmDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="text-lg font-semibold">{t("duplicates.heading.moveFileToTrash", { count: selected.size })}</h3>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {t("duplicates.description.thisReclaimsSizeTheyGoToTrashNotStraight", { size: humanSize(bytesSelected) })}

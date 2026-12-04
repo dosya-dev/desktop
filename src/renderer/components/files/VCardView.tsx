@@ -75,6 +75,7 @@ export function VCardView({ file, rawUrl }: Props) {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t("common.placeholder.searchContacts")}
+                aria-label={t("common.placeholder.searchContacts")}
                 className="h-8 w-full rounded-lg border ps-8 pe-2 text-xs outline-none focus:border-[var(--color-primary)]"
                 style={{ borderColor: "var(--color-border)" }}
               />

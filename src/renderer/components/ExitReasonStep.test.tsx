@@ -41,4 +41,14 @@ describe("ExitReasonStep", () => {
     await mount();
     expect(document.body.textContent).toContain("Please don't include personal details like passwords or card numbers.");
   });
+  it("Too slow sends too_slow; Other asks what it was", async () => {
+    const onContinue = await mount();
+    await click(button("Too slow"));
+    expect(document.body.textContent).toContain("Anything else? (optional)");
+    await click(button("Other"));
+    expect(document.body.textContent).toContain("What was it? (optional)");
+    expect(document.body.textContent).not.toContain("Anything else? (optional)");
+    await click(button("Continue"));
+    expect(onContinue).toHaveBeenCalledWith({ reason: "other" });
+  });
 });

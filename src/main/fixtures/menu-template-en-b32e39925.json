@@ -121,6 +121,41 @@
       "type": "separator"
      },
      {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
       "role": "close",
       "label": "Close Window"
      }
@@ -476,7 +511,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -645,6 +680,41 @@
       "type": "separator"
      },
      {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
+      },
+      "enabled": true
+     },
+     {
+      "type": "separator"
+     },
+     {
       "role": "close",
       "label": "Close Window"
      }
@@ -1060,7 +1130,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -1228,6 +1298,41 @@
       "type": "separator"
      },
      {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
       "role": "close",
       "label": "Close Window"
      }
@@ -1639,7 +1744,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -1729,6 +1834,41 @@
       "action": {
        "kind": "simple",
        "id": "share-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
       },
       "enabled": false
      },
@@ -2115,7 +2255,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -2230,6 +2370,41 @@
       "type": "separator"
      },
      {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
+      },
+      "enabled": true
+     },
+     {
+      "type": "separator"
+     },
+     {
       "role": "close",
       "label": "Close"
      },
@@ -2669,7 +2844,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -2777,6 +2952,41 @@
       "action": {
        "kind": "simple",
        "id": "share-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
       },
       "enabled": false
      },
@@ -3219,7 +3429,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -3326,6 +3536,41 @@
       "action": {
        "kind": "simple",
        "id": "share-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
       },
       "enabled": false
      },
@@ -3712,7 +3957,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -3820,6 +4065,41 @@
       "action": {
        "kind": "simple",
        "id": "share-selected"
+      },
+      "enabled": true
+     },
+     {
+      "type": "separator"
+     },
+     {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": true
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
       },
       "enabled": true
      },
@@ -4266,7 +4546,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -4374,6 +4654,41 @@
       "action": {
        "kind": "simple",
        "id": "share-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
       },
       "enabled": false
      },
@@ -4816,7 +5131,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {
@@ -5001,6 +5316,41 @@
       "type": "separator"
      },
      {
+      "label": "Open",
+      "action": {
+       "kind": "simple",
+       "id": "open-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Rename",
+      "action": {
+       "kind": "simple",
+       "id": "rename-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Move to...",
+      "action": {
+       "kind": "simple",
+       "id": "move-selected"
+      },
+      "enabled": false
+     },
+     {
+      "label": "Delete",
+      "action": {
+       "kind": "simple",
+       "id": "delete-selected"
+      },
+      "enabled": false
+     },
+     {
+      "type": "separator"
+     },
+     {
       "role": "close",
       "label": "Close Window"
      }
@@ -5354,7 +5704,7 @@
       "label": "dosya Help",
       "action": {
        "kind": "external",
-       "url": "https://dosya.dev/help"
+       "url": "https://dosya.dev/help/"
       }
      },
      {

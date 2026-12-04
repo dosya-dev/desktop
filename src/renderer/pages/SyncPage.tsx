@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useMemo, useRef } from "react";
+import { memo, useState, useEffect, useMemo, useRef, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../lib/auth-context";
@@ -43,6 +43,8 @@ import { toast } from "sonner";
 import { Bdi, externalDir, ipcErrorText, useAutoDir } from "@/lib/bidi-ui";
 import { openReport } from "../lib/report-problem-store";
 import { ConflictList } from "../components/sync/ConflictList";
+import { Menu } from "@/components/ui/Menu";
+import { useDialog } from "@/lib/use-dialog";
 import { intlLocale } from "@/lib/locale-state";
 import { translateExternal, useDir, useT } from "@/lib/i18n";
 import { usePairFolderLabel } from "@/lib/root-pairs";
@@ -124,6 +126,7 @@ export function SyncPage() {
   const [tab, setTab] = useState<Tab>("overview");
   const [showAdd, setShowAdd] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const helpDialog = useDialog(() => setShowHelp(false));
   // Sync › Add Folder to Sync… arrives as `/sync?add=1`.
   const location = useLocation();
   const addRequested = new URLSearchParams(location.search).get("add") === "1";
@@ -342,7 +345,7 @@ export function SyncPage() {
                   <span className="font-semibold text-[var(--color-primary)]">{syncProgress.pct}%</span>
                 </div>
               </div>
-              <div className="h-2 w-full rounded-full bg-[var(--color-border)]">
+              <div role="progressbar" aria-label={t("sync.tooltip.syncInProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={syncProgress.pct} className="h-2 w-full rounded-full bg-[var(--color-border)]">
                 <div
                   className="h-2 rounded-full transition-all duration-500"
                   style={{ width: `${Math.max(syncProgress.pct, 1)}%`, background: "var(--color-primary)" }}
@@ -369,7 +372,7 @@ export function SyncPage() {
                         <span className="ms-auto shrink-0 text-[var(--color-text-muted)]">
                           {formatBytes(t.bytesTransferred)} / {formatBytes(t.bytesTotal)}
                         </span>
-                        <div className="w-16 h-1 rounded-full bg-[var(--color-border)] shrink-0">
+                        <div role="progressbar" aria-label={t.fileName} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="w-16 h-1 rounded-full bg-[var(--color-border)] shrink-0">
                           <div
                             className="h-1 rounded-full transition-all duration-300"
                             style={{ width: `${Math.max(pct, 2)}%`, background: "var(--color-primary)" }}
@@ -690,10 +693,11 @@ export function SyncPage() {
       {/* How Sync Works Modal */}
       {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-lg rounded-xl bg-[var(--color-bg)] shadow-xl" onClick={(e) => e.stopPropagation()}>
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+          <div {...helpDialog} className="w-full max-w-lg rounded-xl bg-[var(--color-bg)] shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b px-6 py-4" style={{ borderColor: "var(--color-border)" }}>
               <h3 className="text-lg font-semibold">{t("sync.heading.howSyncWorks")}</h3>
-              <button onClick={() => setShowHelp(false)} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
+              <button onClick={() => setShowHelp(false)} aria-label={t("common.close")} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
                 <X size={16} />
               </button>
             </div>
@@ -789,7 +793,7 @@ export function SyncPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setShowHelp(false)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setShowHelp(false)} />
         </div>
       )}
 
@@ -816,6 +820,8 @@ const SyncPairRow = memo(function SyncPairRow({
   const dir = useDir();
   const folderName = usePairFolderLabel([pair]);
   const [showMenu, setShowMenu] = useState(false);
+  /** The pair menu was opened from the keyboard: its first item takes focus. */
+  const menuByKeyboard = useRef(false);
   // Under the button, aligned with its inline-end edge: the right edge in
   // left-to-right, the left edge (opening rightward) in right-to-left.
   const [menuPos, setMenuPos] = useState<{ top: number } & ({ right: number } | { left: number })>({ top: 0, right: 0 }); // rtl-ok: mirrored
@@ -934,7 +940,7 @@ const SyncPairRow = memo(function SyncPairRow({
                   {progressLabel}
                 </span>
               </div>
-              <div className="h-1.5 w-full rounded-full bg-[var(--color-border)]">
+              <div role="progressbar" aria-label={folderName(pair)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPct} aria-valuetext={progressLabel ? `${progressPct}% (${progressLabel})` : undefined} className="h-1.5 w-full rounded-full bg-[var(--color-border)]">
                 <div
                   className="h-1.5 rounded-full transition-all duration-300"
                   style={{ width: `${Math.max(progressPct, 2)}%`, background: s.color }}
@@ -1024,7 +1030,11 @@ const SyncPairRow = memo(function SyncPairRow({
             <div>
               <button
                 ref={(el) => { if (el) (el as any)._menuAnchor = el; }}
+                aria-label={t("support-chat.action.moreOptions")}
+                aria-haspopup="menu"
+                aria-expanded={showMenu}
                 onClick={(e) => {
+                  menuByKeyboard.current = e.detail === 0;
                   const rect = e.currentTarget.getBoundingClientRect();
                   setMenuPos(dir === "rtl"
                     ? { top: rect.bottom + 4, left: rect.left } // rtl-ok: mirrored
@@ -1037,30 +1047,39 @@ const SyncPairRow = memo(function SyncPairRow({
               </button>
               {showMenu && (
                 <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowMenu(false)} />
-                  <div
+                  <div className="fixed inset-0 z-40" aria-hidden="true" onClick={() => setShowMenu(false)} />
+                  <Menu
+                    onClose={() => setShowMenu(false)}
+                    initialFocus={menuByKeyboard.current ? "first" : "menu"}
+                    aria-label={folderName(pair)}
                     className="fixed z-50 w-40 rounded-lg border bg-[var(--color-bg)] py-1 shadow-lg"
                     style={{ borderColor: "var(--color-border)", ...menuPos }}
                   >
                     <button
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
                       onClick={() => { window.electronAPI.openSyncFolder(pair.pairId); setShowMenu(false); }}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-sm hover:bg-[var(--color-bg-secondary)]"
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-sm hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)]"
                     >
                       <FolderOpen size={13} /> {t("sync.action.openFolder")}
                     </button>
-                    <div className="my-1 h-px bg-[var(--color-border)]" />
+                    <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />
                     <button
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
                       onClick={async () => {
                         await window.electronAPI.removeSyncPair(pair.pairId);
                         onRefresh();
                         toast.success(t("sync.status.syncPairRemoved"));
                         setShowMenu(false);
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-[var(--color-danger)] hover:bg-[var(--color-bg-secondary)]"
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-[var(--color-danger)] hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)]"
                     >
                       <Trash2 size={13} /> {t("common.remove")}
                     </button>
-                  </div>
+                  </Menu>
                 </>
               )}
             </div>
@@ -1314,14 +1333,20 @@ const SyncActivityLog = memo(function SyncActivityLog({ logs, pairs }: { logs: S
 
 // ── SyncSettings ────────────────────────────────────────────────────
 
-function PrefToggle({ label, description, checked, onChange }: { label: string; description: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function PrefToggle({ label, description, checked, onChange }: { label: string; description: string; checked: boolean; onChange: (v: boolean) => void }) {
+  const id = useId();
   return (
     <div className="flex items-start justify-between gap-4">
       <div>
-        <p className="text-sm font-medium">{label}</p>
-        <p className="text-xs text-[var(--color-text-muted)]">{description}</p>
+        <p id={`${id}-label`} className="text-sm font-medium">{label}</p>
+        <p id={`${id}-desc`} className="text-xs text-[var(--color-text-muted)]">{description}</p>
       </div>
       <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-desc`}
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"}`}
       >
@@ -1340,6 +1365,7 @@ const SNOOZE_OPTIONS: { ms: number; label: MessageKey }[] = [
 ];
 
 function SyncSettings() {
+  const fid = useId();
   const t = useT();
   const { user } = useAuth();
   const [pollInterval, setPollInterval] = useState(30);
@@ -1395,22 +1421,22 @@ function SyncSettings() {
       {/* Transfer settings */}
       <div className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium">{t("sync.label.pollIntervalSeconds")}</label>
-          <input type="number" value={pollInterval} onChange={(e) => setPollInterval(Number(e.target.value))} min={10} max={300} className={numCls} style={border} />
+          <label htmlFor={`${fid}-poll`} className="mb-1 block text-sm font-medium">{t("sync.label.pollIntervalSeconds")}</label>
+          <input id={`${fid}-poll`} type="number" value={pollInterval} onChange={(e) => setPollInterval(Number(e.target.value))} min={10} max={300} className={numCls} style={border} />
           <p className="mt-1 text-xs text-[var(--color-text-muted)]">{t("sync.label.howOftenToCheckForRemoteChanges")}</p>
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium">{t("sync.label.maxConcurrentTransfers")}</label>
-          <input type="number" value={maxTransfers} onChange={(e) => setMaxTransfers(Number(e.target.value))} min={1} max={10} className={numCls} style={border} />
+          <label htmlFor={`${fid}-transfers`} className="mb-1 block text-sm font-medium">{t("sync.label.maxConcurrentTransfers")}</label>
+          <input id={`${fid}-transfers`} type="number" value={maxTransfers} onChange={(e) => setMaxTransfers(Number(e.target.value))} min={1} max={10} className={numCls} style={border} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="mb-1 block text-sm font-medium">{t("sync.label.uploadLimitKBS")}</label>
-            <input type="number" value={uploadKbps} onChange={(e) => setUploadKbps(Number(e.target.value))} min={0} className={numCls} style={border} />
+            <label htmlFor={`${fid}-upload`} className="mb-1 block text-sm font-medium">{t("sync.label.uploadLimitKBS")}</label>
+            <input id={`${fid}-upload`} type="number" value={uploadKbps} onChange={(e) => setUploadKbps(Number(e.target.value))} min={0} className={numCls} style={border} />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium">{t("sync.label.downloadLimitKBS")}</label>
-            <input type="number" value={downloadKbps} onChange={(e) => setDownloadKbps(Number(e.target.value))} min={0} className={numCls} style={border} />
+            <label htmlFor={`${fid}-download`} className="mb-1 block text-sm font-medium">{t("sync.label.downloadLimitKBS")}</label>
+            <input id={`${fid}-download`} type="number" value={downloadKbps} onChange={(e) => setDownloadKbps(Number(e.target.value))} min={0} className={numCls} style={border} />
           </div>
         </div>
         <p className="text-xs text-[var(--color-text-muted)]">{t("sync.description.zeroUnlimitedLimitsApplyAcrossAllTransfers")}</p>
@@ -1461,7 +1487,9 @@ const DEFAULT_EXCLUDED = [
 ];
 
 function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+  const fid = useId();
   const t = useT();
+  const dialog = useDialog(onClose);
   const { active } = useWorkspace();
   const workspaceId = active?.id ?? "";
   const [step, setStep] = useState(1);
@@ -1598,18 +1626,19 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-      <div className="w-full max-w-lg rounded-xl bg-[var(--color-bg)] shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+      <div {...dialog} className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl bg-[var(--color-bg)] shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
-        <div className="flex items-center justify-between border-b px-6 py-4" style={{ borderColor: "var(--color-border)" }}>
+        <div className="flex shrink-0 items-center justify-between border-b px-6 py-4" style={{ borderColor: "var(--color-border)" }}>
           <h3 className="text-lg font-semibold">{t("sync.heading.addSyncFolder")}</h3>
-          <button onClick={onClose} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
+          <button onClick={onClose} aria-label={t("common.close")} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
             <X size={16} />
           </button>
         </div>
 
         {/* Step indicator */}
-        <div className="flex items-center gap-0 border-b px-6 py-3" style={{ borderColor: "var(--color-border)" }}>
+        <div className="flex shrink-0 items-center gap-0 border-b px-6 py-3" style={{ borderColor: "var(--color-border)" }}>
           {steps.map((s, i) => (
             <div key={s.num} className="flex items-center">
               {i > 0 && (
@@ -1650,7 +1679,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
         </div>
 
         {/* Step content */}
-        <div className="px-6 py-5 min-h-[320px]">
+        <div className="min-h-0 overflow-y-auto px-6 py-5">
           {/* ── Step 1: Folders ── */}
           {step === 1 && (
             <div className="space-y-5">
@@ -1672,7 +1701,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                         : "hover:bg-[var(--color-bg-secondary)]"
                     }`}
                   >
-                    <svg viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    <svg aria-hidden="true" viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
                     {t("sync.action.rootEntireWorkspace")}
                   </button>
                   {(folderChildren.get(null) ?? []).map((f: any) => (
@@ -1845,7 +1874,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                 </div>
               )}
               <div>
-                <label className="mb-1.5 block text-sm font-medium">{t("sync.label.excludedFilesFolders")}</label>
+                <label htmlFor={`${fid}-pattern`} className="mb-1.5 block text-sm font-medium">{t("sync.label.excludedFilesFolders")}</label>
                 <p className="mb-3 text-xs text-[var(--color-text-muted)]">
                   {t("sync.description.thesePatternsWillBeSkippedDuringSyncYouCan")}
                 </p>
@@ -1854,6 +1883,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
               {/* Add new pattern */}
               <div className="flex gap-2">
                 <input
+                  id={`${fid}-pattern`}
                   type="text"
                   value={newPattern}
                   onChange={(e) => setNewPattern(e.target.value)}
@@ -1886,6 +1916,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                         <span className="font-mono text-xs">{p}</span>
                         <button
                           onClick={() => removePattern(p)}
+                          aria-label={t("common.remove")}
                           className="rounded p-0.5 text-[var(--color-text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--color-danger)]"
                         >
                           <X size={12} />
@@ -1907,7 +1938,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t px-6 py-4" style={{ borderColor: "var(--color-border)" }}>
+        <div className="flex shrink-0 items-center justify-between border-t px-6 py-4" style={{ borderColor: "var(--color-border)" }}>
           <button
             onClick={() => step > 1 ? setStep(step - 1) : onClose()}
             className="rounded-lg border px-4 py-2 text-sm"
@@ -1939,7 +1970,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
           </div>
         </div>
       </div>
-      <div className="fixed inset-0 -z-10" onClick={onClose} />
+      <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={onClose} />
     </div>
   );
 }
@@ -1957,6 +1988,7 @@ function SyncFolderTreeItem({
   onSelect: (id: string, name: string) => void;
   depth: number;
 }) {
+  const t = useT();
   const ownDir = useAutoDir();
   const [expanded, setExpanded] = useState(depth < 1);
   const children = childrenMap.get(folder.id) ?? [];
@@ -1977,9 +2009,11 @@ function SyncFolderTreeItem({
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
+          aria-label={expanded ? t("vault.action.collapse") : t("vault.action.expand")}
+          aria-expanded={hasChildren ? expanded : undefined}
           className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--color-text-muted)] ${hasChildren ? "hover:bg-black/5" : "invisible"}`}
         >
-          <svg
+          <svg aria-hidden="true"
             viewBox="0 0 10 10"
             width="10"
             height="10"

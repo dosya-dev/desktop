@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { FileIcon } from "@/components/files/FileIcon";
 import { AiSearchCard } from "@/components/dashboard/AiSearchCard";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { actionLabel } from "@/lib/activity-labels";
 import { api } from "@/lib/api-client";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -226,7 +226,7 @@ export function DashboardPage() {
                       />
                       <span className="w-24 text-sm">{cat.name}</span>
                       <div className="flex-1">
-                        <div className="h-2 rounded-full bg-[var(--color-bg-tertiary)]">
+                        <div role="progressbar" aria-label={cat.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={barPct} aria-valuetext={formatBytes(cat.bytes)} className="h-2 rounded-full bg-[var(--color-bg-tertiary)]">
                           <div
                             className="h-2 rounded-full transition-all"
                             style={{
@@ -298,7 +298,7 @@ export function DashboardPage() {
                       </div>
                       <span className="w-28 truncate text-sm" title={m.name}>{m.name}</span>
                       <div className="flex-1">
-                        <div className="h-2 rounded-full bg-[var(--color-bg-tertiary)]">
+                        <div role="progressbar" aria-label={m.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="h-2 rounded-full bg-[var(--color-bg-tertiary)]">
                           <div
                             className="h-2 rounded-full bg-[var(--color-primary)] transition-all"
                             style={{ width: `${Math.max(pct, 1)}%` }}
@@ -428,9 +428,9 @@ function SyncCard() {
               <CheckCircle2 size={14} className="text-[var(--color-primary)]" />;
 
             return (
-              <div
+              <Link
                 key={p.pairId}
-                onClick={() => navigate("/sync")}
+                to="/sync"
                 className="flex items-center gap-2.5 rounded-lg px-3 py-2 cursor-pointer hover:bg-[var(--color-bg-secondary)] transition-colors"
               >
                 {icon}
@@ -445,7 +445,7 @@ function SyncCard() {
                 ) : (
                   <span className="text-xs capitalize text-[var(--color-text-muted)]">{p.status}</span>
                 )}
-              </div>
+              </Link>
             );
           })}
         </div>

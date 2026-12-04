@@ -11,6 +11,8 @@ import { fetchInbox, markRead, markAllRead, dismiss } from "@/lib/notifications-
 import { dayGroupLabel, notificationAge } from "@/components/notifications/notification-labels";
 import { useT } from "@/lib/i18n";
 import { Bdi, useAutoDir } from "@/lib/bidi-ui";
+import { BlockConfirmDialog } from "@/components/safety/BlockConfirmDialog";
+import { inviteTokenFromLink } from "@/lib/safety-api";
 
 /**
  * The full inbox. The dropdown in the title bar shows the latest 10; the API
@@ -35,6 +37,8 @@ export function NotificationsPage() {
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [readAllAt, setReadAllAt] = useState<number | null>(null);
+  // "Block this person" on a workspace invite (Guideline 1.2).
+  const [blockInvite, setBlockInvite] = useState<{ item: NotificationItem; token: string } | null>(null);
 
   const resetLocal = () => { setReadIds(new Set()); setDismissedIds(new Set()); setReadAllAt(null); };
   const refreshBadge = () => { void qc.invalidateQueries({ queryKey: ["notifications", "summary"] }); };
@@ -107,6 +111,7 @@ export function NotificationsPage() {
           <div className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--color-border)" }}>
             {g.items.map((item) => {
               const actions = parseActions(item.actions);
+              const inviteToken = item.type === "team_invite_received" ? inviteTokenFromLink(item.link_path) : null;
               return (
                 <div
                   key={item.id}
@@ -157,6 +162,15 @@ export function NotificationsPage() {
                         </button>
                       );
                     })}
+                    {inviteToken && (
+                      <button
+                        data-testid={`block-inviter-${item.id}`}
+                        onClick={() => setBlockInvite({ item, token: inviteToken })}
+                        className="text-xs font-medium text-[var(--color-danger)] hover:underline"
+                      >
+                        {t("safety.action.blockThisPerson")}
+                      </button>
+                    )}
                     <button
                       data-testid={`dismiss-${item.id}`}
                       aria-label={t("notifications.accessibility.dismissTitle", { title: item.title })}
@@ -172,6 +186,15 @@ export function NotificationsPage() {
           </div>
         </section>
       ))}
+
+      {blockInvite && (
+        <BlockConfirmDialog
+          name={blockInvite.item.actor_name}
+          target={{ inviteToken: blockInvite.token }}
+          onClose={() => setBlockInvite(null)}
+          onBlocked={() => { resetLocal(); void q.refetch(); refreshBadge(); }}
+        />
+      )}
 
       {q.hasNextPage && (
         <div className="flex justify-center pb-6">

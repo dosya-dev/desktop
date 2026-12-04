@@ -251,7 +251,7 @@ test.describe("right-to-left screens in Arabic", () => {
     expect(Math.abs(clamped.x - 16)).toBeLessThanOrEqual(1);
     await page.mouse.click(300, row.y + row.height / 2, { button: "right" });
 
-    await page.getByRole("button", { name: AR["files.action.share"], exact: true }).click();
+    await page.getByRole("menuitem", { name: AR["files.action.share"], exact: true }).click();
     await expect(page.locator("[data-testid=restrict-to-recipients]")).toBeVisible();
     await expectMirrored(page, "share modal");
     await page.getByRole("button", { name: AR["common.cancel"], exact: true }).click();
@@ -491,7 +491,7 @@ for (const lang of RTL_LANGS) {
 
       const row = await boxOf(page, "text=Project Report.pdf");
       await page.mouse.click(300, row.y + row.height / 2, { button: "right" });
-      await page.getByRole("button", { name: M["files.action.share"], exact: true }).click();
+      await page.getByRole("menuitem", { name: M["files.action.share"], exact: true }).click();
       await expect(page.locator("[data-testid=restrict-to-recipients]")).toBeVisible();
       await sweepScreen(page, lang, "share modal");
       await page.getByRole("button", { name: M["common.cancel"], exact: true }).click();

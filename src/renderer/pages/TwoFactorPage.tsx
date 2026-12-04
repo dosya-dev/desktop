@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, useId } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { api } from "@/lib/api-client";
 import { authErrorMessage } from "@/lib/auth-error";
@@ -10,6 +10,7 @@ import { useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
 
 export function TwoFactorPage() {
+  const fid = useId();
   const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
@@ -88,18 +89,22 @@ export function TwoFactorPage() {
         </div>
 
         {error && (
-          <div className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium">
+            <label htmlFor={`${fid}-code`} className="mb-1 block text-sm font-medium">
               {isRecovery ? t("two-factor.label.recoveryCode") : t("common.label.verificationCode")}
             </label>
             {isRecovery ? (
               <input
+                id={`${fid}-code`}
+                autoComplete="off"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? `${fid}-error` : undefined}
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
@@ -110,6 +115,10 @@ export function TwoFactorPage() {
               />
             ) : (
               <input
+                id={`${fid}-code`}
+                autoComplete="one-time-code"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? `${fid}-error` : undefined}
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}

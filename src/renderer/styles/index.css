@@ -785,3 +785,10 @@ html[data-theme-sweep]::view-transition {
 :root[dir="rtl"] [dir="auto"]:is(.text-end, .text-end *):not(.text-center, .text-center *, [dir="ltr"] *) { text-align: left; } /* rtl-ok: rtl selector, left is the start edge of an LTR island and the end edge of an RTL page */
 :root[dir="rtl"] [dir="auto"]:not(.text-center, .text-center *, .text-end, .text-end *, [dir="ltr"] *),
 :root[dir="rtl"] [dir="ltr"] [dir="auto"]:is(.text-end, .text-end *):not(.text-center, .text-center *) { text-align: right; } /* rtl-ok: rtl selector, right is the start edge of an RTL page and the end edge of an LTR island */
+
+/* Keyboard focus is always visible. A fallback only: anything that draws its
+   own focus style (outline-none plus a ring or border utility) wins, because
+   utilities sit above the base layer. */
+@layer base {
+  :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+}

@@ -1,5 +1,5 @@
-import { FOLDS_CASE, type RemotePathRef } from "./case-collisions";
-import { isRemotePathIgnored, shouldIgnoreEntry } from "./ignore-rules";
+import type { RemotePathRef } from "./case-collisions";
+import { isRemotePathIgnored, REMOTE_FOLDS_CASE, shouldIgnoreEntry } from "./ignore-rules";
 import { pathKey } from "./paths";
 import type { BaseView, RemoteFile, RemoteFolder, RemoteLookup } from "./planner";
 import type { ListedFile, RemoteListing } from "./remote-store";
@@ -208,7 +208,7 @@ export function remoteIgnoreTest(pair: SyncPair): (relPath: string, isDir: boole
   const patterns = pair.excludedPatterns;
   const root = pair.localPath.replace(/[\\/]+$/, "");
   const dirMemo = new Map<string, boolean>();
-  const slow = (relPath: string, isDir: boolean) => isRemotePathIgnored(relPath, isDir, patterns, pair.localPath, FOLDS_CASE);
+  const slow = (relPath: string, isDir: boolean) => isRemotePathIgnored(relPath, isDir, patterns, pair.localPath, REMOTE_FOLDS_CASE);
   const odd = (relPath: string) => relPath === "" || relPath.startsWith("/") || relPath.endsWith("/") || relPath.includes("//");
   const dirIgnored = (dirPath: string): boolean => {
     const memo = dirMemo.get(dirPath);
@@ -216,7 +216,7 @@ export function remoteIgnoreTest(pair: SyncPair): (relPath: string, isDir: boole
     const cut = dirPath.lastIndexOf("/");
     const result =
       (cut !== -1 && dirIgnored(dirPath.slice(0, cut))) ||
-      shouldIgnoreEntry(dirPath.slice(cut + 1), true, patterns, `${root}/${dirPath}`, FOLDS_CASE);
+      shouldIgnoreEntry(dirPath.slice(cut + 1), true, patterns, `${root}/${dirPath}`, REMOTE_FOLDS_CASE);
     dirMemo.set(dirPath, result);
     return result;
   };
@@ -225,6 +225,6 @@ export function remoteIgnoreTest(pair: SyncPair): (relPath: string, isDir: boole
     if (isDir) return dirIgnored(relPath);
     const cut = relPath.lastIndexOf("/");
     if (cut !== -1 && dirIgnored(relPath.slice(0, cut))) return true;
-    return shouldIgnoreEntry(relPath.slice(cut + 1), false, patterns, `${root}/${relPath}`, FOLDS_CASE);
+    return shouldIgnoreEntry(relPath.slice(cut + 1), false, patterns, `${root}/${relPath}`, REMOTE_FOLDS_CASE);
   };
 }

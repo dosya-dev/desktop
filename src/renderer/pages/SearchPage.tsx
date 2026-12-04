@@ -238,6 +238,7 @@ export function SearchPage() {
           />
           <input
             type="text"
+            aria-label={t("search.placeholder.searchFilesFoldersShares")}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && doSearch(input)}
@@ -252,7 +253,9 @@ export function SearchPage() {
                 setInput("");
                 setSearchParams({});
               }}
-              className="absolute inset-e-3 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+              aria-label={t("common.action.clear")}
+              // 24px target (WCAG 2.5.8); the icon sits where it did at p-0.5 / inset-e-3.
+              className="absolute inset-e-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
             >
               <X size={16} />
             </button>

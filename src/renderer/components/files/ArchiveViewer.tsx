@@ -738,8 +738,10 @@ function EntryPreview({
       />
     );
   } else if (isVideo(node.name)) {
+    // eslint-disable-next-line jsx-a11y/media-has-caption -- user files carry no caption track to offer
     body = <video key={url} src={url} controls className="max-w-full max-h-full rounded-md" />;
   } else if (isAudio(node.name)) {
+    // eslint-disable-next-line jsx-a11y/media-has-caption -- user files carry no caption track to offer
     body = <audio key={url} src={url} controls className="w-96" />;
   } else if (textReadable && tooLargeForText) {
     // Do not fetch an entry only to throw it away: the server bills egress on

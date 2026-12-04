@@ -222,6 +222,7 @@ export function ActivityPage() {
           <div className="flex items-center gap-1">
             <button
               onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label={t("common.tooltip.previousPage")}
               disabled={page <= 1}
               className="flex h-8 w-8 items-center justify-center rounded-lg border text-sm disabled:opacity-30"
               style={{ borderColor: "var(--color-border)" }}
@@ -261,6 +262,7 @@ export function ActivityPage() {
                 setPage((p) => Math.min(pagination.total_pages, p + 1))
               }
               disabled={page >= pagination.total_pages}
+              aria-label={t("common.tooltip.nextPage")}
               className="flex h-8 w-8 items-center justify-center rounded-lg border text-sm disabled:opacity-30"
               style={{ borderColor: "var(--color-border)" }}
             >

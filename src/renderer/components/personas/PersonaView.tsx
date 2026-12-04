@@ -548,10 +548,11 @@ function PhotoMenu({ items }: { items: { label: string; onPick: () => void }[] }
         <div
           ref={menuRef}
           role="menu"
+          tabIndex={-1}
           aria-label={t("personas.action.photoOptions")}
           data-closing={closing ? "" : undefined}
           onKeyDown={onMenuKey}
-          className="anim-popover absolute inset-e-0 top-full z-50 mt-1 min-w-40 rounded-lg border bg-[var(--color-bg)] py-1 text-start shadow-lg"
+          className="anim-popover absolute inset-e-0 top-full z-50 mt-1 min-w-40 rounded-lg border bg-[var(--color-bg)] py-1 text-start shadow-lg outline-none"
           style={{ borderColor: "var(--color-border)", transformOrigin: dir === "rtl" ? "top left" : "top right" }} // rtl-ok: mirrored
         >
           {items.map((item) => (

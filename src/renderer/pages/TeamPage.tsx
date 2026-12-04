@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useId } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Users,
@@ -75,6 +76,7 @@ const ROLE_LABELS: Record<string, { label: MessageKey; color: string; icon: Reac
 };
 
 export function TeamPage() {
+  const fid = useId();
   const ownDir = useAutoDir();
   const t = useT();
   const { active } = useWorkspace();
@@ -83,6 +85,8 @@ export function TeamPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("role_member");
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string } | null>(null);
+  const inviteDialog = useDialog(() => setShowInvite(false));
+  const removeDialog = useDialog(() => setRemoveTarget(null));
 
   const { can, permissions: myPerms } = usePermissions();
   const canManageRoles = can("manage_roles");
@@ -343,6 +347,7 @@ export function TeamPage() {
                               onClick={() =>
                                 setRemoveTarget({ id: m.membership_id, name: m.name })
                               }
+                              aria-label={t("team.heading.removeMember")}
                               className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)] hover:text-[var(--color-danger)]"
                             >
                               <Trash2 size={14} />
@@ -467,12 +472,13 @@ export function TeamPage() {
       {/* Invite Modal */}
       {showInvite && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...inviteDialog} className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="mb-4 text-lg font-semibold">{t("team.heading.inviteToWorkspace")}</h3>
             <div className="space-y-3">
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
+                <label htmlFor={`${fid}-email`} className="mb-1 block text-sm font-medium">{t("common.label.email")}</label>
                 <input
+                  id={`${fid}-email`}
                   type="email"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
@@ -483,11 +489,12 @@ export function TeamPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium">{t("team.label.role")}</label>
+                <label htmlFor={`${fid}-role`} className="mb-1 block text-sm font-medium">{t("team.label.role")}</label>
                 <select
+                  id={`${fid}-role`}
                   value={inviteRoleId}
                   onChange={(e) => setInviteRole(e.target.value)}
-                  className="w-full rounded-lg border px-3 py-2 text-sm outline-none"
+                  className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]"
                   style={{ borderColor: "var(--color-border)" }}
                 >
                   {/* From /api/roles, so this workspace's CUSTOM roles are
@@ -518,14 +525,14 @@ export function TeamPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setShowInvite(false)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setShowInvite(false)} />
         </div>
       )}
 
       {/* Remove Member Modal */}
       {removeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl">
+          <div {...removeDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
             <h3 className="mb-2 text-lg font-semibold">{t("team.heading.removeMember")}</h3>
             <p className="mb-4 text-sm text-[var(--color-text-secondary)]">
               {richText(t, "team.description.removeRemoveTargetNameFromThisWorkspace", {}, {
@@ -548,7 +555,7 @@ export function TeamPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setRemoveTarget(null)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setRemoveTarget(null)} />
         </div>
       )}
     </div>

@@ -131,7 +131,7 @@ const MODAL = ".anim-modal-panel";
 
 async function rowMenu(page: Page, name: string, item: string) {
   await page.locator("tbody").getByText(name, { exact: true }).click({ button: "right" });
-  await page.getByRole("button", { name: item, exact: true }).click();
+  await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
 
 test.describe("File panel and dialogs in Turkish", () => {

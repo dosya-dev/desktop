@@ -120,10 +120,12 @@ test.describe("sidebar", () => {
     await openFilesTree(page);
 
     // The sidebar owns filter selection now. Scope to the main content so the
-    // sidebar's own "Documents" row doesn't answer for the deleted chip.
+    // sidebar's own "Documents" row doesn't answer for the deleted chip, and
+    // leave out the rows' open controls (a folder may be called Documents).
     const main = page.locator("main");
-    await expect(main.getByRole("button", { name: "Documents", exact: true })).toHaveCount(0);
-    await expect(main.getByRole("button", { name: "Favourites", exact: true })).toHaveCount(0);
+    const notARow = page.locator(":not([data-open])");
+    await expect(main.getByRole("button", { name: "Documents", exact: true }).and(notARow)).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Favourites", exact: true }).and(notARow)).toHaveCount(0);
 
     // Prove the absence above is the chips being gone, not the locator being
     // broken: the same query finds them in the sidebar, where they now live.

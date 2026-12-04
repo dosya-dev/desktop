@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCheck, X, Settings } from "lucide-react";
@@ -12,6 +13,8 @@ import { dayGroupLabel, notificationAge } from "./notification-labels";
 import { useDir, useT } from "@/lib/i18n";
 import { Bdi, useAutoDir } from "@/lib/bidi-ui";
 import { useUserIdle } from "@/lib/use-visible-interval";
+import { BlockConfirmDialog } from "@/components/safety/BlockConfirmDialog";
+import { inviteTokenFromLink } from "@/lib/safety-api";
 
 const POLL_MS = 60_000;
 const IDLE_POLL_MS = 5 * 60_000;
@@ -38,6 +41,8 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
   const [open, setOpen] = useState(false);
   const idle = useUserIdle(IDLE_AFTER_MS);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // "Block this person" on a workspace invite (Guideline 1.2).
+  const [blockInvite, setBlockInvite] = useState<{ name: string | null; token: string } | null>(null);
 
   const summary = useQuery({
     queryKey: ["notifications", "summary"],
@@ -144,6 +149,7 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                 </div>
                 {g.items.map((item) => {
                   const actions = parseActions(item.actions);
+                  const inviteToken = item.type === "team_invite_received" ? inviteTokenFromLink(item.link_path) : null;
                   return (
                     <div
                       key={item.id}
@@ -158,7 +164,10 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                         unread={isUnread(item)}
                         size={28}
                       />
-                      <button onClick={() => openItem(item)} className="min-w-0 flex-1 text-start">
+                      {/* The actions sit beside the open button, not inside it: a
+                          button inside a button cannot be reached or named. */}
+                      <div className="min-w-0 flex-1">
+                      <button onClick={() => openItem(item)} className="block w-full min-w-0 text-start">
                         <p className={`flex items-center gap-1.5 text-xs ${isUnread(item) ? "font-semibold" : ""}`}>
                           <span dir={ownDir} className="truncate">{item.title}</span>
                           {/* Unread is a dot, not a tinted row: colouring every
@@ -178,8 +187,9 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                           {notificationAge(t, item.created_at, now)}
                           {item.actor_name ? <> · <Bdi>{item.actor_name}</Bdi></> : ""}
                         </p>
-                        {actions.length > 0 && (
-                          <span className="mt-1 flex gap-3">
+                      </button>
+                        {(actions.length > 0 || inviteToken) && (
+                          <div className="mt-1 flex gap-3">
                             {actions.map((a, i) => {
                               const to = a.handler === "navigate" ? mapActionPath(a.params?.path, "desktop") : null;
                               // A navigate action with no desktop route renders
@@ -187,7 +197,8 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                               // worse than its absence.
                               if (a.handler === "navigate" && !to) return null;
                               return (
-                                <span
+                                <button
+                                  type="button"
                                   key={i}
                                   data-testid={`action-${item.id}-${i}`}
                                   className="text-[11px] font-medium text-[var(--color-primary)] hover:underline"
@@ -198,12 +209,26 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                                   }}
                                 >
                                   {a.label}
-                                </span>
+                                </button>
                               );
                             })}
-                          </span>
+                            {inviteToken && (
+                              <button
+                                type="button"
+                                data-testid={`block-inviter-${item.id}`}
+                                className="text-[11px] font-medium text-[var(--color-danger)] hover:underline"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpen(false);
+                                  setBlockInvite({ name: item.actor_name, token: inviteToken });
+                                }}
+                              >
+                                {t("safety.action.blockThisPerson")}
+                              </button>
+                            )}
+                          </div>
                         )}
-                      </button>
+                      </div>
                       <button
                         data-testid={`dismiss-${item.id}`}
                         aria-label={t("notifications.accessibility.dismissTitle", { title: item.title })}
@@ -235,6 +260,15 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
             </button>
           </div>
         </div>
+      )}
+      {blockInvite && createPortal(
+        <BlockConfirmDialog
+          name={blockInvite.name}
+          target={{ inviteToken: blockInvite.token }}
+          onClose={() => setBlockInvite(null)}
+          onBlocked={refresh}
+        />,
+        document.body,
       )}
     </div>
   );

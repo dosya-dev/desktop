@@ -37,6 +37,7 @@ export function VaultInput({ className = "", ...rest }: InputHTMLAttributes<HTML
 }
 
 export function VaultLabel(props: LabelHTMLAttributes<HTMLLabelElement>) {
+  // eslint-disable-next-line jsx-a11y/label-has-associated-control -- callers pass htmlFor and the label text
   return <label {...props} className="mb-1.5 block text-xs font-medium text-[var(--color-text)]" />;
 }
 

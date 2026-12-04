@@ -25,7 +25,7 @@ import { createWindowReclaimer } from "./window-reclaim";
 import { captureWindowState, readWindowState, resolveWindowState, writeWindowState } from "./window-state";
 import { readZoom, writeZoom } from "./zoom";
 import { probeDirectory, validateSyncDeepLinkPath } from "./deep-link-path";
-import { findDeepLinkArg, protocolClientRegistration } from "./deep-link";
+import { DEEP_LINK_SCHEME, findDeepLinkArg, macProtocolRepairNeeded, protocolClientRegistration } from "./deep-link";
 import { browserSignInUrl, PROD_WEB_APP_BASE } from "./oauth-start";
 import { linuxProtocolInstallPlan } from "./linux-protocol";
 import { setupSession, appDocumentCsp } from "./session";
@@ -53,6 +53,7 @@ import { abortAllSinks } from "./lan-receive";
 import { abortAllVaultSinks } from "./vault-save";
 import { confirmDangerousAction } from "./confirm-action";
 import { startResourceMonitor, type ResourceMonitor } from "./resource-monitor";
+import { createOAuthNonceGate } from "./oauth-nonce";
 
 // ── File logging ────────────────────────────────────────────────────
 // Every console line also lands in <userData>/logs/main.log. A packaged
@@ -338,7 +339,9 @@ const SYNC_START_FALLBACK_MS = 8000;
 // starts login (auth:begin-oauth), send it as OAuth `state`, and only accept a
 // dosya://auth/callback whose `state` echoes it back. This blocks injected /
 // replayed callback URLs from silently switching the app to an attacker session.
-let pendingOAuthNonce: string | null = null;
+// A wrong state is ignored (the login stays open) and a pending login lapses
+// after 10 minutes; see oauth-nonce.ts.
+const oauthNonce = createOAuthNonceGate();
 
 function handleDosyaUrl(url: string): void {
   try {
@@ -353,12 +356,10 @@ function handleDosyaUrl(url: string): void {
       // started, by matching the single-use nonce we sent as OAuth state. A
       // callback with a missing/wrong nonce is an injected or replayed URL.
       const state = parsed.searchParams.get("state");
-      if (!pendingOAuthNonce || state !== pendingOAuthNonce) {
-        console.warn("[auth] Rejected OAuth callback: missing or mismatched state nonce");
-        pendingOAuthNonce = null;
+      if (!oauthNonce.consume(state)) {
+        console.warn("[auth] Rejected OAuth callback: missing, mismatched or expired state nonce");
         return;
       }
-      pendingOAuthNonce = null; // single use
 
       // Store the session cookie manually (same as login flow). Use the name
       // the API trusts for this origin: the untossable __Host- cookie against
@@ -426,15 +427,30 @@ app.on("open-url", (event, url) => {
 /**
  * Claim the dosya:// scheme with the OS.
  *
- * macOS gets this for free from CFBundleURLTypes in Info.plist, which
- * electron-builder generates from the `protocols:` block. The NSIS target
- * ignores that block, so on Windows the scheme went unregistered and the OAuth
- * callback redirect died in the browser. build/installer.nsh writes the keys at
- * install time; this call covers dev builds and repairs the association if
- * another app has taken it over since.
+ * macOS declares it through CFBundleURLTypes in Info.plist, which
+ * electron-builder generates from the `protocols:` block, but Launch Services
+ * hands the scheme to whichever app asked last, so a packaged build checks and
+ * takes it back (see macProtocolRepairNeeded). The NSIS target ignores that
+ * block, so on Windows the scheme went unregistered and the OAuth callback
+ * redirect died in the browser. build/installer.nsh writes the keys at install
+ * time; this call covers dev builds and repairs the association if another app
+ * has taken it over since.
  */
 function registerProtocolClient(): void {
-  if (process.platform === "darwin") return;
+  if (process.platform === "darwin") {
+    try {
+      const repair = macProtocolRepairNeeded({
+        isPackaged: app.isPackaged,
+        isDefaultClient: app.isDefaultProtocolClient(DEEP_LINK_SCHEME),
+      });
+      if (repair && !app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME)) {
+        console.warn(`[deep-link] macOS refused to hand ${DEEP_LINK_SCHEME}:// back to the app`);
+      }
+    } catch (err) {
+      console.error("[deep-link] Failed to repair the macOS protocol client:", err);
+    }
+    return;
+  }
   try {
     const reg = protocolClientRegistration({
       isPackaged: app.isPackaged,
@@ -893,7 +909,7 @@ if (!gotTheLock) {
       const nonce = randomUUID();
       const url = browserSignInUrl(provider, nonce, { apiBase: API_BASE, webAppBase: WEB_APP_BASE });
       if (!url) throw new Error(tMain("native.error.unknownOAuthProvider"));
-      pendingOAuthNonce = nonce;
+      oauthNonce.begin(nonce);
       return url;
     });
 

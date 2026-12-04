@@ -37,8 +37,8 @@ test.describe("breadcrumbs", () => {
     await more.click();
     // The hidden ancestors are listed and navigable - collapsing must not
     // strand the top of the tree.
-    await expect(page.getByRole("button", { name: /Supporting Material 1$/ })).toBeVisible();
-    await page.getByRole("button", { name: /Supporting Material 1$/ }).click();
+    await expect(page.getByRole("menuitem", { name: /Supporting Material 1$/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: /Supporting Material 1$/ }).click();
     await expect
       .poll(() => page.evaluate(() => window.location.hash))
       .toContain("folder=deep_1");

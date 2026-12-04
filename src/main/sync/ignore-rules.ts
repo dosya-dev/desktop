@@ -198,6 +198,17 @@ export function shouldIgnoreEntry(
 }
 
 /**
+ * How a REMOTE path is matched against the excludes: always case-folded.
+ * FOLDS_CASE follows the OS, not the sync root's volume, and a Linux pair on
+ * exFAT, vfat or an SMB share folds case too: there a server-side
+ * `NODE_MODULES/x` passed an exact-case `node_modules` exclude and was
+ * written into the excluded folder (bounty 2026-12-04). Folding where the
+ * volume does not only skips a remote name that differs from an exclude by
+ * letter case, which is the safe direction for an exclude.
+ */
+export const REMOTE_FOLDS_CASE = true;
+
+/**
  * Whether a REMOTE path, placed under the local root, lands on something the
  * pair ignores. Every segment is judged, so a remote `.git/hooks/pre-commit`
  * is caught by a `.git` exclude the same way the local walk never descends

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, access } from "fs/promises";
+import { mkdtemp, readFile, rm, writeFile, access, stat, chmod } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createFileLogger } from "./file-logger.ts";
@@ -94,6 +94,57 @@ test("an unwritable directory never throws", async () => {
     log.write("error", ["this has nowhere to go"]);
     await log.flush(); // must resolve, not reject
     assert.ok(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// The log holds file names and local paths, so only the owner may read it.
+// POSIX modes only; Windows has no meaningful chmod.
+const posix = process.platform !== "win32";
+
+test("creates the log folder 0700 and the log file 0600", { skip: !posix }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "dosya-log-"));
+  try {
+    const dir = join(root, "logs");
+    const log = createFileLogger(dir);
+    log.write("log", ["hello"]);
+    await log.flush();
+    assert.equal((await stat(dir)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(dir, "main.log"))).mode & 0o777, 0o600);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("tightens a folder and log files left world-readable by an older build", { skip: !posix }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-log-"));
+  try {
+    await chmod(dir, 0o755);
+    await writeFile(join(dir, "main.log"), "old line\n", { mode: 0o644 });
+    await writeFile(join(dir, "main.log.old"), "older line\n", { mode: 0o644 });
+    const log = createFileLogger(dir);
+    log.write("log", ["new line"]);
+    await log.flush();
+    assert.equal((await stat(dir)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(dir, "main.log"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(dir, "main.log.old"))).mode & 0o777, 0o600);
+    assert.match(await readFile(join(dir, "main.log"), "utf-8"), /old line\n.*new line/s);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the rotated generation stays 0600", { skip: !posix }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-log-"));
+  try {
+    const log = createFileLogger(dir, { maxBytes: 64 });
+    log.write("log", ["x".repeat(50)]);
+    await log.flush();
+    log.write("log", ["y".repeat(50)]);
+    await log.flush();
+    assert.equal((await stat(join(dir, "main.log.old"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(dir, "main.log"))).mode & 0o777, 0o600);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

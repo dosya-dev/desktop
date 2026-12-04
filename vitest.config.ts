@@ -23,6 +23,9 @@ export default defineConfig({
       // Straight at the source, like tsconfig.web.json: the package export is the
       // same file, but a worktree's node_modules can link another checkout's copy.
       "@dosya-dev/shared/files/ical": path.resolve(__dirname, "../../packages/shared/src/files/ical.ts"),
+      // The bare package too, at its source folder (its exports map each subpath
+      // to src/<subpath>.ts), so a worktree tests its own shared code.
+      "@dosya-dev/shared": path.resolve(__dirname, "../../packages/shared/src"),
       // Longer keys first: the bare key is a prefix of the subpaths.
       "@dosya-dev/video-player/react": path.resolve(__dirname, "./vendor/video-player/react.tsx"),
       "@dosya-dev/video-player/skin.css": path.resolve(__dirname, "./vendor/video-player/skin.css"),

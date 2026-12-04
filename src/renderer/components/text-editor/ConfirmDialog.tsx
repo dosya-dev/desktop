@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Modal } from "@/components/files/Modal";
 
 export interface ConfirmAction {
@@ -32,7 +32,8 @@ export function ConfirmDialog({
 }: {
   id: string;
   title: string;
-  description: string;
+  /** One sentence; a node so a name in it can be bold (richText). */
+  description: ReactNode;
   detail?: string | null;
   actions: ConfirmAction[];
   onCancel: () => void;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   foldName, hasProtectedSegment, ignoreReason, isProtectedName, isRemotePathIgnored,
   shouldIgnoreEntry, windowsUnsafePath, windowsUnsafeSegment, CHOKIDAR_IGNORED,
+  REMOTE_FOLDS_CASE,
 } from "./ignore-rules.ts";
 
 // The 2026-08 /usr report: the engine used to hard-code Linux system names
@@ -128,4 +129,15 @@ test("the sync root's trash folder is never scanned, watched or written from the
   assert.equal(isRemotePathIgnored(".dosya-trash/a.txt", false, [], "/u/Docs", true), true);
   assert.equal(isRemotePathIgnored("sub/.dosya-trash", true, [], "/u/Docs", false), true);
   assert.ok(CHOKIDAR_IGNORED.includes("**/.dosya-trash/**"));
+});
+
+test("remote paths meet excludes case-folded whatever the OS, since the sync volume may fold case", () => {
+  // Linux with an exFAT, vfat or SMB sync root folds case although FOLDS_CASE
+  // is false there: NODE_MODULES/x would land in the excluded node_modules
+  // (bounty 2026-12-04).
+  const excludes = ["node_modules", "__pycache__", ".venv", ".env*"];
+  for (const p of ["NODE_MODULES/leftpad/index.js", "app/__PYCACHE__/m.pyc", ".VENV/lib/x.pth", ".ENV", ".Env.local"]) {
+    assert.equal(isRemotePathIgnored(p, false, excludes, "/mnt/nas/proj", REMOTE_FOLDS_CASE), true, p);
+  }
+  assert.equal(isRemotePathIgnored("src/Node_Modules.md", false, excludes, "/mnt/nas/proj", REMOTE_FOLDS_CASE), false);
 });

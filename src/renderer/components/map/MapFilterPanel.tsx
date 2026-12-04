@@ -55,6 +55,7 @@ export function MapFilterPanel({ value, onChange, workspaceId }: {
       style={{ borderColor: "var(--color-border)" }}
     >
       <select
+        aria-label={t("common.label.folder")}
         data-testid="map-filter-folder"
         value={value.folderId ?? ""}
         onChange={(e) => {

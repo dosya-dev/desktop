@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, useId } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/lib/api-client";
@@ -48,6 +48,7 @@ const FEATURES: { icon: typeof FolderOpen; title: MessageKey; desc: MessageKey }
 ];
 
 export function CreateWorkspacePage() {
+  const fid = useId();
   const t = useT();
   const { workspaces, setActive } = useWorkspace();
   const { logout } = useAuth();
@@ -167,7 +168,7 @@ export function CreateWorkspacePage() {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Preview + Name */}
             <div>
-              <label className="mb-1.5 block text-sm font-medium">
+              <label htmlFor={`${fid}-name`} className="mb-1.5 block text-sm font-medium">
                 {t("create-workspace.label.workspaceName")}
               </label>
               <div className="flex items-center gap-3">
@@ -178,6 +179,7 @@ export function CreateWorkspacePage() {
                   {initials}
                 </div>
                 <input
+                  id={`${fid}-name`}
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}

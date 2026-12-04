@@ -7,7 +7,7 @@ import { api } from "./api-client";
 
 export type FeedbackTopic = "idea" | "annoying" | "love" | "other";
 export type ExitContext = "cancel" | "cancel_trial" | "delete_account";
-export type ExitReason = "too_expensive" | "missing_feature" | "switching" | "not_using" | "other";
+export type ExitReason = "too_expensive" | "too_slow" | "missing_feature" | "switching" | "not_using" | "other";
 
 export interface ClientQuestion {
   id: string;

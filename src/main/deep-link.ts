@@ -23,6 +23,20 @@
 /** The custom URL scheme the app registers with the OS. */
 export const DEEP_LINK_SCHEME = "dosya";
 
+/**
+ * Whether a macOS launch should claim the scheme back.
+ *
+ * Info.plist declares dosya://, but Launch Services keeps whichever app last
+ * asked for it, and other apps do ask: the dosya.dev Cyberduck profile listed
+ * `dosya` under Schemes until 2026-11-12, so every Mac that loaded it sent the
+ * sign-in callback to Cyberduck. Only a packaged build may repair this. In dev
+ * `process.execPath` is the bare Electron binary, and registering that would
+ * leave the link opening Electron with no app to run.
+ */
+export function macProtocolRepairNeeded(opts: { isPackaged: boolean; isDefaultClient: boolean }): boolean {
+  return opts.isPackaged && !opts.isDefaultClient;
+}
+
 const PREFIX = `${DEEP_LINK_SCHEME}://`;
 
 /**

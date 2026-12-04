@@ -9,10 +9,10 @@ import { join } from "path";
 import { DatabaseSync } from "node:sqlite";
 import { SyncIndex } from "./index-db";
 import { MapRemoteListing, SqliteRemoteStore, type RemoteListing } from "./remote-store";
-import { buildRemoteSide } from "./remote-side";
+import { buildRemoteSide, remoteIgnoreTest } from "./remote-side";
 import { resolveRemotePaths } from "./remote-paths";
 import { findCaseCollisions, FOLDS_CASE } from "./case-collisions";
-import { isRemotePathIgnored } from "./ignore-rules";
+import { isRemotePathIgnored, REMOTE_FOLDS_CASE } from "./ignore-rules";
 import { normalizeRel, pathKey } from "./paths";
 import { fingerprintOf, fingerprintString } from "./remote-fingerprint";
 import { plan, type BaseView, type LocalView, type PlanOp, type RemoteFile, type RemoteView } from "./planner";
@@ -130,10 +130,10 @@ function legacyRemote(listing: { files: Map<string, RemoteFileInfo>; folders: Ma
     files: listing.files, folders: listing.folders, rootFolderId: ROOT, baseById: base.fileById, normalize: normalizeRel,
   });
   for (const [id, relPath] of folderPathMap) {
-    if (isRemotePathIgnored(relPath, true, pair.excludedPatterns, pair.localPath, FOLDS_CASE)) folderPathMap.delete(id);
+    if (isRemotePathIgnored(relPath, true, pair.excludedPatterns, pair.localPath, REMOTE_FOLDS_CASE)) folderPathMap.delete(id);
   }
   for (const [id, relPath] of filePathMap) {
-    if (isRemotePathIgnored(relPath, false, pair.excludedPatterns, pair.localPath, FOLDS_CASE)) filePathMap.delete(id);
+    if (isRemotePathIgnored(relPath, false, pair.excludedPatterns, pair.localPath, REMOTE_FOLDS_CASE)) filePathMap.delete(id);
   }
   const collisions = findCaseCollisions([...filePathMap].map(([remoteId, relPath]) => ({ remoteId, relPath })), FOLDS_CASE);
   for (const group of collisions.values()) for (const m of group) filePathMap.delete(m.remoteId);
@@ -451,5 +451,15 @@ describe("schema 4 migration", () => {
     // Schema 7's held_deletions: an older build never names it either.
     expect(again.prepare("SELECT name FROM sqlite_master WHERE name = 'held_deletions'").all().length).toBe(1);
     again.close();
+  });
+});
+
+describe("remoteIgnoreTest", () => {
+  test("matches excludes case-folded on every OS, since the sync volume may fold case (bounty 2026-12-04)", () => {
+    const ignored = remoteIgnoreTest({ excludedPatterns: ["node_modules", "__pycache__"], localPath: "/mnt/nas/proj" } as SyncPair);
+    expect(ignored("NODE_MODULES/leftpad/index.js", false)).toBe(true);
+    expect(ignored("NODE_MODULES", true)).toBe(true);
+    expect(ignored("lib/__PYCACHE__/m.pyc", false)).toBe(true);
+    expect(ignored("src/index.js", false)).toBe(false);
   });
 });

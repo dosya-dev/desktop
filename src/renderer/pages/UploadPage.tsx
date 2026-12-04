@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo, type DragEvent, type ChangeEvent } from "react";
+import { useDialog } from "@/lib/use-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Upload,
@@ -19,6 +20,7 @@ import { LIBRARY_QUERY_ROOT } from "@/lib/library-request";
 import { useWorkspace } from "@/lib/workspace-context";
 import { useResourceBudget } from "@/lib/resource-budget";
 import { formatBytes } from "@/lib/format";
+import { announce } from "@/lib/announce";
 import { toast } from "sonner";
 import { autoDir } from "@/lib/bidi-ui";
 import { FolderIcon } from "@/components/files/FileIcon";
@@ -79,6 +81,8 @@ export function UploadPage() {
   }>({ id: null, name: "" });
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [showCreateFolder, setShowCreateFolder] = useState(false);
+  const pickerDialog = useDialog(() => setShowFolderPicker(false));
+  const createFolderDialog = useDialog(() => { setShowCreateFolder(false); setNewFolderName(""); });
   const [newFolderName, setNewFolderName] = useState("");
   const [pickerSelected, setPickerSelected] = useState<string | null>(null);
 
@@ -511,6 +515,23 @@ export function UploadPage() {
   const isActive = uploadingCount > 0;
   const counts = { doneCount, totalFiles, uploadedBytes: formatBytes(uploadedBytes), totalBytes: formatBytes(totalBytes) };
 
+  // Say when a run of uploads ends, once, with the same counts the header shows.
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (isActive) {
+      wasActive.current = true;
+      return;
+    }
+    if (!wasActive.current || pendingCount > 0) return;
+    wasActive.current = false;
+    announce(
+      errorCount > 0
+        ? t("upload.error.donecountTotalFilesFilesUploadedBytesOfTotalBytesErrorCountFailed", { ...counts, errorCount })
+        : `${t("upload.heading.complete")}. ${t("upload.description.donecountTotalFilesFilesUploadedBytesOfTotalBytes", counts)}`,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, pendingCount]);
+
   const folders = foldersData?.folders ?? [];
 
   // Invalidate file queries when all uploads are done
@@ -549,6 +570,7 @@ export function UploadPage() {
             file picker - which is how "pick a folder" broke on the web. */}
         <input ref={fileInputRef} type="file" multiple hidden onChange={onPicked} data-testid="upload-files-input" />
         <input ref={folderInputRef} type="file" multiple hidden onChange={onPicked} data-testid="upload-folder-input" />
+        {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- drop zone is a pointer target; the Select files button inside is the keyboard path */}
         <div
           onClick={() => fileInputRef.current?.click()}
           onDragOver={onDragOver}
@@ -644,7 +666,7 @@ export function UploadPage() {
               {/* Overall progress bar */}
               {totalFiles > 0 && (
                 <div className="flex items-center gap-2">
-                  <div className="h-2 flex-1 rounded-full bg-[var(--color-border)]">
+                  <div role="progressbar" aria-label={t("upload.heading.uploading")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={overallPct} className="h-2 flex-1 rounded-full bg-[var(--color-border)]">
                     <div
                       className="h-2 rounded-full transition-[width] duration-300"
                       style={{ width: `${Math.max(overallPct, 1)}%`, background: errorCount > 0 && !isActive ? "var(--color-danger)" : "var(--color-primary)" }}
@@ -684,7 +706,7 @@ export function UploadPage() {
               {selectedFolder.id ? (
                 <FolderIcon fileCount={1} size={14} />
               ) : (
-                <svg viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="#706E69" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                <svg aria-hidden="true" viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="#706E69" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
               )}
               <span className={`flex-1 truncate text-start ${!selectedFolder.id ? "text-[var(--color-text-muted)]" : ""}`}>
                 {selectedFolder.id ? selectedFolder.name : t("common.label.rootTopLevel")}
@@ -715,10 +737,11 @@ export function UploadPage() {
       {/* Folder Picker Modal */}
       {showFolderPicker && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] shadow-xl" onClick={(e) => e.stopPropagation()}>
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+          <div {...pickerDialog} className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b px-5 py-4" style={{ borderColor: "var(--color-border)" }}>
               <h3 className="text-base font-semibold">{t("upload.heading.selectFolder")}</h3>
-              <button onClick={() => setShowFolderPicker(false)} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
+              <button onClick={() => setShowFolderPicker(false)} aria-label={t("common.close")} className="rounded p-1 hover:bg-[var(--color-bg-tertiary)]">
                 <X size={14} />
               </button>
             </div>
@@ -731,7 +754,7 @@ export function UploadPage() {
                     : "hover:bg-[var(--color-bg-secondary)]"
                 }`}
               >
-                <svg viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                <svg aria-hidden="true" viewBox="0 0 14 14" fill="none" width="14" height="14"><path d="M2 7.5V12a1 1 0 001 1h3V10h2v3h3a1 1 0 001-1V7.5M1 7l6-5 6 5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 {t("common.label.rootTopLevel")}
               </button>
               {folders
@@ -770,17 +793,19 @@ export function UploadPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => setShowFolderPicker(false)} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => setShowFolderPicker(false)} />
         </div>
       )}
 
       {/* Create Folder Modal */}
       {showCreateFolder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- stops clicks reaching the backdrop; not an interaction (Escape and Tab live in useDialog) */}
+          <div {...createFolderDialog} className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
             <h3 className="mb-4 text-lg font-semibold">{t("upload.heading.newFolder")}</h3>
             <input
               type="text"
+              aria-label={t("common.placeholder.folderName")}
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && newFolderName.trim() && createFolderMut.mutate(newFolderName.trim())}
@@ -803,7 +828,7 @@ export function UploadPage() {
               </button>
             </div>
           </div>
-          <div className="fixed inset-0 -z-10" onClick={() => { setShowCreateFolder(false); setNewFolderName(""); }} />
+          <div className="fixed inset-0 -z-10" aria-hidden="true" onClick={() => { setShowCreateFolder(false); setNewFolderName(""); }} />
         </div>
       )}
     </div>

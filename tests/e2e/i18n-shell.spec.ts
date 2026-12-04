@@ -63,7 +63,7 @@ test.describe("app shell in Turkish", () => {
   test("language menu", async ({ appPage: page }) => {
     await switchLanguage(page, "tr");
     const button = page.getByTestId("language-menu-button");
-    await expect(button).toHaveAttribute("aria-label", "Dil: Türkçe");
+    await expect(button).toHaveAttribute("aria-label", "TR Dil: Türkçe"); // the code on screen leads the name (WCAG 2.5.3)
     await button.click();
     await expect(page.getByRole("menu")).toContainText("Dil");
     expect(await leftoverEnglish(page, "[data-testid=titlebar]")).toEqual([]);
