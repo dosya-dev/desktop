@@ -8,4 +8,4 @@ export const DANGER_BUTTON = "inline-flex items-center gap-2 rounded-lg px-4 py-
 export const SMALL = "px-3 py-1.5";
 export const BORDER = { borderColor: "var(--color-border)" } as const;
 /** An external link in the app's accent (Main's setWindowOpenHandler sends https links to the system browser). */
-export const EXTERNAL_LINK = "text-xs font-medium text-[var(--color-primary)] underline underline-offset-2 hover:opacity-80";
+export const EXTERNAL_LINK = "text-xs font-medium text-[var(--color-primary-text)] underline underline-offset-2 hover:opacity-80";

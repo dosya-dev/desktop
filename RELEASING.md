@@ -24,9 +24,9 @@ Snap Store both reject a submission that does not go up.
 | Job | Builds | Publishes |
 | --- | --- | --- |
 | build-mac | universal `.dmg` (download) + `.zip` (auto-update), signed, notarized, stapled | R2 |
-| build-windows | NSIS `.exe` (download + auto-update), unsigned AppX (Store) | R2; Store submission via the Microsoft Store CLI |
+| build-windows | NSIS `.exe` (download + auto-update), unsigned AppX (Store) | the `.exe` is **staged, not published** (run artifact `dosya-windows-unsigned-<version>`, 30 days) until it is signed by hand, see [Windows: sign by hand](#windows-sign-by-hand); AppX to R2 + Store submission via the Microsoft Store CLI |
 | build-linux | `.AppImage` (download + auto-update), `.deb`, `.snap` | R2; `snapcraft upload --release=<channel>` |
-| update-manifest | | merges `version`, `builds` and `channels` into `latest.json` |
+| update-manifest | | merges `version`, `builds` and `channels` into `latest.json`; the Windows entry keeps its own `version` and stays on the last signed installer |
 
 The AppX and the snap are always kept as run artifacts (14 days). They are the
 manual fallback if a store step breaks: drag the AppX into Partner Center, or
@@ -52,7 +52,136 @@ Actions > Desktop Release > Run workflow:
 ### Direct download
 
 `latest.json` on R2 is the updater feed and what `/desktop` renders. Nothing
-else to do.
+else to do for macOS and Linux. Windows needs the hand-signing step below.
+
+### Windows: sign by hand
+
+The Windows code-signing certificate (SSL.com OV, CN `DOSYA PTY LTD`) lives on
+a YubiKey. A hardware token has no `.p12`, so CI cannot sign. CI builds the
+installer unsigned and **does not publish it**. The live Windows feed stays
+on the last signed installer. `builds.windows.version` pins that installer's
+own version, and the API serves that version in `latest.yml`, so mac/Linux can
+move ahead without the Windows feed pairing the new number with the old file.
+Signing changes the file's bytes, so the SHA-512, size and Ed25519 update
+signature are all computed after signing, by
+`scripts/publish-signed-windows.ts`.
+
+**Before the first release that stages Windows**, the API must already serve
+`builds.windows.version` (`renderLatestYaml` in
+`apps/api/src/lib/desktop-manifest.ts`). An older API pairs the release's new
+version with the previous installer, and Windows clients then reinstall the
+old build in a loop. The script needs Node 22.18 or newer (it runs TypeScript
+directly).
+
+(If a `.p12` certificate ever lands in `WIN_CERTIFICATE_P12`, CI signs and
+publishes Windows itself as before. None of this section applies then.)
+
+#### One-time setup (macOS)
+
+The key is ECC P-384 (SSL.com requires P-384 or stronger for a customer-owned
+YubiKey), generated on the token in PIV slot 9a and attested to SSL.com. The
+certificate is valid until 2027-12-07; renew before then.
+
+```sh
+brew install awscli jsign osslsigncode yubico-piv-tool ykman
+ykman piv info                                   # slot 9a: CN=DOSYA PTY LTD, ECCP384
+mkdir -p ~/dosya-signing && cd ~/dosya-signing
+ykman piv certificates export 9a dosya-codesign.pem
+curl -sS http://cert.ssl.com/SSLcom-SubCA-codeSigning-ECC-384-R2.cer \
+  | openssl x509 -inform DER -out sslcom-codesign-intermediate.pem
+cat dosya-codesign.pem sslcom-codesign-intermediate.pem > chain.pem
+```
+
+Keep the Ed25519 update key (`dosya-update-signing.pem`, the same key as the
+`DESKTOP_UPDATE_SIGNING_KEY` secret) outside the repository, e.g. in
+`~/dosya-signing/`. The script refuses a key file inside the repo. You also
+need R2 S3 credentials that can write `dosyadev-production/desktop-builds/`.
+
+#### Release day
+
+1. Push the release tag as usual and wait for the run to go green. Then fetch
+   the unsigned installer:
+
+   ```sh
+   V=3.2.0
+   RUN=$(gh run list --repo dosya-dev/dosya.dev --workflow desktop-release.yml --limit 1 --json databaseId -q '.[0].databaseId')
+   gh run download "$RUN" --repo dosya-dev/dosya.dev -n "dosya-windows-unsigned-$V" -D ~/dosya-release/$V
+   cd ~/dosya-release/$V && mkdir -p signed
+   ```
+
+2. Sign it with the YubiKey. Plug it in; you are asked for the PIV PIN.
+
+   **macOS (jsign):** jsign signs in place, so copy first.
+
+   ```sh
+   cp "dosya-$V-x64.exe" "signed/dosya-$V-x64.exe"
+   read -rs "PIN?YubiKey PIN: "; echo
+   jsign --storetype YUBIKEY --storepass "$PIN" \
+     --alias "X.509 Certificate for PIV Authentication" \
+     --certfile ~/dosya-signing/chain.pem \
+     --alg SHA-256 --name dosya --url https://dosya.dev \
+     --tsaurl http://ts.ssl.com --tsmode RFC3161 \
+     "signed/dosya-$V-x64.exe"
+   unset PIN
+   osslsigncode verify -in "signed/dosya-$V-x64.exe"   # expect "Signature verification: ok"
+   ```
+
+   - Touch the YubiKey when it blinks (touch policy: cached for 15 s).
+   - The alias is slot 9a's certificate label in ykcs11; do not let a tool pick
+     by "longest expiry", because the slot's attestation certificate (expiry
+     9999) also has id 01.
+   - Do not use osslsigncode to sign: with Homebrew's OpenSSL 4 there is no
+     libp11 engine, and through the libp11 provider it fails on the ECC key
+     ("expecting an rsa key"). It is still the verifier.
+   - `--tsaurl` with RFC 3161 is required: an untimestamped signature stops
+     verifying when the certificate expires, and the publish script refuses one.
+   - Verify with the default trust store (or `-CAfile` of a full root bundle).
+     `-CAfile` pointing at the intermediate alone fails with "unable to get
+     issuer certificate", which is not a bad signature.
+
+   **Windows (signtool):** install the YubiKey Smart Card Minidriver so the
+   certificate shows up in the user's certificate store, then:
+
+   ```bat
+   signtool sign /fd sha256 /tr http://ts.ssl.com /td sha256 /n "DOSYA PTY LTD" /d dosya /du https://dosya.dev dosya-%V%-x64.exe
+   signtool verify /pa /v dosya-%V%-x64.exe
+   ```
+
+3. Dry run, then publish. Run these from `apps/desktop` in the monorepo:
+
+   ```sh
+   export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...     # R2 S3 keys
+   node scripts/publish-signed-windows.ts --exe ~/dosya-release/$V/signed/dosya-$V-x64.exe \
+     --version $V --key-file ~/dosya-signing/dosya-update-signing.pem --dry-run
+   node scripts/publish-signed-windows.ts --exe ~/dosya-release/$V/signed/dosya-$V-x64.exe \
+     --version $V --key-file ~/dosya-signing/dosya-update-signing.pem
+   ```
+
+   The script verifies the Authenticode signature (osslsigncode on macOS,
+   `Get-AuthenticodeSignature` on Windows). It requires a timestamp and the
+   signer CN `DOSYA PTY LTD` (`--publisher` overrides that). It then hashes
+   and Ed25519-signs the signed bytes, uploads the exe to
+   `desktop-builds/$V/` and checks the uploaded size. Finally it replaces
+   only `builds.windows` in `latest.json`. It refuses to go backwards, to
+   re-publish the same version (`--force`), or to publish a Windows version
+   newer than the release in `latest.json`.
+
+4. Check the feed. The API caches it for up to 5 minutes:
+   `curl -s https://api.dosya.dev/api/desktop/latest.yml` should show
+   `version: $V`, the new `sha512` and a `dosyaSignature`. The script prints a
+   one-line rollback command that restores the previous `latest.json`.
+
+#### After the first signed release: pin the publisher
+
+Once a hand-signed installer is live, uncomment `publisherName` at
+`PIN-PUBLISHER-NAME` in `electron-builder.yml`. electron-builder never sees
+the token, so it cannot fill the name in itself. From then on, installed
+clients refuse any Windows update that is not Authenticode-signed by that
+publisher.
+
+Hand signing covers the installer only. The `dosya.exe` it installs stays
+unsigned. The updater checks only the installer, but signing the inner exe
+too would need signing during the local build.
 
 ### Microsoft Store
 

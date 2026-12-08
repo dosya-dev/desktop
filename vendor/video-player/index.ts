@@ -18,3 +18,5 @@ export { mountDosyaPlayer, collectDiagnostics, STALL_FAIL_MS } from './player';
 export type { DosyaPlayer, PlayerMarker, PlayerOptions } from './player';
 export { bindPlayerKeys } from './keys';
 export type { PlayerKeyTarget } from './keys';
+export { srtToVtt, findSidecarCaptions, captionLabel, loadCaptionTracks, revokeCaptionTracks, MAX_CAPTION_BYTES, MAX_CAPTION_TRACKS } from './captions';
+export type { CaptionTrack, SidecarFile, SidecarCandidate } from './captions';

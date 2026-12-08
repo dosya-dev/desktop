@@ -142,3 +142,59 @@ test("sanitises a name that tries to escape the chosen directory", async () => {
 
   assert.deepEqual(names, ["passwd"]);
 });
+
+// Strix 2026-12-01 F50: the peer's framing is network input, not the truth.
+const end = (id: string) => encodeControl({ v: PROTOCOL_VERSION, t: "file-end", id });
+
+function recordingSink() {
+  const calls = { closed: [] as string[], aborted: [] as string[] };
+  const sink = {
+    open: async () => ({ ok: true, id: "sink-1" }),
+    write: async () => {},
+    close: async (id: string) => { calls.closed.push(id); return { path: `/tmp/${id}` }; },
+    abort: async (id: string) => { calls.aborted.push(id); },
+  };
+  return { sink, calls };
+}
+
+test("a file that ends short of its declared size is removed and reported, never complete", async () => {
+  const { sink, calls } = recordingSink();
+  const asm = new ReceiveAssembler(sink);
+  await asm.handleControl(start("f1", "contract.pdf", 1000));
+  await asm.handleBinary(new Uint8Array(10));
+
+  await assert.rejects(() => asm.handleControl(end("f1")), /"contract\.pdf" was not saved/);
+  assert.deepEqual(calls.closed, []);
+  assert.deepEqual(calls.aborted, ["sink-1"]);
+});
+
+test("an end frame for a different file aborts the open one instead of orphaning it", async () => {
+  const { sink, calls } = recordingSink();
+  const asm = new ReceiveAssembler(sink);
+  await asm.handleControl(start("f1", "a.bin", 100));
+  await asm.handleBinary(new Uint8Array(50));
+
+  await assert.rejects(() => asm.handleControl(end("other-id")), /was not saved/);
+  assert.deepEqual(calls.closed, []);
+  assert.deepEqual(calls.aborted, ["sink-1"]);
+  // Nothing is left open for a later frame to reach.
+  await assert.rejects(() => asm.handleBinary(new Uint8Array(1)), /no file is open/i);
+});
+
+test("repeated mismatched ends never leave a destination open", async () => {
+  const { sink, calls } = recordingSink();
+  const asm = new ReceiveAssembler(sink);
+  for (let i = 0; i < 4; i++) {
+    await asm.handleControl(start(`f${i}`, `x${i}.bin`, 10));
+    await assert.rejects(() => asm.handleControl(end("nope")));
+  }
+  assert.equal(calls.aborted.length, 4);
+});
+
+test("an empty file is still complete", async () => {
+  const { sink, calls } = recordingSink();
+  const asm = new ReceiveAssembler(sink);
+  await asm.handleControl(start("f1", "empty.txt", 0));
+  assert.deepEqual(await asm.handleControl(end("f1")), { kind: "complete", id: "f1", name: "empty.txt", path: "/tmp/sink-1" });
+  assert.deepEqual(calls.aborted, []);
+});

@@ -21,6 +21,8 @@ export interface Stage {
   complete(): void;
   /** `onReport` adds a "Report a problem" button beside Download. */
   fail(failureText: string, downloadUrl: string | null | undefined, onDownloadClick?: () => void, onReport?: () => void): void;
+  /** After fail(): replace the failure copy with the host's reason. Compact keeps its one line. */
+  explain(text: string): void;
   destroy(): void;
 }
 
@@ -101,6 +103,9 @@ export function createStage(name: string, compact = false, labels: VideoPlayerLa
         actions.append(r);
       }
       if (actions.childElementCount) card.append(actions);
+    },
+    explain(text) {
+      if (!compact) failure.textContent = text;
     },
     destroy() { stopCreep(); },
   };

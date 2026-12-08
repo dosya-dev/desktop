@@ -223,7 +223,7 @@ export function SettingsPage() {
             onClick={() => setTab(tb.id)}
             className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
               tab === tb.id
-                ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                 : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)]"
             }`}
           >
@@ -691,7 +691,7 @@ export function Toggle({
         aria-describedby={`${id}-desc`}
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-          checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"
+          checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"
         }`}
       >
         <div
@@ -797,7 +797,7 @@ function WorkspaceIconUpload({
         <div>
           <button
             onClick={() => fileRef.current?.click()}
-            className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-primary)] hover:underline"
+            className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-primary-text)] hover:underline"
           >
             <ImagePlus size={12} />
             {hasImage ? t("settings.action.changePhoto") : t("settings.action.uploadPhoto")}

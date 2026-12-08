@@ -250,7 +250,7 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
             {armChips.map((c) => (
               <span
                 key={c}
-                className="whitespace-nowrap rounded-[calc(var(--radius)*0.42)] border border-[color-mix(in_oklab,var(--color-primary)_55%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] px-2 py-[3px] text-[10px] leading-none text-[var(--color-primary)]"
+                className="whitespace-nowrap rounded-[calc(var(--radius)*0.42)] border border-[color-mix(in_oklab,var(--color-primary)_55%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] px-2 py-[3px] text-[10px] leading-none text-[var(--color-primary-text)]"
               >
                 {c}
               </span>
@@ -307,7 +307,7 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
             onClick={() => setSpeed((s) => nextSpeed(s, 1) === s ? nextSpeed(s, -6) : nextSpeed(s, 1))}
             className={`inline-flex h-[30px] items-center gap-1.5 rounded-[calc(var(--radius)*0.5)] border px-2.5 text-xs hover:bg-[color-mix(in_oklab,var(--color-text)_10%,transparent)] ${
               speed !== 1
-                ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary)]'
+                ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary-text)]'
                 : 'border-transparent text-[var(--color-text-secondary)]'
             }`}
             title={t('common.tooltip.playbackSpeed')}
@@ -324,7 +324,7 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
               aria-expanded={sleepOpen}
               className={`inline-flex h-[30px] items-center gap-1.5 rounded-[calc(var(--radius)*0.5)] border px-2.5 text-xs hover:bg-[color-mix(in_oklab,var(--color-text)_10%,transparent)] ${
                 sleepLabel
-                  ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary)]'
+                  ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary-text)]'
                   : 'border-transparent text-[var(--color-text-secondary)]'
               }`}
               title={t('common.tooltip.stopPlayingAfterAWhile')}
@@ -358,7 +358,7 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
             onClick={() => setLoopState((s) => nextLoopState(s, position))}
             className={`inline-flex h-[30px] items-center gap-1.5 rounded-[calc(var(--radius)*0.5)] border px-2.5 text-xs hover:bg-[color-mix(in_oklab,var(--color-text)_10%,transparent)] ${
               loopState.stage > 0
-                ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary)]'
+                ? 'border-[color-mix(in_oklab,var(--color-primary)_45%,transparent)] bg-[color-mix(in_oklab,var(--color-primary)_10%,transparent)] text-[var(--color-primary-text)]'
                 : 'border-transparent text-[var(--color-text-secondary)]'
             }`}
             title={

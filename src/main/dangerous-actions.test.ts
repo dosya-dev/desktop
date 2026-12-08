@@ -36,3 +36,13 @@ test("only the action button confirms; Cancel and closing the dialog never do", 
   assert.equal(confirmedBy(0), false);
   assert.equal(confirmedBy(-1), false);
 });
+
+// Strix #5: file:open asks before handing a program to the OS, naming the
+// cleaned file name so the real extension is visible.
+test("open program names the file and offers Cancel first", () => {
+  const p = promptFor({ kind: "open-program", fileName: "reportfdp.exe" }, t);
+  assert.match(p.message, /^native\.heading\.openProgramFileName/);
+  assert.match(p.message, /reportfdp\.exe/);
+  assert.equal(p.detail, "native.description.thisFileCanRunAsAProgramOnYour");
+  assert.deepEqual(p.buttons, ["common.cancel", "native.action.openAnyway"]);
+});

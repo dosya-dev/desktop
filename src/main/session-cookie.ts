@@ -15,16 +15,52 @@ export function isSessionCookieName(name: string): boolean {
 }
 
 /**
+ * True when `cookie` is a session cookie that belongs to the API host itself.
+ *
+ * The name alone is not enough (Strix #17, CWE-384). The cookie store is
+ * shared by every origin the window loads, and the ONLYOFFICE document
+ * server is framed by design: a script there could set `dosya_session` for
+ * its own host (SameSite=None; Secure gets it past the third-party default),
+ * and the "changed" listener that re-writes the session cookie against the
+ * API copied that value onto api.dosya.dev - switching the desktop into the
+ * attacker's account. Only a cookie whose domain IS the API host (host-only,
+ * or a Domain attribute naming exactly that host) is the API's session.
+ * A parent-domain cookie (".dosya.dev") is refused too: any sibling host can
+ * set one.
+ */
+export function isApiSessionCookie(
+  cookie: { name: string; domain?: string | null },
+  apiBase: string,
+): boolean {
+  if (!isSessionCookieName(cookie.name)) return false;
+  let apiHost: string;
+  try {
+    apiHost = new URL(apiBase).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!apiHost) return false;
+  const domain = (cookie.domain ?? "").toLowerCase().replace(/^\./, "");
+  return domain === apiHost;
+}
+
+/**
  * From the cookies the store holds, pick the one to send - preferring the
  * untossable `__Host-` cookie - as a ready `name=value` Cookie-header pair.
  * Null when the store holds neither.
+ *
+ * With `apiBase`, only cookies that belong to the API host count (see
+ * isApiSessionCookie): `cookies.get({ url })` also returns parent-domain
+ * cookies, which a sibling host can toss into the store.
  */
 export function sessionCookieHeader(
-  cookies: readonly { name: string; value: string }[],
+  cookies: readonly { name: string; value: string; domain?: string | null }[],
+  apiBase?: string,
 ): string | null {
+  const pool = apiBase === undefined ? cookies : cookies.filter((c) => isApiSessionCookie(c, apiBase));
   const chosen =
-    cookies.find((c) => c.name === HOST_SESSION_COOKIE) ??
-    cookies.find((c) => c.name === LEGACY_SESSION_COOKIE);
+    pool.find((c) => c.name === HOST_SESSION_COOKIE) ??
+    pool.find((c) => c.name === LEGACY_SESSION_COOKIE);
   return chosen ? `${chosen.name}=${chosen.value}` : null;
 }
 

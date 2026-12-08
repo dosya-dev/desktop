@@ -81,7 +81,7 @@ export function TitleBar() {
           ? "bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)] hover:bg-black/5"
           : syncSyncing
             ? "bg-blue-50 text-blue-600"
-            : "bg-[var(--color-primary)]/10 text-[var(--color-primary)] hover:bg-[var(--color-primary)]/20"
+            : "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)] hover:bg-[var(--color-primary)]/20"
       }`}
       title={syncPaused ? t("navigation.action.resumeSync") : t("navigation.action.pauseSync")}
       // The visible text is the state while syncing ("Syncing..."), but a press

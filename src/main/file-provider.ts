@@ -234,6 +234,38 @@ export async function signalFileProvider(deps: FileProviderDeps): Promise<void> 
   }
 }
 
+/**
+ * A replicated File Provider is never asked for changes on its own: macOS
+ * enumerates the working set only when told something changed. Without these
+ * nudges a file saved through the web app, or the conflicted copy of a Finder
+ * edit, would stay out of Finder until the app's next launch, the only other
+ * time it signals. The extension's poll is one request per workspace for rows
+ * changed since the last one, so a minute apart costs little.
+ *
+ * `poke()` nudges at once (wake from sleep). A nudge still in flight is never
+ * stacked with another, and nothing is sent while no location is linked.
+ */
+export function startFileProviderPolling(
+  getDeps: () => FileProviderDeps,
+  intervalMs = 60_000,
+): { poke(): void; stop(): void } {
+  let inFlight = false;
+  const poke = (): void => {
+    if (inFlight) return;
+    const deps = getDeps();
+    const native = deps.native;
+    if (!native || !native.isSupported() || native.storedUserId() === null) return;
+    inFlight = true;
+    void signalFileProvider(deps).finally(() => {
+      inFlight = false;
+    });
+  };
+  const timer = setInterval(poke, intervalMs);
+  // A poll must never be the thing keeping the app from quitting.
+  timer.unref?.();
+  return { poke, stop: () => clearInterval(timer) };
+}
+
 /** Test hook. */
 export function __resetFileProviderLink(): void {
   queue = Promise.resolve();

@@ -61,7 +61,7 @@ export function UsageDataToggle(): React.ReactElement | null {
         aria-label={t("common.action.shareUsageData")}
         disabled={busy}
         onClick={toggle}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"}`}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"}`}
       >
         <div
           // rtl-ok: mirrored, the rtl: twin slides the knob the other way

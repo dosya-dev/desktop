@@ -94,7 +94,7 @@ export function VerifyPage() {
       <div className="auth-step w-full max-w-sm rounded-xl border bg-[var(--color-bg)] p-8 shadow-sm" style={{ borderColor: "var(--color-border)" }}>
         <div className="mb-6 text-center">
           <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-            <Mail size={20} className="text-[var(--color-primary)]" />
+            <Mail size={20} className="text-[var(--color-primary-text)]" />
           </div>
           <h1 className="text-2xl font-semibold">{t("verify.heading.verifyYourEmail")}</h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
@@ -111,7 +111,7 @@ export function VerifyPage() {
         </div>
 
         {error && (
-          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">{error}</div>
         )}
         {notice && !error && (
           <div role="status" className="mb-4 rounded-lg bg-green-50 px-4 py-3 text-sm text-green-700">{notice}</div>
@@ -151,7 +151,7 @@ export function VerifyPage() {
           <button
             onClick={() => void sendCode(true)}
             disabled={resending}
-            className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
+            className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)]"
           >
             {resending ? t("common.status.sending") : t("verify.action.didnTReceiveTheCodeResend")}
           </button>

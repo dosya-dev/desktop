@@ -5,11 +5,13 @@ import {
   parseChallengeCookieHeader,
   CHALLENGE_COOKIE,
   isSessionCookieName,
+  isApiSessionCookie,
   HOST_SESSION_COOKIE,
   LEGACY_SESSION_COOKIE,
 } from "./session-cookie";
-import { chunkOrigins, packagedCsp, devCsp, type CspInputs } from "./csp";
+import { chunkOrigins, docsBaseFrom, packagedCsp, devCsp, type CspInputs } from "./csp";
 import { webRequestFilter } from "./session-filter";
+import { permissionAllowed, permissionCheckAllowed, type PermissionOrigins } from "./permission-policy";
 import { challengeCorsHeaders, rendererOrigin } from "./edge-challenge";
 
 /** The packaged renderer's origin; mirrors APP_ORIGIN in index.ts and the
@@ -20,7 +22,8 @@ const APP_RENDERER_ORIGIN = "app://bundle";
  * self-hosted one; both policies have to name it or the editor silently
  * never becomes an editor. */
 function onlyofficeBase(): string {
-  return process.env.ONLYOFFICE_SERVER_URL || "https://docs.dosya.dev";
+  // Validated before it can reach a policy (Strix #56): see cspSource in csp.ts.
+  return docsBaseFrom(process.env.ONLYOFFICE_SERVER_URL);
 }
 
 /** The inputs both policies are built from. */
@@ -116,6 +119,21 @@ export function setupSession(apiBase: string): void {
       ? rendererOrigin(process.env.ELECTRON_RENDERER_URL)
       : null;
   const challengeOrigins = devRenderer ? [APP_RENDERER_ORIGIN, devRenderer] : [APP_RENDERER_ORIGIN];
+
+  // Deny-by-default web permissions (Strix #39, see permission-policy.ts).
+  // Without these Electron grants every request with no prompt, to every
+  // frame in the session - including the framed document server and
+  // anything it nests (OS notifications under our name, protocol launches).
+  const permissionOrigins: PermissionOrigins = { app: challengeOrigins, docs: cspInputs.docsBase };
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const ok = permissionAllowed(permission, details?.requestingUrl, permissionOrigins);
+    if (!ok) console.warn(`[session] denied ${permission} permission request`);
+    callback(ok);
+  });
+  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
+    permissionCheckAllowed(permission, requestingOrigin, details?.requestingUrl, permissionOrigins));
+  // Screen capture is never offered: answer every getDisplayMedia with no stream.
+  ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
 
   // Now filtered, like onBeforeSendHeaders above. It could not be until the
   // packaged CSP moved out of it: this hook used to be what applied the
@@ -225,8 +243,12 @@ export function setupSession(apiBase: string): void {
   //
   // We also persist the cookie across restarts by setting expirationDate.
   // Without it, Electron treats it as a session cookie deleted on close.
+  //
+  // Only the API host's own cookie is re-written (Strix #17): a cookie of the
+  // same name set by any other origin in this session - the framed ONLYOFFICE
+  // server above all - used to be copied onto apiBase, fixating the session.
   ses.cookies.on("changed", (_event, cookie, _cause, removed) => {
-    if (removed || !isSessionCookieName(cookie.name)) return;
+    if (removed || !isApiSessionCookie(cookie, apiBase)) return;
     const needsSameSiteFix = cookie.sameSite !== "no_restriction";
     const needsExpiryFix = !cookie.expirationDate;
     if (needsSameSiteFix || needsExpiryFix) {

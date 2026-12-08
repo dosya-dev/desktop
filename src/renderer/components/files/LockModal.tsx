@@ -200,7 +200,7 @@ function LockModalBody({ target, onClose, onDone }: { target: LockTarget; onClos
         <span
           className="flex size-[34px] shrink-0 items-center justify-center rounded-lg"
           style={isFolder
-            ? { background: "color-mix(in oklab, var(--color-primary) 14%, var(--color-bg))", color: "var(--color-primary)" }
+            ? { background: "color-mix(in oklab, var(--color-primary) 14%, var(--color-bg))", color: "var(--color-primary-text)" }
             : { background: "var(--color-bg-secondary)", color: "var(--color-text-muted)" }}
         >
           <TargetIcon size={17} />

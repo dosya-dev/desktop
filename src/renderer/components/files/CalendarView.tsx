@@ -83,7 +83,9 @@ function rsvpLabel(s: IcalPartStat | null, tr: T): string | null {
     default: return null;
   }
 }
-const RSVP_DOT: Record<string, string> = { accepted: "bg-green-500", tentative: "bg-amber-500", declined: "bg-red-500", "needs-action": "bg-[var(--color-text-muted)]" };
+// Theme tokens, not palette steps: each clears 3:1 beside the page in every theme
+// (styles/contrast.test.tsx). The dot is decorative; the RSVP word sits beside it.
+const RSVP_DOT: Record<string, string> = { accepted: "bg-[var(--brand-text)]", tentative: "bg-[var(--color-warning)]", declined: "bg-[var(--color-danger)]", "needs-action": "bg-[var(--color-text-muted)]" };
 
 const isCancelled = (ev: IcalEvent) => ev.status === "cancelled";
 /** The organizer is usually on the guest list too; list them once. */
@@ -647,7 +649,7 @@ function Person({ name, sub, status, email }: { name: string; sub: string | null
     <div className="flex min-w-0 items-center gap-2 text-xs">
       <span className="relative flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white" style={{ background: colorFor(name) }}>
         {initials(name)}
-        {status && RSVP_DOT[status] && <span className={`absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-[var(--color-bg)] ${RSVP_DOT[status]}`} />}
+        {status && RSVP_DOT[status] && <span aria-hidden="true" className={`absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-[var(--color-bg)] ${RSVP_DOT[status]}`} />}
       </span>
       <span className="min-w-0 truncate" title={email ?? undefined}>{name}</span>
       {sub && <span className="ms-auto shrink-0 text-[11px] text-[var(--color-text-muted)]">{sub}</span>}

@@ -125,7 +125,7 @@ export function ThemeMenu({ align = "end" }: { align?: "start" | "end" } = {}) {
                   {active && (
                     <Check
                       size={10}
-                      className="absolute inset-e-0.5 top-0.5 text-[var(--color-primary)]"
+                      className="absolute inset-e-0.5 top-0.5 text-[var(--color-primary-text)]"
                     />
                   )}
                 </button>

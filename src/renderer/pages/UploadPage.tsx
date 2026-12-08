@@ -584,7 +584,7 @@ export function UploadPage() {
         >
           <Upload
             size={40}
-            className={`mb-4 ${dragging ? "text-[var(--color-primary)]" : "text-[var(--color-text-muted)]"}`}
+            className={`mb-4 ${dragging ? "text-[var(--color-primary-text)]" : "text-[var(--color-text-muted)]"}`}
           />
           <p className="text-sm font-medium">
             {dragging ? t("upload.label.dropFilesOrFoldersHere") : t("upload.label.dropFilesOrFoldersHereToUpload")}
@@ -750,7 +750,7 @@ export function UploadPage() {
                 onClick={() => setPickerSelected(null)}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                   pickerSelected === null
-                    ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                    ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                     : "hover:bg-[var(--color-bg-secondary)]"
                 }`}
               >
@@ -855,7 +855,7 @@ function PickerTreeItem({
         onClick={() => onSelect(folder.id)}
         className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
           selectedId === folder.id
-            ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+            ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
             : "hover:bg-[var(--color-bg-secondary)]"
         }`}
         style={{ paddingInlineStart: `${12 + depth * 20}px` }}

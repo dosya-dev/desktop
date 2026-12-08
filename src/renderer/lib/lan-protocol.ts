@@ -243,8 +243,18 @@ export class ReceiveAssembler {
     if (frame.t === "file-end") {
       const open = this.current;
       this.current = null;
-      if (!open || open.id !== frame.id) return { kind: "none" };
-      if (!open.sinkId) return { kind: "declined", id: open.id, name: open.name };
+      if (!open) return { kind: "none" };
+      if (!open.sinkId) return open.id === frame.id ? { kind: "declined", id: open.id, name: open.name } : { kind: "none" };
+      // The peer's frames are network input, not the truth (Strix 2026-12-01,
+      // F50). An end for a different file must not orphan this one's
+      // destination: forgetting it without an abort left the handle open in
+      // the main process, and four of those refused every later transfer.
+      // And a file is "received" only when every declared byte arrived: a
+      // short one is removed and reported, never closed as complete.
+      if (open.id !== frame.id || open.received !== open.size) {
+        await this.sink.abort(open.sinkId);
+        throw new Error(tl("lan-transfer.error.outcomenameWasNotSaved", { outcomeName: open.name }));
+      }
       const { path } = await this.sink.close(open.sinkId);
       return { kind: "complete", id: open.id, name: open.name, path };
     }

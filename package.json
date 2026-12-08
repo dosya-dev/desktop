@@ -26,7 +26,7 @@
     "package:mas-dev": "electron-vite build && node scripts/check-chunk-cycles.mjs && electron-builder --mac mas-dev --universal --publish never --config electron-builder.yml",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "electron-vite build && npx playwright test",
-    "test:unit": "node --disable-warning=ExperimentalWarning --test \"src/main/!(lan-receive|ipc-sender|vault-save|i18n|i18n.load).test.ts\" \"src/main/sync/!(remote-client.maintenance|sync-engine-maintenance|sync-engine-session-expired|filesystem-safety|remote-client.path-safety|sync-engine-path-safety|sync-engine-keep-both-loop|sync-engine-download-guard|remote-client.download-guard|remote-poller.truncated|sync-engine-truncated-listing|remote-client.download-hash|remote-client.upload-guard|sync-engine-upload-prestat|remote-client.refusals|sync-engine-refusals|sync-engine-bookmarks|local-watcher|native-watcher|remote-store|reconciler-incremental|sync-engine-incremental|reconciler-index|pull-plan|reconciler-windowed).test.ts\" \"src/renderer/lib/!(lan-peer|live-photos|auth-direction|lan-transport|ai-search|personas|session-reset.personas).test.ts\" \"src/i18n/*.test.ts\"",
+    "test:unit": "node --disable-warning=ExperimentalWarning --test \"src/main/!(lan-receive|ipc-sender|vault-save|i18n|i18n.load).test.ts\" \"src/main/sync/!(remote-client.maintenance|sync-engine-maintenance|sync-engine-session-expired|filesystem-safety|remote-client.path-safety|sync-engine-path-safety|sync-engine-keep-both-loop|sync-engine-download-guard|remote-client.download-guard|remote-poller.truncated|sync-engine-truncated-listing|remote-client.download-hash|remote-client.upload-guard|sync-engine-upload-prestat|remote-client.refusals|sync-engine-refusals|sync-engine-bookmarks|local-watcher|native-watcher|remote-store|reconciler-incremental|sync-engine-incremental|reconciler-index|pull-plan|reconciler-windowed|reconciler-withheld|remote-client.session-cookie).test.ts\" \"src/renderer/lib/!(lan-peer|live-photos|auth-direction|lan-transport|ai-search|personas|session-reset.personas).test.ts\" \"src/i18n/*.test.ts\" \"scripts/lib/*.test.ts\"",
     "test:component": "vitest run",
     "test:only": "npx playwright test",
     "test:headed": "electron-vite build && npx playwright test --headed",
@@ -53,7 +53,7 @@
     "@tanstack/react-virtual": "^3.13.6",
     "chokidar": "^4.0.3",
     "codemirror": "^6.0.2",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "electron-updater": "^6.3.9",
     "graceful-fs": "^4.2.11",
     "http-proxy-agent": "^7.0.2",
@@ -85,12 +85,12 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/supercluster": "^7.1.3",
-    "@typescript-eslint/parser": "^8.68.0",
+    "@typescript-eslint/parser": "^8.74.0",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.4.21",
     "cross-env": "^7.0.3",
-    "electron": "^43.4.0",
-    "electron-builder": "^26.15.3",
+    "electron": "^43.9.1",
+    "electron-builder": "^26.18.1",
     "electron-vite": "^3.0.0",
     "eslint": "^9.39.5",
     "eslint-plugin-jsx-a11y": "^6.10.2",
@@ -98,6 +98,14 @@
     "node-api-headers": "^1.9.0",
     "tailwindcss": "^4.1.14",
     "typescript": "^5.7.0",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "tar": "^8.1.2",
+    "vite": "^6.4.6",
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.10",
+    "@sentry/bundler-plugins": {
+      "glob": "^14.0.7"
+    }
   }
 }

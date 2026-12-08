@@ -18,18 +18,21 @@ const TEAM_IDENTIFIER_KEY = "com.apple.developer.team-identifier";
 const KEYCHAIN_GROUP = "53HFF44WQ8.group.dev.dosya.desktop";
 const APP_GROUP = "group.dev.dosya.desktop";
 
+/** `s` as a literal inside a RegExp: every metacharacter escaped, not just the dots. */
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function defaultExec(cmd, args) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 /** `<key>k</key>` followed by `<true/>`, tolerant of whitespace and the binary header codesign may print first. */
 function hasTrueEntitlement(xml, key) {
-  return new RegExp(`<key>${key.replace(/\./g, "\\.")}</key>\\s*<true/>`).test(xml);
+  return new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<true/>`).test(xml);
 }
 
 /** `<key>k</key>` followed by `<string>value</string>`. */
 function hasStringEntitlement(xml, key, value) {
-  return new RegExp(`<key>${key.replace(/\./g, "\\.")}</key>\\s*<string>${value.replace(/\./g, "\\.")}</string>`).test(xml);
+  return new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<string>${escapeRegExp(value)}</string>`).test(xml);
 }
 
 /** The two identifier entitlements, checked the same way on both bundles. */

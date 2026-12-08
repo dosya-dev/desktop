@@ -123,7 +123,7 @@ export function FamilySection({ showWebLink }: { showWebLink: boolean }) {
     return (
       <div className="max-w-[640px] space-y-2">
         <p className="text-sm text-[var(--color-danger)]">{t("family.error.couldNotLoadYourFamilyPlan")}</p>
-        <button className="text-sm text-[var(--color-primary)] hover:underline" onClick={() => void refetch()}>{t("common.retry")}</button>
+        <button className="text-sm text-[var(--color-primary-text)] hover:underline" onClick={() => void refetch()}>{t("common.retry")}</button>
       </div>
     );
   }
@@ -402,7 +402,7 @@ function PayerView({ data, people, colorOf, dark, email, setEmail, onInvite, inv
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-[var(--color-text-secondary)]">{t("family.description.membercountOfLimitPlacesUsedPlacesMembersKeepTheir", { memberCount: members.length, limit: data.limit, places })}</p>
         {showWebLink && data.can_buy_places === true && (
-          <button onClick={() => window.open(webAppUrl("/billing"), "_blank")} className="inline-flex shrink-0 items-center gap-1.5 text-sm text-[var(--color-primary)] hover:underline">
+          <button onClick={() => window.open(webAppUrl("/billing"), "_blank")} className="inline-flex shrink-0 items-center gap-1.5 text-sm text-[var(--color-primary-text)] hover:underline">
             <ExternalLink size={14} /> {t("family.action.managePlacesOnTheWeb")}
           </button>
         )}

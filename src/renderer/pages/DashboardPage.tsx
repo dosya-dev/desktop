@@ -252,7 +252,7 @@ export function DashboardPage() {
             action={
               <button
                 onClick={() => navigate("/files")}
-                className="text-xs text-[var(--color-primary)] hover:underline"
+                className="text-xs text-[var(--color-primary-text)] hover:underline"
               >
                 {t("common.action.viewAll")}
               </button>
@@ -328,7 +328,7 @@ export function DashboardPage() {
             action={
               <button
                 onClick={() => navigate("/activity")}
-                className="text-xs text-[var(--color-primary)] hover:underline"
+                className="text-xs text-[var(--color-primary-text)] hover:underline"
               >
                 {t("dashboard.action.all")}
               </button>
@@ -400,7 +400,7 @@ function SyncCard() {
       action={
         <button
           onClick={() => navigate("/sync")}
-          className="text-xs text-[var(--color-primary)] hover:underline"
+          className="text-xs text-[var(--color-primary-text)] hover:underline"
         >
           {t("dashboard.action.manage")}
         </button>
@@ -412,7 +412,7 @@ function SyncCard() {
           <p className="text-xs text-[var(--color-text-muted)]">{t("dashboard.label.noSyncFoldersConfigured")}</p>
           <button
             onClick={() => navigate("/sync")}
-            className="mt-2 text-xs font-medium text-[var(--color-primary)] hover:underline"
+            className="mt-2 text-xs font-medium text-[var(--color-primary-text)] hover:underline"
           >
             {t("dashboard.action.setUpSync")}
           </button>
@@ -425,7 +425,7 @@ function SyncCard() {
               p.status === "error" ? <AlertCircle size={14} className="text-[var(--color-danger)]" /> :
               p.status === "needs-permission" ? <AlertCircle size={14} className="text-[var(--color-warning)]" /> :
               p.status === "paused" ? <Pause size={14} className="text-[var(--color-text-muted)]" /> :
-              <CheckCircle2 size={14} className="text-[var(--color-primary)]" />;
+              <CheckCircle2 size={14} className="text-[var(--color-primary-text)]" />;
 
             return (
               <Link

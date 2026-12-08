@@ -117,7 +117,7 @@ describe("titlebar popups", () => {
   const BELL_PANEL =
     "anim-pop-in absolute inset-e-0 top-full z-50 mt-2 flex max-h-[70vh] w-80 flex-col overflow-hidden rounded-xl border shadow-xl";
   // Before: "absolute right-0.5 top-0.5 ..." and "absolute -right-0.5 -top-0.5 ...", one token now logical.
-  const THEME_CHECK = "absolute inset-e-0.5 top-0.5 text-[var(--color-primary)]";
+  const THEME_CHECK = "absolute inset-e-0.5 top-0.5 text-[var(--color-primary-text)]";
   const BELL_BADGE =
     "absolute -inset-e-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-bold text-[var(--color-primary-fg)]";
 

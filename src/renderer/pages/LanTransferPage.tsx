@@ -131,7 +131,7 @@ export function LanTransferPage() {
         {/* Header */}
         <div className="text-center">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--color-primary)]/10">
-            <ArrowUpDown size={28} className="text-[var(--color-primary)]" />
+            <ArrowUpDown size={28} className="text-[var(--color-primary-text)]" />
           </div>
           <h1 className="text-2xl font-semibold">{t("lan-transfer.heading.lanTransfer")}</h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
@@ -149,8 +149,8 @@ export function LanTransferPage() {
             >
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-primary)]/10">
                 {createMut.isPending
-                  ? <Loader2 size={20} className="animate-spin text-[var(--color-primary)]" />
-                  : <Plus size={20} className="text-[var(--color-primary)]" />}
+                  ? <Loader2 size={20} className="animate-spin text-[var(--color-primary-text)]" />
+                  : <Plus size={20} className="text-[var(--color-primary-text)]" />}
               </div>
               <div>
                 <p className="text-sm font-semibold">{t("lan-transfer.label.createARoom")}</p>
@@ -210,7 +210,7 @@ export function LanTransferPage() {
                   className="rounded-lg border p-2 hover:bg-[var(--color-bg-secondary)]"
                   style={{ borderColor: "var(--color-border)" }}
                 >
-                  {copied ? <Check size={16} className="text-[var(--color-primary)]" /> : <Copy size={16} />}
+                  {copied ? <Check size={16} className="text-[var(--color-primary-text)]" /> : <Copy size={16} />}
                 </button>
               </div>
               <ConnectionLine connected={connected} />
@@ -230,7 +230,7 @@ export function LanTransferPage() {
           <div className="space-y-4">
             <div className="rounded-xl border p-6 text-center" style={{ borderColor: "var(--color-border)" }}>
               <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-                <MonitorSmartphone size={24} className="text-[var(--color-primary)]" />
+                <MonitorSmartphone size={24} className="text-[var(--color-primary-text)]" />
               </div>
               <ConnectionLine connected={connected} />
             </div>
@@ -250,7 +250,7 @@ export function LanTransferPage() {
 
   function ConnectionLine({ connected: isOn }: { connected: boolean }) {
     return isOn ? (
-      <div className="flex items-center justify-center gap-2 text-sm text-[var(--color-primary)]">
+      <div className="flex items-center justify-center gap-2 text-sm text-[var(--color-primary-text)]">
         <MonitorSmartphone size={16} />
         {t("lan-transfer.label.deviceConnected")}
       </div>
@@ -335,7 +335,7 @@ export function LanTransferPage() {
             <ul className="space-y-1">
               {received.map((f) => (
                 <li key={f.path} className="flex items-center gap-2 text-xs">
-                  <FileCheck2 size={14} className="shrink-0 text-[var(--color-primary)]" />
+                  <FileCheck2 size={14} className="shrink-0 text-[var(--color-primary-text)]" />
                   <span dir={ownDir} className="truncate font-medium">{f.name}</span>
                   <span dir="ltr" className="ltr-value truncate text-[var(--color-text-muted)]">{f.path}</span>
                 </li>

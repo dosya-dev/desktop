@@ -22,8 +22,89 @@ export const E2EE_CHUNK_ORIGINS: readonly string[] = [
  */
 export function chunkOrigins(override: string | undefined): string[] {
   const list = (override ?? "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-  return list.length > 0 ? list : [...E2EE_CHUNK_ORIGINS];
+  const valid: string[] = [];
+  for (const entry of list) {
+    const origin = cspSource(entry, { keepPath: false });
+    if (origin) valid.push(origin);
+    else console.warn(`[csp] ignoring E2EE_CHUNK_ORIGINS entry that is not an https origin: ${JSON.stringify(entry)}`);
+  }
+  return valid.length > 0 ? valid : [...E2EE_CHUNK_ORIGINS];
 }
+
+/**
+ * Characters that mean something to the CSP grammar (directive and source
+ * separators, keyword quotes) or have no business in an origin. Rejected
+ * outright, never stripped: a value carrying any of them is a
+ * misconfiguration, and "fixing" it would only hide that.
+ */
+// eslint-disable-next-line no-control-regex
+const POLICY_SYNTAX = /[\s;,'"\x00-\x1f\x7f]/;
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * `value` as a CSP source expression, or null when it is not one we will put
+ * in the policy (Strix #56, CWE-1284).
+ *
+ * The policy is a string joined with "; ", and the env overrides
+ * (E2EE_CHUNK_ORIGINS, ONLYOFFICE_SERVER_URL, API_BASE) used to be
+ * interpolated verbatim: `https://bucket.example; script-src-elem * 'unsafe-inline'`
+ * closed the directive and opened one that outranks script-src for every
+ * <script> element, in the document that holds window.electronAPI. Every
+ * value is parsed as an absolute URL and re-serialised; only https (or http
+ * to a loopback host, for `electron-vite dev` and a local document server)
+ * is accepted, with no credentials, query or fragment. `keepPath` keeps the
+ * path (without its trailing slash) for the document server, which may be
+ * self-hosted under a prefix; everything else is reduced to its origin.
+ */
+export function cspSource(value: string, opts: { keepPath: boolean }): string | null {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return null;
+  if (POLICY_SYNTAX.test(value)) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  const secure = url.protocol === "https:";
+  const loopback = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+  if (!secure && !loopback) return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  const path = opts.keepPath ? url.pathname.replace(/\/+$/, "") : "";
+  const out = `${url.origin}${path}`;
+  // The serialised form is percent-encoded by URL, but check again: whatever
+  // reaches the policy must be a single source token.
+  return POLICY_SYNTAX.test(out) ? null : out;
+}
+
+/**
+ * `docsBase` (the ONLYOFFICE_SERVER_URL override, or the default) validated
+ * the same way, falling back to the default document server when invalid.
+ */
+export const DEFAULT_DOCS_BASE = "https://docs.dosya.dev";
+export function docsBaseFrom(override: string | undefined): string {
+  if (!override) return DEFAULT_DOCS_BASE;
+  const ok = cspSource(override, { keepPath: true });
+  if (ok) return ok;
+  console.warn(`[csp] ignoring ONLYOFFICE_SERVER_URL that is not an https URL: ${JSON.stringify(override)}`);
+  return DEFAULT_DOCS_BASE;
+}
+
+/** Inputs as they may enter a policy: each value validated, invalid ones dropped. */
+function sanitizeInputs({ apiBase, docsBase, chunkOrigins }: CspInputs): CspInputs {
+  return {
+    // An invalid API base is dropped rather than replaced: the app then fails
+    // closed (cannot reach any API) instead of silently trusting a guess.
+    apiBase: cspSource(apiBase, { keepPath: false }) ?? "",
+    docsBase: cspSource(docsBase, { keepPath: true }) ?? DEFAULT_DOCS_BASE,
+    chunkOrigins: chunkOrigins
+      .map((o) => cspSource(o, { keepPath: false }))
+      .filter((o): o is string => o !== null),
+  };
+}
+
+/** Collapse the double spaces an empty (dropped) source leaves behind. */
+const tidy = (directive: string): string => directive.replace(/ {2,}/g, " ").trimEnd();
 
 export type CspInputs = {
   apiBase: string;
@@ -45,8 +126,13 @@ export function docsApiScript(docsBase: string): string {
 /** The socket form of the API origin (live chat), e.g. wss://api.dosya.dev. */
 const socketOrigin = (apiBase: string): string => apiBase.replace(/^http/, "ws");
 
+// Both builders validate their own inputs (sanitizeInputs) instead of trusting
+// the caller: the env overrides they are fed exist to be changed at
+// deployment time, and one stray ";" must not be able to rewrite the policy.
+
 /** Strict policy for packaged builds served from app://bundle. */
-export function packagedCsp({ apiBase, docsBase, chunkOrigins }: CspInputs): string {
+export function packagedCsp(raw: CspInputs): string {
+  const { apiBase, docsBase, chunkOrigins } = sanitizeInputs(raw);
   return [
     "default-src 'self'",
     `script-src 'self' 'wasm-unsafe-eval' ${docsApiScript(docsBase)}`,
@@ -76,11 +162,12 @@ export function packagedCsp({ apiBase, docsBase, chunkOrigins }: CspInputs): str
     "font-src 'self' data: blob:",
     "object-src 'none'",
     "base-uri 'self'",
-  ].join("; ");
+  ].map(tidy).join("; ");
 }
 
 /** Looser policy for `electron-vite dev` on localhost: inline/eval + ws for HMR. */
-export function devCsp({ apiBase, docsBase, chunkOrigins }: CspInputs): string {
+export function devCsp(raw: CspInputs): string {
+  const { apiBase, docsBase, chunkOrigins } = sanitizeInputs(raw);
   return [
     "default-src 'self' http://localhost:* ws://localhost:*",
     `script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${docsApiScript(docsBase)}`,
@@ -94,5 +181,5 @@ export function devCsp({ apiBase, docsBase, chunkOrigins }: CspInputs): string {
     "font-src 'self' data: blob:",
     "object-src 'none'",
     "base-uri 'self'",
-  ].join("; ");
+  ].map(tidy).join("; ");
 }

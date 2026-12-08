@@ -3,10 +3,17 @@
  * NEVER throws; malformed input yields partial/empty results.
  */
 
+import { ID3V1_GENRES } from "./id3";
+
 export interface Mp4Result {
   title?: string;
   artist?: string;
   album?: string;
+  albumArtist?: string;
+  trackNo?: number;
+  discNo?: number;
+  year?: number;
+  genre?: string;
   durationSec?: number;
   artwork?: { mime: string; data: Uint8Array };
 }
@@ -82,6 +89,18 @@ export function parseMp4(bytes: Uint8Array): Mp4Result {
               if (t5 === "©nam") out.title = out.title ?? utf8(item.payload);
               else if (t5 === "©ART") out.artist = out.artist ?? utf8(item.payload);
               else if (t5 === "©alb") out.album = out.album ?? utf8(item.payload);
+              else if (t5 === "aART") out.albumArtist = out.albumArtist ?? (utf8(item.payload) || undefined);
+              else if (t5 === "trkn" && item.payload.length >= 4) out.trackNo = out.trackNo ?? ((item.payload[2] << 8) | item.payload[3]);
+              else if (t5 === "disk" && item.payload.length >= 4) out.discNo = out.discNo ?? ((item.payload[2] << 8) | item.payload[3]);
+              else if (t5 === "\u00a9day") {
+                const m = /^\s*(\d{4})/.exec(utf8(item.payload));
+                if (m) out.year = out.year ?? Number(m[1]);
+              }
+              else if (t5 === "\u00a9gen") out.genre = out.genre ?? (utf8(item.payload) || undefined);
+              else if (t5 === "gnre" && item.payload.length >= 2) {
+                const g = ID3V1_GENRES[((item.payload[0] << 8) | item.payload[1]) - 1];
+                if (g) out.genre = out.genre ?? g;
+              }
               else if (t5 === "covr" && item.payload.length > 0 && item.payload.length <= ARTWORK_CAP) {
                 out.artwork = out.artwork ?? { mime: item.flags === 14 ? "image/png" : "image/jpeg", data: item.payload };
               }
@@ -96,5 +115,7 @@ export function parseMp4(bytes: Uint8Array): Mp4Result {
   if (out.title === "") delete out.title;
   if (out.artist === "") delete out.artist;
   if (out.album === "") delete out.album;
+  if (out.albumArtist === "") delete out.albumArtist;
+  if (out.genre === "") delete out.genre;
   return out;
 }

@@ -8,7 +8,7 @@ export function PresenceDot({ online }: { online: boolean }) {
     <span
       aria-hidden="true"
       className="inline-block size-2 shrink-0 rounded-full"
-      style={{ background: online ? "var(--brand)" : "var(--color-text-muted)" }}
+      style={{ background: online ? "var(--brand-text)" : "var(--color-text-muted)" }}
     />
   );
 }

@@ -17,7 +17,10 @@ import type {
 import type { RemoteSnapshot } from "./remote-poller";
 import { toListing, type ListedFile, type RemoteListing } from "./remote-store";
 import { buildRemoteSide, type RemoteRowSource, type RemoteSide } from "./remote-side";
-import { exceedsDeletionThreshold, type SuppressionReason } from "./deletion-guard";
+import {
+  exceedsDeletionThreshold, isUnderWithheld, localDeletionLedger, withheldFolders, withheldPaths,
+  type SuppressionReason,
+} from "./deletion-guard";
 import {
   plan,
   type BaseView as PlannerBaseView,
@@ -280,6 +283,47 @@ interface PlanCallbacks {
   onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void;
   onStaleRecords?: (remoteIds: string[]) => void;
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void;
+}
+
+/**
+ * Strix pentest 2026-12-01, F07: the server leaves locked folders out of the
+ * listing (and names them in `withheld_folder_ids`). Their files are not
+ * gone, only not syncable, so nothing under them may be deleted locally, and
+ * nothing local under them may be uploaded (the folder is not in the
+ * listing, so an upload would recreate it as a second, unlocked folder).
+ * Applied before the deletion valve, so withheld files neither delete nor
+ * count towards the mass-deletion threshold.
+ */
+function dropWithheld(
+  pair: SyncPair,
+  base: PlannerBaseView,
+  actions: SyncAction[],
+  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+): SyncAction[] {
+  const ids = withheldFolders(pair.workspaceId, pair.remoteFolderId);
+  if (ids.size === 0) return actions;
+  const w = withheldPaths(ids, pair.remoteFolderId, base.folders(), pathKey);
+  if (!w.all && w.prefixes.length === 0) return actions;
+  let kept = 0;
+  const out = actions.filter((a) => {
+    if (a.type !== "delete-local" && a.type !== "upload-new" && a.type !== "create-remote-folder") return true;
+    const rel = a.type === "delete-local" ? a.record.localPath : toRelPath(pair.localPath, a.localPath);
+    if (!isUnderWithheld(rel, w, pathKey)) return true;
+    if (a.type === "delete-local") kept++;
+    return false;
+  });
+  if (kept > 0) {
+    console.warn(`[sync] Keeping ${kept} local file(s) under folder(s) the server reports as locked - not a deletion.`);
+    onDeletionsSuppressed?.(kept, "withheld");
+  }
+  return out;
+}
+
+/** Local deletions in a batch (what the cumulative ledger counts). */
+function countLocalDeletes(actions: readonly SyncAction[]): number {
+  let n = 0;
+  for (const a of actions) if (a.type === "delete-local") n++;
+  return n;
 }
 
 /**
@@ -598,7 +642,21 @@ function planFromScan(
 
 
   if (acc) return actions;
+  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, actions, onDeletionsSuppressed), localScanIncomplete, onDeletionsSuppressed);
+}
 
+/**
+ * The deletion valve over one finished plan (reconcile, and every incremental
+ * plan through planFromScan). Returns the actions with every deletion removed
+ * when the scan was incomplete or the share is implausible.
+ */
+function guardPlannedDeletions(
+  pair: SyncPair,
+  base: PlannerBaseView,
+  actions: SyncAction[],
+  localScanIncomplete: boolean,
+  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+): SyncAction[] {
   // ── Deletion safety valve ──────────────────────────────────────────
   // Deleting user data (local files or cloud files) is the one irreversible
   // thing this engine does. Guard it: if the local scan failed to read some
@@ -612,7 +670,10 @@ function planFromScan(
   );
   if (deleteCount > 0) {
     const storedCount = countBase(base);
-    const massDelete = exceedsDeletionThreshold(deleteCount, storedCount);
+    // Cumulative: what this pair already deleted locally inside the window
+    // counts too, so sub-threshold cycles cannot add up to an empty tree (F21).
+    const recent = countLocalDeletes(actions) > 0 ? localDeletionLedger.recent(pair.id) : 0;
+    const massDelete = exceedsDeletionThreshold(deleteCount, storedCount, recent);
     if (localScanIncomplete || massDelete) {
       const reason = localScanIncomplete
         ? "local scan was incomplete (a directory could not be read)"
@@ -1324,9 +1385,23 @@ export async function reconcileRemoteOnly(
   // stays on disk and becomes a conflict for the user to resolve.
   const deleteCandidates: SyncFileRecord[] = [];
   let storedCount = 0;
+  // Files under a folder the server reports as locked are not gone (F07):
+  // they are kept, and neither deleted nor counted by the valve below.
+  const withheldIds = withheldFolders(pair.workspaceId, pair.remoteFolderId);
+  const withheld = withheldIds.size > 0 ? withheldPaths(withheldIds, pair.remoteFolderId, base.folders(), pathKey) : null;
+  let withheldKept = 0;
   for (const stored of base.files()) {
     storedCount++;
-    if (!remote.hasFile(stored.remoteId)) deleteCandidates.push(stored);
+    if (remote.hasFile(stored.remoteId)) continue;
+    if (withheld && isUnderWithheld(stored.localPath, withheld, pathKey)) {
+      withheldKept++;
+      continue;
+    }
+    deleteCandidates.push(stored);
+  }
+  if (withheldKept > 0) {
+    console.warn(`[sync] Keeping ${withheldKept} local file(s) under folder(s) the server reports as locked - not a deletion.`);
+    onDeletionsSuppressed?.(withheldKept, "withheld");
   }
 
   let deleteCount = 0;
@@ -1400,7 +1475,8 @@ export async function reconcileRemoteOnly(
   // the same "missing from the snapshot" reading, which is the thing being
   // distrusted.
   if (deleteCandidates.length > 0) {
-    if (exceedsDeletionThreshold(deleteCandidates.length, storedCount)) {
+    // Cumulative (F21): this pair's recent local deletions count too.
+    if (exceedsDeletionThreshold(deleteCandidates.length, storedCount, localDeletionLedger.recent(pair.id))) {
       console.warn(`[sync] Suppressing ${deleteCount} local deletion(s) and ${guardConflictIds.size} withheld-file conflict(s) - ${deleteCandidates.length}/${storedCount} tracked files are missing from the snapshot, which exceeds the safety threshold (snapshot likely incomplete).`);
       onDeletionsSuppressed?.(deleteCandidates.length, "over-threshold");
       return actions.filter(
@@ -1721,7 +1797,6 @@ export async function reconcileWindowed(
   const seen = new Set<string>();
   const actions: SyncAction[] = [];
   const fileActions: SyncAction[] = [];
-  let deleteCount = 0;
   let scannedFiles = 0;
   let scannedFolders = 0;
   for (let wi = 0; wi < windows.length; wi++) {
@@ -1746,7 +1821,6 @@ export async function reconcileWindowed(
       } else if (owner !== wi && owner !== LOCAL_ONLY) {
         continue; // the owning window plans the same decision and keeps it
       }
-      if (a.type === "delete-local" || a.type === "delete-remote") deleteCount++;
       (isFolder ? actions : fileActions).push(a);
     }
   }
@@ -1760,17 +1834,6 @@ export async function reconcileWindowed(
   if (side.collisions.length > 0) onCaseCollisions?.(side.collisions);
   if (!acc.incomplete && acc.stale.length > 0) onStaleRecords?.([...new Set(acc.stale)]);
 
-  if (deleteCount > 0) {
-    const storedCount = countBase(base);
-    const massDelete = exceedsDeletionThreshold(deleteCount, storedCount);
-    if (acc.incomplete || massDelete) {
-      const reason = acc.incomplete
-        ? "local scan was incomplete (a directory could not be read)"
-        : `${deleteCount}/${storedCount} deletions exceeds the safety threshold`;
-      console.warn(`[sync] Suppressing ${deleteCount} deletion(s) this cycle - ${reason}. Will retry when healthy.`);
-      onDeletionsSuppressed?.(deleteCount, acc.incomplete ? "scan-incomplete" : "over-threshold");
-      return actions.filter((a) => a.type !== "delete-local" && a.type !== "delete-remote");
-    }
-  }
-  return actions;
+  // The same withheld-folder rule and valve as a whole-tree plan.
+  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, actions, onDeletionsSuppressed), acc.incomplete, onDeletionsSuppressed);
 }

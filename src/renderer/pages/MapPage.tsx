@@ -409,7 +409,7 @@ export function MapPage() {
           onClick={() => setShowApprox((v) => !v)}
           className="rounded-full bg-background/90 backdrop-blur px-3 py-1.5 text-xs shadow flex items-center gap-2 hover:bg-muted/60"
         >
-          <span className={`relative w-8 h-4.5 rounded-full transition-colors ${showApprox ? 'bg-green-600' : 'bg-muted'}`}>
+          <span className={`relative w-8 h-4.5 rounded-full transition-colors ${showApprox ? 'bg-[var(--brand-text)]' : 'bg-muted'}`}>
             <span className={`absolute top-0.5 size-3.5 bg-white rounded-full shadow transition-all ${showApprox ? 'inset-s-4' : 'inset-s-0.5'}`} />
           </span>
           {t("map.action.showApproximateLocations")}

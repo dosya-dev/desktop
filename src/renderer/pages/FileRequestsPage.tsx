@@ -76,7 +76,7 @@ function requestStatus(r: FileRequest, now: number): RequestStatus {
 }
 
 const STATUS_STYLE: Record<RequestStatus, string> = {
-  active: "bg-[var(--color-primary)]/10 text-[var(--color-primary)]",
+  active: "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)]",
   full: "bg-[var(--color-bg-tertiary)] text-[var(--color-text-primary)]",
   expired: "bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]",
   closed: "bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]",
@@ -477,7 +477,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
               <button
                 data-testid="request-resend-all"
                 onClick={() => pending.forEach((r) => resendMut.mutate(r.id))}
-                className="text-xs font-medium text-[var(--color-primary)]"
+                className="text-xs font-medium text-[var(--color-primary-text)]"
               >
                 {t("file-requests.action.resendAllPendingCount", { pendingCount: pending.length })}
               </button>
@@ -589,7 +589,7 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
                   data-testid="request-edit-save"
                   onClick={saveEdit}
                   disabled={editMut.isPending}
-                  className="text-xs font-medium text-[var(--color-primary)] disabled:opacity-50"
+                  className="text-xs font-medium text-[var(--color-primary-text)] disabled:opacity-50"
                 >
                   {t("common.save")}
                 </button>

@@ -48,6 +48,8 @@ export function renderMarkdown(src: string): string {
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+  // DOMPurify 3.5 returns null when the input cannot be parsed: render nothing.
+  if (!fragment) return "";
 
   for (const a of fragment.querySelectorAll("a")) {
     if (isPreviewLink(a.getAttribute("href"))) {

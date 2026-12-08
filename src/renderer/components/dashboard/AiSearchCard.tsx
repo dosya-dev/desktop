@@ -46,7 +46,7 @@ export function AiSearchCard({ wsId }: { wsId: string }) {
         <button
           type="button"
           onClick={() => navigate(SETTINGS_LINK)}
-          className="text-xs text-[var(--color-primary)] hover:underline"
+          className="text-xs text-[var(--color-primary-text)] hover:underline"
         >{t("dashboard.action.manage")}</button>
       </div>
       <div className="space-y-4">

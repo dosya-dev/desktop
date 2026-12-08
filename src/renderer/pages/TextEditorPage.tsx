@@ -745,7 +745,7 @@ function TextEditor({ file, initialText, folderName }: { file: EditorFile; initi
           <span>{t("editor.status.lineColumn", { line: cursor.line, column: cursor.col })}</span>
           <span className="flex-1" />
           {dirty && <span>{t("editor.status.unsavedChanges")}</span>}
-          {savedInfo && <span className="text-[var(--color-primary)]">{savedInfo}</span>}
+          {savedInfo && <span className="text-[var(--color-primary-text)]">{savedInfo}</span>}
         </footer>
       </div>
 

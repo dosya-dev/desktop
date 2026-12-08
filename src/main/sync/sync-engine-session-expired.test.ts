@@ -1,3 +1,6 @@
+// @vitest-environment node
+// SyncEngine opens its index with node:sqlite, which Vitest 4 refuses to bundle
+// for the jsdom (browser) environment. Main-process code runs in Node anyway.
 // apps/desktop/src/main/sync/sync-engine-session-expired.test.ts
 //
 // Runs on vitest (see vitest.config.ts) for the same reason the maintenance

@@ -138,7 +138,7 @@ export function GroupsPage() {
       ) : isError ? (
         <div className="flex flex-col items-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="groups-error">
           <p className="text-sm">{t("groups.error.couldnTLoadYourGroups")}</p>
-          <button data-testid="groups-retry" onClick={() => refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary)]">
+          <button data-testid="groups-retry" onClick={() => refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary-text)]">
             {t("common.retry")}
           </button>
         </div>
@@ -176,7 +176,7 @@ export function GroupsPage() {
                       aria-label={t("common.save")}
                       onClick={() => editName.trim() && renameMut.mutate({ id: g.id, name: editName.trim() })}
                       disabled={!editName.trim() || editName.trim().length > MAX_GROUP_NAME}
-                      className="text-[var(--color-primary)] disabled:opacity-40"
+                      className="text-[var(--color-primary-text)] disabled:opacity-40"
                     >
                       <Check size={14} />
                     </button>

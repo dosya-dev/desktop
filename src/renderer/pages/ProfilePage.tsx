@@ -160,7 +160,7 @@ export function ProfilePage() {
                 activeTab === tb.id
                   ? tb.danger
                     ? "bg-red-50 font-medium text-[var(--color-danger)]"
-                    : "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                    : "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                   : tb.danger
                     ? "text-[var(--color-danger)] hover:bg-red-50"
                     : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)]"
@@ -267,7 +267,7 @@ function AppearanceSection() {
               </div>
               <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium">
                 {t(th.labelKey)}
-                {pref.theme === th.id && <Check size={12} style={{ color: "var(--color-primary)" }} />}
+                {pref.theme === th.id && <Check size={12} style={{ color: "var(--color-primary-text)" }} />}
               </div>
             </button>
           ))}
@@ -614,6 +614,7 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
 function PasswordSection() {
   const fid = useId();
   const t = useT();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const [showPwModal, setShowPwModal] = useState(false);
   const [currentPw, setCurrentPw] = useState("");
@@ -689,7 +690,7 @@ function PasswordSection() {
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
-  const pwError = newPw ? passwordError(newPw) : null;
+  const pwError = newPw ? passwordError(newPw, user?.email) : null;
   const mismatch = confirmPw && newPw !== confirmPw;
 
   return (
@@ -710,7 +711,7 @@ function PasswordSection() {
         {tfaStatus?.method ? (
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm">
-              <Shield size={16} className="text-[var(--color-primary)]" />
+              <Shield size={16} className="text-[var(--color-primary-text)]" />
               <span className="font-medium">
                 {tfaStatus.totp_enabled ? t("profile.label.authenticatorAppEnabled") : t("profile.label.emailBased2FAEnabled")}
               </span>
@@ -753,12 +754,12 @@ function PasswordSection() {
           <div className="space-y-3">
             <PasswordInput label={t("profile.label.currentPassword")} value={currentPw} onChange={setCurrentPw} autoComplete="current-password" />
             <div>
-              <PasswordInput label={t("common.label.newPassword")} value={newPw} onChange={setNewPw} autoComplete="new-password" />
-              {pwError && <p className="mt-1 text-xs text-[var(--color-danger)]">{pwError}</p>}
+              <PasswordInput label={t("common.label.newPassword")} value={newPw} onChange={setNewPw} autoComplete="new-password" errorId={pwError ? `${fid}-new-pw-error` : undefined} />
+              {pwError && <p id={`${fid}-new-pw-error`} role="alert" className="mt-1 text-xs text-[var(--color-danger)]">{pwError}</p>}
             </div>
             <div>
-              <PasswordInput label={t("profile.label.confirmNewPassword")} value={confirmPw} onChange={setConfirmPw} autoComplete="new-password" />
-              {mismatch && <p className="mt-1 text-xs text-[var(--color-danger)]">{t("common.error.passwordsDonTMatch")}</p>}
+              <PasswordInput label={t("profile.label.confirmNewPassword")} value={confirmPw} onChange={setConfirmPw} autoComplete="new-password" errorId={mismatch ? `${fid}-confirm-pw-error` : undefined} />
+              {mismatch && <p id={`${fid}-confirm-pw-error`} role="alert" className="mt-1 text-xs text-[var(--color-danger)]">{t("common.error.passwordsDonTMatch")}</p>}
             </div>
           </div>
           <div className="mt-5 flex justify-end gap-2">
@@ -969,7 +970,7 @@ function SessionsSection() {
                 <div className="flex items-center gap-2">
                   <p className="text-sm font-medium">{s.device} - {s.browser}</p>
                   {s.is_current && (
-                    <span className="rounded-full bg-[var(--color-primary)]/10 px-2 py-0.5 text-xs font-medium text-[var(--color-primary)]">{t("profile.status.current")}</span>
+                    <span className="rounded-full bg-[var(--color-primary)]/10 px-2 py-0.5 text-xs font-medium text-[var(--color-primary-text)]">{t("profile.status.current")}</span>
                   )}
                 </div>
                 <p className="text-xs text-[var(--color-text-muted)]">{s.meta}</p>
@@ -1015,7 +1016,7 @@ function GroupSwitch({ on, onClick, disabled, labelledBy, describedBy }: { on: b
       aria-describedby={describedBy}
       disabled={disabled}
       onClick={onClick}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"} ${disabled ? "opacity-50" : ""}`}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"} ${disabled ? "opacity-50" : ""}`}
     >
       {/* rtl-ok: mirrored, the rtl: twin slides the knob the other way */}
       <div className={`absolute top-0.5 h-5 w-5 rounded-full bg-[var(--color-bg)] shadow transition-transform ${on ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0.5 rtl:-translate-x-0.5"}`} />
@@ -1557,7 +1558,7 @@ function AboutSection() {
 
         {/* Status message */}
         {status.state === "ready" && (
-          <div className="flex items-center gap-2 rounded-lg bg-[var(--color-primary)]/10 px-3 py-2 text-sm text-[var(--color-primary)]">
+          <div className="flex items-center gap-2 rounded-lg bg-[var(--color-primary)]/10 px-3 py-2 text-sm text-[var(--color-primary-text)]">
             <ArrowDownCircle size={14} />
             {isLinux
               ? t("profile.label.versionVersionDownloadedOpenTheFileToInstallManually", { version: status.version })
@@ -1565,7 +1566,7 @@ function AboutSection() {
           </div>
         )}
         {status.state === "installing" && (
-          <div className="flex items-center gap-2 rounded-lg bg-[var(--color-primary)]/10 px-3 py-2 text-sm text-[var(--color-primary)]">
+          <div className="flex items-center gap-2 rounded-lg bg-[var(--color-primary)]/10 px-3 py-2 text-sm text-[var(--color-primary-text)]">
             <Loader2 size={14} className="animate-spin" />
             {t("common.label.installingVersionVersionDosyaWillReopenInAMoment", { version: status.version })}
           </div>
@@ -1640,7 +1641,7 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
   );
 }
 
-function PasswordInput({ label, value, onChange, autoComplete }: { label: string; value: string; onChange: (v: string) => void; autoComplete?: string }) {
+function PasswordInput({ label, value, onChange, autoComplete, errorId }: { label: string; value: string; onChange: (v: string) => void; autoComplete?: string; errorId?: string }) {
   const fid = useId();
   const t = useT();
   const [show, setShow] = useState(false);
@@ -1654,6 +1655,8 @@ function PasswordInput({ label, value, onChange, autoComplete }: { label: string
           value={value}
           onChange={(e) => onChange(e.target.value)}
           autoComplete={autoComplete}
+          aria-invalid={errorId ? true : undefined}
+          aria-describedby={errorId}
           className="w-full rounded-lg border px-3 py-2 pe-10 text-sm outline-none focus:border-[var(--color-primary)]"
           style={{ borderColor: "var(--color-border)" }}
         />

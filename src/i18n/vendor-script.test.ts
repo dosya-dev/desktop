@@ -17,6 +17,9 @@ const script = resolve(deskRoot, "scripts/vendor-i18n.mjs");
 const inMonorepo = existsSync(join(realCatalogDir, "en.catalog.json")) && existsSync(script);
 const maybe = inMonorepo ? test : test.skip;
 
+/** `s` as a literal inside a RegExp: every metacharacter escaped, not just the dots. */
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 type Result =
   | { ok: true; shipped: string[]; skipped: Record<string, string[]>; warnings: string[]; files: Record<string, string> }
   | { ok: false; error: string };
@@ -151,7 +154,7 @@ maybe("rejects a message that does not parse, one whose argument names differ, a
   const plural = cat.find((s) => /\{\w+, plural, one \{/.test(s.source))!;
   edit(dir, "es", (m) => (m[plural.key] = plural.source.replace("one {", "bogus {")));
   const r = ok(build(dir, freshRoot()));
-  assert.match(r.skipped.fr.join(" "), new RegExp(`${plain.key.replace(/\./g, "\\.")} \\(does not parse\\)`));
+  assert.match(r.skipped.fr.join(" "), new RegExp(`${escapeRegExp(plain.key)} \\(does not parse\\)`));
   assert.match(r.skipped.de.join(" "), /differ from English/);
   assert.match(r.skipped.es.join(" "), /plural branch "bogus"/);
   for (const l of ["fr", "de", "es"]) assert.ok(!r.shipped.includes(l));

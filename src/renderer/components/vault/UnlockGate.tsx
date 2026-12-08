@@ -6,7 +6,10 @@ import { useAuth } from "@/lib/auth-context";
 import { api, ApiError } from "@/lib/api-client";
 import { Modal } from "@/components/files/Modal";
 import { useT } from "@/lib/i18n";
+import { useNavigate } from "react-router-dom";
 import { Notice, VaultButton, VaultCard, VaultInput, VaultLabel } from "./ui";
+import { VaultIntro } from "./VaultIntro";
+import { useIntroSeen } from "@/lib/vault/intro-seen";
 
 /**
  * Shown whenever the Vault is not unlocked. Binds the persisted Space list to
@@ -14,13 +17,15 @@ import { Notice, VaultButton, VaultCard, VaultInput, VaultLabel } from "./ui";
  * renders Setup (none), Unlock (one) or Retry (could not tell). Never renders
  * or logs a passphrase or recovery key anywhere but its own fields.
  */
-export function UnlockGate() {
+export function UnlockGate({ workspaceId }: { workspaceId?: string | null } = {}) {
   const t = useT();
   const { user } = useAuth();
   const hasIdentity = useVault((s) => s.hasIdentity);
   const error = useVault((s) => s.error);
   const bindOwner = useVault((s) => s.bindOwner);
   const checkIdentity = useVault((s) => s.checkIdentity);
+  const navigate = useNavigate();
+  const [introSeen, markIntroSeen] = useIntroSeen(workspaceId);
 
   useEffect(() => {
     if (user) bindOwner(user.id);
@@ -29,10 +34,23 @@ export function UnlockGate() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // First visit to Vault in this workspace: explain it first, then go on to
+  // Setup (no Vault yet) or Unlock (the account already has one). Never while
+  // the identity check is still running or failed: those keep their cards.
+  if (hasIdentity !== null && !introSeen) {
+    return (
+      <VaultIntro
+        mode={hasIdentity ? "unlock" : "setup"}
+        onContinue={markIntroSeen}
+        onNotNow={() => navigate("/files")}
+      />
+    );
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-sm flex-col items-center px-4 py-12">
       <div className="mb-6 flex flex-col items-center gap-2 text-center">
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-primary)]/10 text-[var(--color-primary)]">
+        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-primary)]/10 text-[var(--color-primary-text)]">
           <Lock size={20} />
         </div>
         <h1 className="text-lg font-semibold text-[var(--color-text)]">Vault</h1>
@@ -43,7 +61,7 @@ export function UnlockGate() {
           href="https://dosya.dev/vault/"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-xs font-medium text-[var(--color-primary)] underline underline-offset-2 hover:opacity-80"
+          className="text-xs font-medium text-[var(--color-primary-text)] underline underline-offset-2 hover:opacity-80"
         >
           {t("vault.action.whatIsVaultLearnMore")}
         </a>
@@ -98,7 +116,7 @@ export function SetupCard({ error }: { error: string | null }) {
         className="space-y-3"
       >
         <div>
-          <h2 className="flex items-center gap-2 text-sm font-semibold"><ShieldCheck size={16} className="text-[var(--color-primary)]" /> {t("vault.heading.setUpEncryption")}</h2>
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><ShieldCheck size={16} className="text-[var(--color-primary-text)]" /> {t("vault.heading.setUpEncryption")}</h2>
           <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{t("vault.description.chooseAPassphraseToProtectYourVault")}</p>
         </div>
         {error && <p dir={vaultErrorDir(error)} className="text-xs text-[var(--color-danger)]">{error}</p>}
@@ -152,8 +170,8 @@ export function UnlockCard({ error }: { error: string | null }) {
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold">
               {mode === "recovery"
-                ? <><KeyRound size={16} className="text-[var(--color-primary)]" /> {t("vault.heading.unlockWithRecoveryKey")}</>
-                : <><Lock size={16} className="text-[var(--color-primary)]" /> {t("vault.heading.unlockVault")}</>}
+                ? <><KeyRound size={16} className="text-[var(--color-primary-text)]" /> {t("vault.heading.unlockWithRecoveryKey")}</>
+                : <><Lock size={16} className="text-[var(--color-primary-text)]" /> {t("vault.heading.unlockVault")}</>}
             </h2>
             <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
               {mode === "recovery"

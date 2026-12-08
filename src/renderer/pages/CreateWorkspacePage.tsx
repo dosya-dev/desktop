@@ -243,7 +243,7 @@ export function CreateWorkspacePage() {
                             onClick={() => setRegion(r.code)}
                             className={`flex w-full items-center justify-between px-3 py-2 text-start text-xs transition-colors hover:bg-[var(--color-bg-secondary)] ${
                               r.code === region
-                                ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                                ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                                 : ""
                             }`}
                           >
@@ -328,7 +328,7 @@ export function CreateWorkspacePage() {
                 <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--color-primary)]/10">
                   <Icon
                     size={16}
-                    className="text-[var(--color-primary)]"
+                    className="text-[var(--color-primary-text)]"
                     strokeWidth={2}
                   />
                 </div>

@@ -58,3 +58,63 @@ test("the store job is time-bounded", () => {
   const job = workflow.slice(workflow.indexOf("  build-mac-app-store:"), workflow.indexOf("  build-windows:"));
   assert.match(job, /^    timeout-minutes: 90$/m);
 });
+
+// Strix #2: the update channel's authorship checks live in the pipeline.
+test("both direct-download builds refuse to ship updates clients enforcing signatures would reject", () => {
+  const preflights = workflow.split("      - name: Update-signing preflight").length - 1;
+  assert.equal(preflights, 2, "one preflight in build-windows and one in build-linux");
+  assert.match(step("Update-signing preflight"), /sign-update\.ts --preflight/);
+});
+
+test("the Windows and Linux update artifacts are signed and the signature reaches latest.json", () => {
+  const win = step("Upload Windows builds to R2");
+  assert.match(win, /sign-update\.ts windows "\$\{\{ needs\.plan\.outputs\.version \}\}" \$EXE\.FullName/);
+  assert.match(win, /`"signature`"/);
+  const lin = step("Upload Linux builds to R2");
+  assert.match(lin, /sign-update\.ts linux "\$\{\{ needs\.plan\.outputs\.version \}\}" "\$APPIMAGE"/);
+  assert.match(lin, /signature:\$sig/);
+  const manifest = step("Merge this run into latest.json");
+  assert.match(manifest, /signature: \(\$w\.signature \/\/ null\)/);
+  assert.match(manifest, /signature: \(\$l\.signature \/\/ null\)/);
+});
+
+test("a signed Windows build must carry a valid Authenticode signature and a publisherName", () => {
+  const check = step("Verify Authenticode signature and update publisher");
+  // Gated on the certificate: enforcing without one would break every update.
+  assert.match(check, /if: \$\{\{ env\.P12_BASE64 != '' \}\}/);
+  assert.match(check, /Get-AuthenticodeSignature/);
+  assert.match(check, /\^publisherName:/);
+  assert.ok(
+    workflow.indexOf("- name: Package Windows NSIS installer") < workflow.indexOf("- name: Verify Authenticode signature and update publisher"),
+    "the check runs after the installer is built",
+  );
+});
+
+// The Windows certificate is on a YubiKey and signs by hand: without a CI
+// certificate the unsigned installer must never reach the live feed.
+test("without a CI certificate the Windows installer is staged, never published", () => {
+  const keep = step("Keep the unsigned Windows installer for hand signing");
+  assert.match(keep, /if: \$\{\{ env\.P12_BASE64 == '' \}\}/);
+  assert.match(keep, /name: dosya-windows-unsigned-\$\{\{ needs\.plan\.outputs\.version \}\}/);
+  assert.match(keep, /path: apps\/desktop\/release\/\*\.exe/);
+
+  const upload = step("Upload Windows builds to R2");
+  const gate = upload.indexOf("if (-not $env:P12_BASE64)");
+  assert.notEqual(gate, -1, "the exe upload is gated on a CI certificate");
+  // Both the exe upload and win-meta.json sit in the else branch, after the gate.
+  assert.ok(upload.indexOf('aws s3 cp $EXE.FullName') > gate);
+  assert.ok(upload.indexOf('aws s3 cp "$env:RUNNER_TEMP\\win-meta.json"') > gate);
+  // The AppX still goes up either way (Store path is unchanged).
+  assert.match(upload, /if \(\$APPX\)/);
+});
+
+test("the manifest keeps the current Windows entry, at its own version, when Windows was staged", () => {
+  const manifest = step("Merge this run into latest.json");
+  assert.match(manifest, /"\$WORK\/win-meta\.json"\s+--endpoint-url "\$R2_ENDPOINT" 2>\/dev\/null/);
+  assert.match(manifest, /echo '\{\}' > "\$WORK\/win-meta\.json"; \}/);
+  assert.match(manifest, /--slurpfile prev "\$WORK\/prev\.json"/);
+  assert.match(manifest, /version: \(\$p\.builds\.windows\.version \/\/ \$p\.version\)/);
+  // A CI-signed installer is pinned to this run's version.
+  assert.match(manifest, /sha512: \$w\.sha512, version: \$ver \}/);
+  assert.match(manifest, /del\(\.builds\.windows\)/);
+});

@@ -11,6 +11,7 @@ import { fitBox } from './fit';
 import { resolveLabels, type PartialVideoPlayerLabels } from './labels';
 import { mountShortcuts, type ShortcutsOverlay } from './shortcuts';
 import { createStage } from './stage';
+import type { CaptionTrack } from './captions';
 
 export interface PlayerMarker { id: string; ms: number; label: string; dim?: boolean }
 
@@ -32,6 +33,13 @@ export interface PlayerOptions {
   onMarkerSelect?(id: string): void;
   onDuration?(seconds: number): void;
   onFailed?(): void;
+  /**
+   * Asked once after a failure: the host's own reason, when it can find one
+   * (a share page asks its API whether the link refused the bytes; a <video>
+   * handed a refusal sees only an unplayable source). A string replaces
+   * failureText; null, undefined or a throw keeps it.
+   */
+  explainFailure?(): Promise<string | null | undefined>;
   /** Absent means no flag button. */
   report?: ReportConfig;
   /** Default: matchMedia('(prefers-reduced-motion: reduce)'). */
@@ -58,12 +66,18 @@ export interface PlayerOptions {
    * what is left out stays English. Read when the player mounts.
    */
   labels?: PartialVideoPlayerLabels;
+  /**
+   * Subtitle tracks, best first. Each becomes a <track>; the CC button in the
+   * bar (hidden while there are none) shows the first or hides them all.
+   * Off until the viewer turns them on. update() may add them after mount.
+   */
+  tracks?: CaptionTrack[];
 }
 
 export interface DosyaPlayer {
   el: HTMLElement;
   video: HTMLVideoElement;
-  update(next: Partial<Pick<PlayerOptions, 'markers' | 'title' | 'report' | 'onMarkerSelect'>>): void;
+  update(next: Partial<Pick<PlayerOptions, 'markers' | 'title' | 'report' | 'onMarkerSelect' | 'tracks'>>): void;
   currentTimeMs(): number;
   seekMs(ms: number): void;
   pause(): void;
@@ -257,6 +271,24 @@ export function mountDosyaPlayer(host: HTMLElement, opts: PlayerOptions): DosyaP
   };
   syncReport();
 
+  // ---- subtitle tracks, keyed by src ----
+  type RemoteTrack = Parameters<VjsPlayer['removeRemoteTextTrack']>[0];
+  const trackEls = new Map<string, RemoteTrack>();
+  const syncTracks = (next: CaptionTrack[]) => {
+    const keep = new Set(next.map((t) => t.src));
+    for (const [src, el] of trackEls) {
+      if (keep.has(src)) continue;
+      player.removeRemoteTextTrack(el);
+      trackEls.delete(src);
+    }
+    for (const t of next) {
+      if (trackEls.has(t.src)) continue;
+      const el = player.addRemoteTextTrack({ kind: t.kind ?? 'subtitles', src: t.src, srclang: t.srclang, label: t.label, mode: 'disabled' }, true);
+      trackEls.set(t.src, el as RemoteTrack);
+    }
+  };
+  syncTracks(opts.tracks ?? []);
+
   // ---- playback helpers ----
   const duration = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
   const clampSec = (sec: number) => {
@@ -338,6 +370,12 @@ export function mountDosyaPlayer(host: HTMLElement, opts: PlayerOptions): DosyaP
     root.classList.remove('dp-loading');
     root.classList.add('dp-failed');
     opts.onFailed?.();
+    if (opts.explainFailure) {
+      opts.explainFailure().then(
+        (text) => { if (text && !destroyed) stage.explain(text); },
+        () => { /* keep failureText */ },
+      );
+    }
   };
   // Browsers defer media loading in background tabs, so the stall clock only
   // runs while the page is visible and restarts when it comes back.
@@ -517,6 +555,7 @@ export function mountDosyaPlayer(host: HTMLElement, opts: PlayerOptions): DosyaP
         stage.setName(title);
       }
       if ('report' in next && !compact) { report = next.report; syncReport(); }
+      if ('tracks' in next) syncTracks(next.tracks ?? []);
     },
     currentTimeMs: () => Math.round((video.currentTime || 0) * 1000),
     seekMs(ms) { video.currentTime = clampSec(ms / 1000); },

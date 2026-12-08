@@ -109,6 +109,8 @@ export default defineConfig({
       "src/main/sync/reconciler-index.test.ts",
       "src/main/sync/pull-plan.test.ts",
       "src/main/sync/reconciler-windowed.test.ts",
+      "src/main/sync/reconciler-withheld.test.ts",
+      "src/main/sync/remote-client.session-cookie.test.ts",
       // lan-receive.ts imports longPath from ./sync/paths with an
       // extensionless relative specifier (same bundler-style resolution as
       // the sync files above) - node:test cannot resolve it, so this one

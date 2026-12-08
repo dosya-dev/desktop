@@ -64,7 +64,7 @@ export function ForgotPasswordPage() {
       return;
     }
 
-    const pwError = passwordError(newPassword);
+    const pwError = passwordError(newPassword, email.trim());
     if (pwError) {
       setError(pwError);
       return;
@@ -117,7 +117,7 @@ export function ForgotPasswordPage() {
             </div>
 
             {error && (
-              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">{error}</div>
             )}
 
             <form onSubmit={handleSendCode} className="space-y-4">
@@ -167,7 +167,7 @@ export function ForgotPasswordPage() {
           <>
             <div className="mb-6 text-center">
               <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-                <KeyRound size={20} className="text-[var(--color-primary)]" />
+                <KeyRound size={20} className="text-[var(--color-primary-text)]" />
               </div>
               <h1 className="text-2xl font-semibold">{t("forgot-password.heading.enterResetCode")}</h1>
               <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
@@ -178,7 +178,7 @@ export function ForgotPasswordPage() {
             </div>
 
             {error && (
-              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>
+              <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">{error}</div>
             )}
 
             <form onSubmit={handleResetPassword} className="space-y-4">
@@ -262,7 +262,7 @@ export function ForgotPasswordPage() {
         {step === "done" && (
           <div className="text-center">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-              <CheckCircle2 size={24} className="text-[var(--color-primary)]" />
+              <CheckCircle2 size={24} className="text-[var(--color-primary-text)]" />
             </div>
             <h1 className="text-xl font-semibold">{t("forgot-password.heading.passwordReset")}</h1>
             <p className="mt-2 text-sm text-[var(--color-text-secondary)]">

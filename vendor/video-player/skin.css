@@ -275,6 +275,20 @@
 .dp .vjs-button .dp-icon { width: 22px; height: 22px; }
 .dp .dp-report-btn .dp-icon { width: 19px; height: 19px; }
 .dp .dp-keys-btn .dp-icon { width: 20px; height: 20px; }
+/* CC: pressed shows a bar under the glyph, so "on" never rests on colour alone. */
+.dp .dp-cc-btn .dp-glyph::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: -5px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transition: transform 0.15s var(--dp-ease);
+}
+.dp .dp-cc-btn[aria-pressed="true"] .dp-glyph::after { transform: scaleX(1); }
 
 .dp .vjs-play-control.vjs-playing .dp-g-play,
 .dp .vjs-play-control:not(.vjs-playing) .dp-g-pause,

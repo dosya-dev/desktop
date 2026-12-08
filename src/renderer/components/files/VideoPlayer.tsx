@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
-import { DosyaVideo } from "@dosya-dev/video-player/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { DosyaVideo, useSidecarCaptions } from "@dosya-dev/video-player/react";
 import type { ReportConfig } from "@dosya-dev/video-player";
 import "@dosya-dev/video-player/skin.css";
 import { ApiError, apiRequest } from "@/lib/api-client";
 import type { ViewerFile } from "@/components/files/FileViewer";
-import { t as tNow, useT } from "@/lib/i18n";
+import { fileRawUrl } from "@/lib/file-url";
+import { t as tNow, useLocale, useT } from "@/lib/i18n";
 
 /**
  * The file viewer's video stage: the shared Video.js player, keyed on file
@@ -18,14 +19,29 @@ import { t as tNow, useT } from "@/lib/i18n";
  * no option to replace it. The app's sentence on a card that is showing is
  * set again here on a language switch, without remounting (a remount would
  * reload the video).
+ *
+ * Captions come from a sibling file in `files` (the listing the viewer was
+ * opened from): `name.vtt` / `name.srt`, or language-tagged `name.en.vtt`,
+ * the UI language first, read through the authenticated raw path and handed
+ * to the player as object URLs that are revoked when the video closes. The CC
+ * button's label is the one player word the app passes in.
+ *
+ * It autoplays, except when the system asks for reduced motion.
  */
-export function VideoPlayer({ file, rawUrl, version, onDownload }: {
+export function VideoPlayer({ file, files = NO_FILES, rawUrl, version, onDownload }: {
   file: ViewerFile;
+  files?: readonly ViewerFile[];
   rawUrl: string;
   version?: number;
   onDownload: () => void;
 }) {
   const t = useT();
+  const { locale } = useLocale();
+  const tracks = useSidecarCaptions(file, files, locale, readCaptionText);
+  const captions = t("common.accessibility.captions");
+  // Read once each: the player takes both only when it mounts.
+  const [autoplay] = useState(() => !prefersReducedMotion());
+  const labels = useMemo(() => ({ captions }), [captions]);
   const failureText = t("common.error.thisAppCanTDecodeThisVideoDownloadIt");
   const boxRef = useRef<HTMLDivElement>(null);
   const showFailureText = () => {
@@ -63,7 +79,9 @@ export function VideoPlayer({ file, rawUrl, version, onDownload }: {
         src={rawUrl}
         className="flex h-full w-full items-center justify-center"
         title={file.name}
-        autoplay
+        autoplay={autoplay}
+        tracks={tracks}
+        labels={labels}
         failureText={failureText}
         // A failure after a switch shows the text the player read at mount.
         onFailed={showFailureText}
@@ -72,4 +90,17 @@ export function VideoPlayer({ file, rawUrl, version, onDownload }: {
       />
     </div>
   );
+}
+
+const NO_FILES: readonly ViewerFile[] = [];
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** A caption file's text, through the same raw path the viewer's text previews fetch. */
+async function readCaptionText(f: ViewerFile, signal: AbortSignal): Promise<string> {
+  const res = await fetch(fileRawUrl({ fileId: f.id }), { credentials: "include", signal });
+  if (!res.ok) throw new Error(`caption ${res.status}`);
+  return res.text();
 }

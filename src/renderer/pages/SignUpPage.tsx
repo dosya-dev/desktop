@@ -177,7 +177,7 @@ export function SignUpPage() {
       return;
     }
 
-    const passwordError = checkPassword(password);
+    const passwordError = checkPassword(password, email.trim());
     if (passwordError) {
       setError(passwordError);
       return;
@@ -231,7 +231,7 @@ export function SignUpPage() {
         </div>
 
         {error && (
-          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">
             {error}
             {accountExists && (
               <>
@@ -402,7 +402,7 @@ export function SignUpPage() {
           {t("sign-up.description.alreadyHaveAnAccount")}{" "}
           <Link
             to="/login"
-            className="font-medium text-[var(--color-primary)] hover:underline"
+            className="font-medium text-[var(--color-primary-text)] hover:underline"
           >
             {t("common.action.signIn")}
           </Link>

@@ -304,14 +304,14 @@ function FolderRow({
         )}
       </div>
       {finished ? (
-        <Check size={16} className="text-[var(--color-primary)] shrink-0" />
+        <Check size={16} className="text-[var(--color-primary-text)] shrink-0" />
       ) : (
         <div className={ROW_ACTIONS}>
           {folder.errorCount > 0 && (
             <button
               tabIndex={slot.tabbable ? 0 : -1}
               onClick={(e) => { e.stopPropagation(); onRetry(); }}
-              className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
+              className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)]"
               title={t("upload.tooltip.retryFailedInThisFolder")}
             >
               <RefreshCw size={13} />
@@ -359,9 +359,9 @@ function FileRow({
     >
       {/* Status icon */}
       {item.status === "done" ? (
-        <Check size={16} className="text-[var(--color-primary)] shrink-0" />
+        <Check size={16} className="text-[var(--color-primary-text)] shrink-0" />
       ) : item.status === "uploading" ? (
-        <Loader2 size={16} className="animate-spin text-[var(--color-primary)] shrink-0" />
+        <Loader2 size={16} className="animate-spin text-[var(--color-primary-text)] shrink-0" />
       ) : item.status === "error" ? (
         <AlertCircle size={16} className="text-[var(--color-danger)] shrink-0" />
       ) : (
@@ -395,7 +395,7 @@ function FileRow({
       {/* Actions */}
       <div className={ROW_ACTIONS}>
         {item.status === "error" && (
-          <button tabIndex={slot.tabbable ? 0 : -1} onClick={onRetry} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]" title={t("common.retry")}>
+          <button tabIndex={slot.tabbable ? 0 : -1} onClick={onRetry} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)]" title={t("common.retry")}>
             <RefreshCw size={13} />
           </button>
         )}

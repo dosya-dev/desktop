@@ -106,7 +106,7 @@ export function LanguageMenu({
                 {/* The name in its own language and script. Sized to its text, so an rtl
                     name lines up at the inline start with the others. */}
                 <span className="lang-name min-w-0 truncate" lang={id} dir={localeDir(id)}>{LOCALE_LABELS[id]}</span>
-                {active && <Check size={14} className="ms-auto shrink-0 text-[var(--color-primary)]" />}
+                {active && <Check size={14} className="ms-auto shrink-0 text-[var(--color-primary-text)]" />}
               </button>
             );
           })}

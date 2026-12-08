@@ -115,7 +115,7 @@ function UnnamedCard({ engine, persona: p, onChanged }: { engine: Pick<PersonasE
         <button
           type="button"
           onClick={() => setEditing(true)}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-bg-secondary)]"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--color-primary-text)] hover:bg-[var(--color-bg-secondary)]"
         >
           <Plus size={14} aria-hidden="true" />
           {t("personas.action.addAName")}

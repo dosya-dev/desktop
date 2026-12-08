@@ -368,7 +368,9 @@ describe("remote-derived sync paths", () => {
       expect(client.downloadFile).not.toHaveBeenCalled();
       await expect(lstat(join(root, "GIT~1"))).rejects.toMatchObject({ code: "ENOENT" });
       await expect(lstat(join(root, "a:b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-      expect(errors.get("GIT~1/pre-commit")?.error).toMatch(/short/);
+      // `GIT~1` is the 8.3 alias of `.git`, which is protected on every
+      // platform (Strix F19): skipped as Git metadata, so no error row.
+      expect(errors.has("GIT~1/pre-commit")).toBe(false);
       expect(errors.get("a:b.txt")?.error).toMatch(/reserves/);
     } finally {
       Object.defineProperty(process, "platform", original);

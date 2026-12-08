@@ -73,13 +73,44 @@ export function foldName(name: string): string {
  */
 export const SYNC_TRASH_DIR = ".dosya-trash";
 
+/**
+ * The key a protected-name comparison uses: foldName without ignorable
+ * characters, and with the spellings FAT, exFAT and NTFS collapse onto one
+ * entry wherever the volume is mounted (Strix pentest 2026-12-01, F19): a
+ * `:stream` suffix and trailing dots and spaces (Linux's exfat and vfat
+ * drivers drop those too, so `.git.` opens `.git` there). Platform
+ * independent on purpose: the filesystem, not the OS, decides the aliasing,
+ * and over-matching a protected name only means it is not synced.
+ */
+function protectedKey(name: string): string {
+  const folded = foldName(name.replace(IGNORABLE_CHARS, "")).replace(/:.*$/s, "");
+  const trimmed = folded.replace(/[. ]+$/, "");
+  return trimmed === "" ? folded : trimmed;
+}
+
+/**
+ * Whether a (protectedKey'd) name has the 8.3 short-name shape a FAT/NTFS
+ * volume gives `longName`: up to six characters of the long name without
+ * dots or spaces, `~N`, an optional 3-character extension (`GIT~1` for
+ * `.git`). Checked on every platform for the same reason as protectedKey.
+ */
+function isShortNameOf(key: string, longName: string): boolean {
+  const m = /^([^~.]{1,6})~\d+(\.[^.]{0,3})?$/.exec(key);
+  if (!m) return false;
+  return longName.replace(/[. ]/g, "").slice(0, 6).startsWith(m[1]);
+}
+
 export function isSyncTrashName(name: string): boolean {
-  return foldName(name.replace(IGNORABLE_CHARS, "")) === SYNC_TRASH_DIR;
+  const key = protectedKey(name);
+  return key === SYNC_TRASH_DIR || isShortNameOf(key, SYNC_TRASH_DIR);
 }
 
 /** True when `name` is, or is an alias of, a name sync never touches. */
 export function isProtectedName(name: string): boolean {
-  return PROTECTED_NAMES.has(foldName(name.replace(IGNORABLE_CHARS, "")));
+  const key = protectedKey(name);
+  if (PROTECTED_NAMES.has(key)) return true;
+  for (const p of PROTECTED_NAMES) if (isShortNameOf(key, p)) return true;
+  return false;
 }
 
 /** True when any segment of a forward- or back-slash relative path is protected. */

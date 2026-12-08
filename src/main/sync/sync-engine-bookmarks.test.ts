@@ -1,3 +1,6 @@
+// @vitest-environment node
+// SyncEngine opens its index with node:sqlite, which Vitest 4 refuses to bundle
+// for the jsdom (browser) environment. Main-process code runs in Node anyway.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

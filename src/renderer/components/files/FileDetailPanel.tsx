@@ -296,7 +296,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                 onClick={() => setTab("info")}
                 className={`flex-1 py-2.5 text-xs font-medium transition-colors ${
                   tab === "info"
-                    ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                    ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                     : "text-[var(--color-text-secondary)]"
                 }`}
               >
@@ -306,7 +306,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                 onClick={() => setTab("comments")}
                 className={`flex flex-1 items-center justify-center gap-1.5 py-2.5 text-xs font-medium transition-colors ${
                   tab === "comments"
-                    ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                    ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                     : "text-[var(--color-text-secondary)]"
                 }`}
               >
@@ -336,7 +336,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                           const isCurrent = v.version_number === currentVersion;
                           return (
                             <div key={v.id} className={`flex items-center gap-2 rounded px-2 py-1.5 text-[11px] ${isCurrent ? "bg-green-50" : "hover:bg-[var(--color-bg-secondary)]"}`}>
-                              <span className={`min-w-5 font-bold ${isCurrent ? "text-green-600" : ""}`}>{t("common.label.vVersion", { version: String(v.version_number) })}</span>
+                              <span className={`min-w-5 font-bold ${isCurrent ? "text-[var(--brand-text)]" : ""}`}>{t("common.label.vVersion", { version: String(v.version_number) })}</span>
                               <span className="min-w-0 flex-1 truncate text-[var(--color-text-muted)]">
                                 <Part>{humanSize(v.size_bytes)}</Part> · {v.uploader_name != null ? <Bdi>{v.uploader_name}</Bdi> : t("files.label.unknown")} · <Part>{timeAgo(v.created_at)}</Part>
                               </span>
@@ -397,7 +397,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                               <div className="flex items-center gap-1.5">
                                 <span dir="ltr" className="ltr-value flex-1 truncate font-mono text-[10px] text-[var(--color-text-muted)]">{link.url}</span>
                                 <button
-                                  className="shrink-0 text-[10px] font-semibold text-[var(--color-primary)] hover:opacity-80"
+                                  className="shrink-0 text-[10px] font-semibold text-[var(--color-primary-text)] hover:opacity-80"
                                   onClick={() => { navigator.clipboard.writeText(link.url); toast.success(t("common.label.linkCopied"), { description: t("common.description.copiedToClipboard") }); }}
                                 >{t("common.copy")}</button>
                               </div>
@@ -979,7 +979,7 @@ function CommentBubble(props: {
               data-testid="comment-edit-save"
               onClick={props.onSaveEdit}
               disabled={!props.editBody.trim() || props.busy}
-              className="text-xs font-medium text-[var(--color-primary)] disabled:opacity-50"
+              className="text-xs font-medium text-[var(--color-primary-text)] disabled:opacity-50"
             >
               {t("common.save")}
             </button>

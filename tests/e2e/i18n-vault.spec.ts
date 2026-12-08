@@ -33,6 +33,8 @@ interface FakeOptions {
  * /vault with the gate re-checked against the fake.
  */
 async function fakeVault(page: Page, opts: FakeOptions): Promise<void> {
+  // These cases are about the cards behind the first-visit intro.
+  await page.evaluate(() => localStorage.setItem("dosya.vault.introSeen:ws_test_1", "1"));
   await navigateTo(page, "/vault");
   await expect(page.locator(PAGE)).toBeVisible();
   await page.evaluate(() => {

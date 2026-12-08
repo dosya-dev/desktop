@@ -30,7 +30,7 @@ import { browserSignInUrl, PROD_WEB_APP_BASE } from "./oauth-start";
 import { linuxProtocolInstallPlan } from "./linux-protocol";
 import { setupSession, appDocumentCsp } from "./session";
 import { isUnexpectedSessionLoss } from "./session-events";
-import { isSessionCookieName, HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE } from "./session-cookie";
+import { isApiSessionCookie, HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE } from "./session-cookie";
 import { originAllowed } from "./trusted-origins";
 import { currentDir, initMainI18n, registerI18nIpc, tMain } from "./i18n";
 import { swipeToHistory } from "./swipe-direction";
@@ -1205,7 +1205,9 @@ if (!gotTheLock) {
     // Start sync engine on login, stop on logout.
     let lastSessionCookieValue: string | null = null;
     session.defaultSession.cookies.on("changed", (_event, cookie, cause, removed) => {
-      if (!isSessionCookieName(cookie.name) || !syncEngine) return;
+      // The API host's own cookie only (Strix #17): a same-named cookie from
+      // another origin must neither start nor stop sync.
+      if (!isApiSessionCookie(cookie, API_BASE) || !syncEngine) return;
 
       if (removed) {
         // A cookie overwrite arrives as removed(cause "overwrite") for the

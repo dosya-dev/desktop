@@ -204,17 +204,34 @@ function ProtectedBarePage({ children }: { children: React.ReactNode }) {
   return <ProtectedRoute>{children}</ProtectedRoute>;
 }
 
+/**
+ * The public screens (onboarding, sign-in, sign-up, password reset, 2FA) have
+ * no TitleBar, and the window's macOS title bar is hidden, so without this
+ * strip there was nothing to grab: the window could not be moved before
+ * signing in. The strip sits behind the page (Electron drags on the region
+ * even when it is covered), and controls inside the frame opt out so they
+ * stay clickable.
+ */
+function PublicFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="public-frame contents">
+      <div aria-hidden="true" data-testid="public-drag-strip" className="titlebar-drag fixed inset-x-0 top-0 -z-10 h-[var(--titlebar-height)]" />
+      {children}
+    </div>
+  );
+}
+
 function AppRoutes() {
   return (
     <Routes>
       {/* Onboarding - always shown before login */}
-      <Route path="/onboarding" element={<OnboardingPage />} />
+      <Route path="/onboarding" element={<PublicFrame><OnboardingPage /></PublicFrame>} />
 
       {/* Public routes */}
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/signup" element={<SignUpPage />} />
-      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-      <Route path="/2fa" element={<TwoFactorPage />} />
+      <Route path="/login" element={<PublicFrame><LoginPage /></PublicFrame>} />
+      <Route path="/signup" element={<PublicFrame><SignUpPage /></PublicFrame>} />
+      <Route path="/forgot-password" element={<PublicFrame><ForgotPasswordPage /></PublicFrame>} />
+      <Route path="/2fa" element={<PublicFrame><TwoFactorPage /></PublicFrame>} />
 
       {/* Protected routes */}
       <Route path="/dashboard" element={<ProtectedPage><DashboardPage /></ProtectedPage>} />

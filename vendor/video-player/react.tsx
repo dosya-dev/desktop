@@ -1,5 +1,6 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { mountDosyaPlayer, type DosyaPlayer, type PlayerOptions } from './player';
+import { findSidecarCaptions, loadCaptionTracks, revokeCaptionTracks, type CaptionTrack, type SidecarFile } from './captions';
 
 export interface DosyaVideoHandle {
   currentTimeMs(): number;
@@ -41,9 +42,11 @@ export const DosyaVideo = forwardRef<DosyaVideoHandle, DosyaVideoProps>(function
       report: p.report,
       reducedMotion: p.reducedMotion,
       labels: p.labels,
+      tracks: p.tracks,
       onMarkerSelect: (id) => latest.current.onMarkerSelect?.(id),
       onDuration: (s) => latest.current.onDuration?.(s),
       onFailed: () => latest.current.onFailed?.(),
+      explainFailure: p.explainFailure ? () => latest.current.explainFailure?.() ?? Promise.resolve(null) : undefined,
     });
     playerRef.current = player;
     return () => {
@@ -52,10 +55,14 @@ export const DosyaVideo = forwardRef<DosyaVideoHandle, DosyaVideoProps>(function
     };
   }, [identity]);
 
-  const { markers, title, report } = props;
+  const { markers, title, report, tracks } = props;
   useEffect(() => {
     playerRef.current?.update({ markers, title, report });
   }, [markers, title, report]);
+  // Hosts usually find captions after the player has mounted.
+  useEffect(() => {
+    playerRef.current?.update({ tracks: tracks ?? [] });
+  }, [tracks]);
 
   useImperativeHandle(
     ref,
@@ -69,3 +76,43 @@ export const DosyaVideo = forwardRef<DosyaVideoHandle, DosyaVideoProps>(function
 
   return <div ref={hostRef} className={className} />;
 });
+
+const NO_TRACKS: CaptionTrack[] = [];
+
+/**
+ * Subtitle tracks for `video` from caption files beside it in `files` (the
+ * folder listing the host already has): `name.vtt`, `name.srt`, and
+ * language-tagged `name.en.vtt` / `name.tr.srt`, the UI language first.
+ * `readText` fetches a file's text through the host's authenticated path.
+ * Each track is an object URL, revoked when the video changes or closes.
+ */
+export function useSidecarCaptions<F extends SidecarFile>(
+  video: SidecarFile,
+  files: readonly F[],
+  uiLang: string,
+  readText: (file: F, signal: AbortSignal) => Promise<string>,
+): CaptionTrack[] {
+  const read = useRef(readText);
+  useEffect(() => { read.current = readText; });
+  const candidates = useMemo(() => findSidecarCaptions(video, files, uiLang), [video.id, video.name, files, uiLang]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only a different set of files (or language) reloads; a re-render with an equal listing does not.
+  const key = `${video.id}|${uiLang}|${candidates.map((c) => c.file.id).join(',')}`;
+  const [loaded, setLoaded] = useState<{ key: string; tracks: CaptionTrack[] }>({ key: '', tracks: NO_TRACKS });
+
+  useEffect(() => {
+    if (!candidates.length) return;
+    const ctrl = new AbortController();
+    let made: CaptionTrack[] = [];
+    loadCaptionTracks(candidates, uiLang, (f, signal) => read.current(f, signal), ctrl.signal).then((tracks) => {
+      if (ctrl.signal.aborted) { revokeCaptionTracks(tracks); return; }
+      made = tracks;
+      setLoaded({ key, tracks });
+    }, () => {});
+    return () => {
+      ctrl.abort();
+      revokeCaptionTracks(made);
+    };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return loaded.key === key ? loaded.tracks : NO_TRACKS;
+}

@@ -768,7 +768,7 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
     <div
       data-testid={`photo-${file.id}`}
       className={`group relative aspect-square cursor-pointer overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
-        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-green-500" : "ring-1 ring-black/10"
+        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-[var(--color-active-ring)]" : "ring-1 ring-black/10"
       }`}
       onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || (anySelected && !locked)) onToggle(); else onOpen(); }}
       onContextMenu={onContextMenu}
@@ -844,7 +844,7 @@ const VideoCard = memo(function VideoCard({ file, selected, anySelected, active,
       data-testid={`video-${file.id}`}
       data-kind="video"
       className={`group relative aspect-video cursor-pointer overflow-hidden rounded-lg text-white has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
-        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-green-500" : "ring-1 ring-black/5 dark:ring-white/10"
+        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-[var(--color-active-ring)]" : "ring-1 ring-black/5 dark:ring-white/10"
       }`}
       style={{ background: `linear-gradient(135deg, ${colorFor(file.name)}55, #0a0a0a)` }}
       onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || (anySelected && !locked)) onToggle(); else onOpen(); }}
@@ -909,7 +909,7 @@ const DocumentTile = memo(function DocumentTile({ file, selected, anySelected, a
       data-testid={`document-${file.id}`}
       data-kind="document"
       className={`group relative aspect-square cursor-pointer overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)] text-[var(--color-text)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
-        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-green-500" : "ring-1 ring-black/5 dark:ring-white/10"
+        selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-[var(--color-active-ring)]" : "ring-1 ring-black/5 dark:ring-white/10"
       }`}
       onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || (anySelected && !locked)) onToggle(); else onOpen(); }}
       onContextMenu={onContextMenu}
@@ -980,7 +980,7 @@ const LibraryListRow = memo(function LibraryListRow({ file, kind, columns, selec
       data-testid={`library-row-${file.id}`}
       data-kind={KIND_COPY[kind].noun}
       className={`group relative flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-[var(--color-text)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
-        selected ? "bg-[var(--color-primary)]/10" : active ? "ring-2 ring-inset ring-green-500" : "hover:bg-[var(--color-bg-secondary)]"
+        selected ? "bg-[var(--color-primary)]/10" : active ? "ring-2 ring-inset ring-[var(--color-active-ring)]" : "hover:bg-[var(--color-bg-secondary)]"
       }`}
       onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || (anySelected && !locked)) onToggle(); else onOpen(); }}
       onContextMenu={onContextMenu}

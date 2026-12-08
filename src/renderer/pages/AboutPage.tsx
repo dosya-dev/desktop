@@ -91,7 +91,7 @@ export function AboutPage() {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="text-[var(--color-primary)] hover:underline"
+      className="text-[var(--color-primary-text)] hover:underline"
     >
       {label}
     </a>
@@ -169,7 +169,7 @@ export function AboutPage() {
           <div className="flex gap-3">
             {link("dosya.dev", "https://dosya.dev")}
             {link(t("about.label.releaseNotes"), "https://dosya.dev/changelog/")}
-            <button onClick={() => setShowAck(true)} className="text-[var(--color-primary)] hover:underline">{t("about.label.acknowledgements")}</button>
+            <button onClick={() => setShowAck(true)} className="text-[var(--color-primary-text)] hover:underline">{t("about.label.acknowledgements")}</button>
           </div>
           <span className="text-[var(--color-text-muted)]">{t("about.label.yearDosyaDev", { year: String(new Date().getFullYear()) })}</span>
         </div>

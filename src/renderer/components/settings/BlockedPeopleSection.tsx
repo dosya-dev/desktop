@@ -55,7 +55,7 @@ export function BlockedPeopleSection() {
       ) : blocks.isError ? (
         <div className="rounded-xl border px-4 py-6 text-center text-sm text-[var(--color-text-secondary)]" style={{ borderColor: "var(--color-border)" }}>
           <p>{t("safety.error.weCouldNotLoadThePeopleYouBlocked")}</p>
-          <button type="button" onClick={() => void blocks.refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary)] hover:underline">
+          <button type="button" onClick={() => void blocks.refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary-text)] hover:underline">
             {t("common.action.tryAgain")}
           </button>
         </div>

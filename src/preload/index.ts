@@ -135,7 +135,12 @@ const electronAPI = {
   lanRecvAbort: (id: string): Promise<void> =>
     ipcRenderer.invoke("lan:recv-abort", { id }),
 
-  openFile: (fileId: string, fileName: string): Promise<{ ok: boolean }> =>
+  // `{ ok: false, reason: "cancelled" }` when the file is a program and the
+  // user declined main's native warning; `kind` says what was opened.
+  openFile: (
+    fileId: string,
+    fileName: string,
+  ): Promise<{ ok: true; kind: "document" | "program" } | { ok: false; reason: "cancelled" }> =>
     ipcRenderer.invoke("file:open", { fileId, fileName }),
 
   // `archiveEntryIndex` addresses one entry inside a stored zip by its

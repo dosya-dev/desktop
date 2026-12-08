@@ -123,7 +123,7 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-bg-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-secondary)]">
-                <ShieldCheck size={12} className="text-[var(--color-primary)]" /> {t("vault.label.endToEndEncrypted")}
+                <ShieldCheck size={12} className="text-[var(--color-primary-text)]" /> {t("vault.label.endToEndEncrypted")}
               </span>
               <h1 className="text-lg font-semibold text-[var(--color-text)]">Vault</h1>
             </div>
@@ -140,7 +140,7 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
               onDrop={onDrop}>
               {dragging && (
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary)]/5">
-                  <div className="flex flex-col items-center gap-2 text-[var(--color-primary)]">
+                  <div className="flex flex-col items-center gap-2 text-[var(--color-primary-text)]">
                     <Upload size={40} />
                     <p className="text-sm font-semibold">{t("vault.label.dropFilesToEncryptUpload")}</p>
                   </div>
@@ -226,7 +226,7 @@ function UploadingCard({ name, index, total }: { name: string; index: number; to
     <div data-testid="vault-uploading" role="status"
       className="relative aspect-[3/2] overflow-hidden rounded-xl border border-dashed border-[var(--color-primary)] bg-[var(--color-bg-secondary)]">
       <div className="absolute inset-0 flex items-center justify-center">
-        <Loader2 size={28} className="animate-spin text-[var(--color-primary)]" />
+        <Loader2 size={28} className="animate-spin text-[var(--color-primary-text)]" />
       </div>
       <div className="absolute inset-x-0 bottom-0 p-2.5">
         <p dir={ownDir} className="truncate font-mono text-sm font-semibold text-[var(--color-text)]" title={name}>{name}</p>

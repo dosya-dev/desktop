@@ -215,7 +215,7 @@ export function LoginPage() {
           </div>
         )}
         {error && (
-          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">
             {error}
             {canRetry && (
               <button
@@ -253,7 +253,7 @@ export function LoginPage() {
               <label htmlFor={`${fid}-password`} className="text-sm font-medium">{t("common.label.password")}</label>
               <Link
                 to="/forgot-password"
-                className="text-xs text-[var(--color-primary)] hover:underline"
+                className="text-xs text-[var(--color-primary-text)] hover:underline"
               >
                 {t("sign-in.action.forgotPassword")}
               </Link>
@@ -383,7 +383,7 @@ export function LoginPage() {
           {t("sign-in.description.donTHaveAnAccount")}{" "}
           <Link
             to="/signup"
-            className="font-medium text-[var(--color-primary)] hover:underline"
+            className="font-medium text-[var(--color-primary-text)] hover:underline"
           >
             {t("sign-in.action.signUp")}
           </Link>

@@ -4,6 +4,9 @@ import { join } from "path";
 import { createHash } from "crypto";
 import * as data from "./mock-data";
 
+/** The renderer's origin under Playwright: src/main/index.ts serves the built bundle from app://bundle. */
+const RENDERER_ORIGIN = "app://bundle";
+
 /**
  * A stand-in for ONLYOFFICE's api.js: defines just enough of DocsAPI for the
  * page to mount an "editor". The editor pins api.js with SRI, so the config
@@ -156,9 +159,10 @@ export async function startMockServer(
 
     // Credentialed CORS forbids the "*" wildcard - the renderer fetches with
     // credentials: "include" from a real origin (app://bundle) now that
-    // webSecurity is enabled, so echo the request origin back instead.
+    // webSecurity is enabled. Name that one origin, as the real API's
+    // allowlist does, rather than echoing whatever Origin the request sent.
     const corsHeaders = {
-      "Access-Control-Allow-Origin": req.headers.origin || "*",
+      "Access-Control-Allow-Origin": RENDERER_ORIGIN,
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
       // Mirrors apps/api/src/lib/cors.ts. The renderer is a cross-origin

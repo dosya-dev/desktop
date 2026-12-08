@@ -300,7 +300,7 @@ export function SearchPage() {
               onClick={() => setTab(tb.id)}
               className={`flex items-center gap-1.5 px-3 pb-2.5 text-sm font-medium transition-colors ${
                 tab === tb.id
-                  ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                  ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                   : "text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
               }`}
             >
@@ -449,24 +449,16 @@ export function SearchPage() {
                     </div>
                     <span
                       className="rounded-full px-2 py-0.5 text-xs font-medium capitalize"
-                      style={{
-                        color:
-                          s.status === "active"
-                            ? "#22c55e"
-                            : s.status === "expiring"
-                              ? "#f59e0b"
-                              : s.status === "revoked"
-                                ? "#ef4444"
-                                : "#9ca3af",
-                        background:
-                          (s.status === "active"
-                            ? "#22c55e"
-                            : s.status === "expiring"
-                              ? "#f59e0b"
-                              : s.status === "revoked"
-                                ? "#ef4444"
-                                : "#9ca3af") + "15",
-                      }}
+                      style={
+                        // Tone tokens: >= 4.5:1 in both modes (the fixed hexes were 2.0-3.8:1).
+                        s.status === "active"
+                          ? { color: "var(--tone-yes-ink)", background: "var(--tone-yes-bg)" }
+                          : s.status === "expiring"
+                            ? { color: "var(--tone-warn-ink)", background: "var(--tone-warn-bg)" }
+                            : s.status === "revoked"
+                              ? { color: "var(--tone-no-ink)", background: "var(--tone-no-bg)" }
+                              : { color: "var(--color-text-secondary)", background: "var(--color-bg-secondary)" }
+                      }
                     >
                       {SHARE_STATUS[s.status] ? t(SHARE_STATUS[s.status]) : s.status}
                     </span>

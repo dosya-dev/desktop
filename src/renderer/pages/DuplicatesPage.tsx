@@ -157,7 +157,7 @@ export function DuplicatesPage() {
       ) : query.isError ? (
         <div className="flex flex-col items-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="dup-error">
           <p className="text-sm">{t("duplicates.error.couldnTCheckForDuplicates")}</p>
-          <button data-testid="dup-retry" onClick={() => query.refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary)]">
+          <button data-testid="dup-retry" onClick={() => query.refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary-text)]">
             {t("common.retry")}
           </button>
         </div>

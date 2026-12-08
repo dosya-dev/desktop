@@ -13,6 +13,8 @@ const FULL_BAR = [
   'timeDivider',
   'durationDisplay',
   'customControlSpacer',
+  // Subtitles on/off. Hidden until the video has a subtitle track.
+  'DosyaCaptionsToggle',
   'playbackRateMenuButton',
   'pictureInPictureToggle',
   'fullscreenToggle',
@@ -21,9 +23,10 @@ const FULL_BAR = [
 /**
  * The compact bar (a ~300 px detail panel): no volume panel and no mute
  * toggle, since the row must hold play, time, speed, PiP and fullscreen in
- * about 270 px. The host adds no flag or "?" to it either.
+ * about 270 px. No captions toggle (a preview passes no tracks), and the host
+ * adds no flag or "?" to it either.
  */
-const COMPACT_BAR = FULL_BAR.filter((c) => c !== 'volumePanel');
+const COMPACT_BAR = FULL_BAR.filter((c) => c !== 'volumePanel' && c !== 'DosyaCaptionsToggle');
 
 /** Video.js's English control text, keyed to the host's words for it. */
 function videojsDictionary(l: VideoPlayerLabels): Record<string, string> {
@@ -39,11 +42,25 @@ function videojsDictionary(l: VideoPlayerLabels): Record<string, string> {
     'Playback Rate': l.playbackRate,
     'Picture-in-Picture': l.pictureInPicture,
     'Exit Fullscreen': l.exitFullscreen,
+    // The captions toggle's control text (ours, through the same dictionary).
+    Captions: l.captions,
   };
 }
 
+/**
+ * Native <track> rendering where the browser has it. Video.js otherwise
+ * emulates text tracks and fetches each track's src with XHR, which a page
+ * CSP without `connect-src blob:` refuses for the object URLs hosts hand us;
+ * a native <track> loads under media-src instead.
+ */
+const nativeTextTracks = () =>
+  typeof HTMLMediaElement !== 'undefined' && 'textTracks' in HTMLMediaElement.prototype &&
+  typeof HTMLTrackElement !== 'undefined' && 'track' in HTMLTrackElement.prototype;
+
 /** The Video.js option object. Values are fixed by the plan; do not tune per host. */
 export function videojsOptions(autoplay: boolean, preload: 'auto' | 'metadata' = 'auto', compact = false, labels?: VideoPlayerLabels) {
+  // FULL_BAR names the toggle, so Video.js must know it before it builds the bar.
+  captionsToggleClass();
   return {
     // Video.js writes the control text ("Play", "Mute", "Fullscreen") through its
     // own dictionary. A host that passed labels gets one for the words we have;
@@ -60,6 +77,7 @@ export function videojsOptions(autoplay: boolean, preload: 'auto' | 'metadata' =
     errorDisplay: false,
     // Our own CSS tooltips read `.vjs-control-text`; native titles would double them.
     noUITitleAttributes: true,
+    ...(nativeTextTracks() ? { html5: { nativeTextTracks: true } } : {}),
     // A volumePanel option adds the panel even when `children` leaves it out,
     // so the compact bar passes `false` instead.
     controlBar: compact
@@ -168,6 +186,83 @@ function keysButtonClass(): string {
   }
   videojs.registerComponent(KEYS_BUTTON, DosyaKeysButton as never);
   return KEYS_BUTTON;
+}
+
+const CAPTIONS_TOGGLE = 'DosyaCaptionsToggle';
+
+interface TextTrackLike { kind: string; mode: string }
+const isSubtitle = (t: TextTrackLike) => t.kind === 'subtitles' || t.kind === 'captions';
+
+function subtitleTracks(player: VjsPlayer): TextTrackLike[] {
+  const list = player.textTracks() as unknown as ArrayLike<TextTrackLike>;
+  return Array.from({ length: list.length }, (_, i) => list[i]).filter(isSubtitle);
+}
+
+/** Whether the player is showing subtitles right now. */
+export function captionsShowing(player: VjsPlayer): boolean {
+  return subtitleTracks(player).some((t) => t.mode === 'showing');
+}
+
+/**
+ * Turns subtitles off when any track is showing, otherwise shows the first
+ * track (the host lists its best match first). Returns the new state.
+ */
+export function toggleCaptions(player: VjsPlayer): boolean {
+  const tracks = subtitleTracks(player);
+  if (!tracks.length) return false;
+  const on = !tracks.some((t) => t.mode === 'showing');
+  tracks.forEach((t, i) => { t.mode = on && i === 0 ? 'showing' : 'disabled'; });
+  return on;
+}
+
+interface EventedList { addEventListener(type: string, fn: () => void): void; removeEventListener(type: string, fn: () => void): void }
+
+/**
+ * The CC button: a real <button> (Enter and Space work), labelled "Captions"
+ * through the Video.js dictionary, with aria-pressed for its state. It hides
+ * itself while the video has no subtitle track, so it never takes a tab stop
+ * for nothing.
+ */
+function captionsToggleClass(): string {
+  if (videojs.getComponent(CAPTIONS_TOGGLE)) return CAPTIONS_TOGGLE;
+  const Button = videojs.getComponent('Button') as unknown as ButtonCtor;
+  class DosyaCaptionsToggle extends Button {
+    private readonly vjs: VjsPlayer;
+    private readonly sync: () => void;
+    private readonly list: EventedList;
+    constructor(player: VjsPlayer, options: Record<string, unknown> = {}) {
+      super(player, options);
+      this.vjs = player;
+      this.controlText('Captions');
+      const el = this.el();
+      const glyph = document.createElement('span');
+      glyph.className = 'dp-glyph';
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.innerHTML = icons.captions;
+      el.prepend(glyph);
+      this.list = player.textTracks() as unknown as EventedList;
+      this.sync = () => {
+        const has = subtitleTracks(player).length > 0;
+        el.classList.toggle('vjs-hidden', !has);
+        el.setAttribute('aria-pressed', String(has && captionsShowing(player)));
+      };
+      for (const type of ['change', 'addtrack', 'removetrack']) this.list.addEventListener(type, this.sync);
+      this.sync();
+    }
+    buildCSSClass(): string {
+      return `dp-cc-btn vjs-control vjs-button`;
+    }
+    handleClick(): void {
+      toggleCaptions(this.vjs);
+      this.sync();
+    }
+    dispose(): void {
+      for (const type of ['change', 'addtrack', 'removetrack']) this.list.removeEventListener(type, this.sync);
+      super.dispose();
+    }
+  }
+  videojs.registerComponent(CAPTIONS_TOGGLE, DosyaCaptionsToggle as never);
+  return CAPTIONS_TOGGLE;
 }
 
 const RATE_GROUP = 'DosyaRateGroup';

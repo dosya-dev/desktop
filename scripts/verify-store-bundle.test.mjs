@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyStoreBundle } from "./verify-store-bundle.mjs";
 
+/** `s` as a literal inside a RegExp: every metacharacter escaped, not just the dots. */
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const APP = "/tmp/x/dosya.app";
 const EXT = `${APP}/Contents/PlugIns/DosyaFileProvider.appex`;
 
@@ -159,7 +162,7 @@ test("reports one problem when codesign itself fails, not one per entitlement it
   });
   assert.equal(problems.length, 1, `expected exactly one problem, got:\n${problems.join("\n")}`);
   assert.match(problems[0], /could not read entitlements/);
-  assert.match(problems[0], new RegExp(APP.replace(/\//g, "\\/")));
+  assert.match(problems[0], new RegExp(escapeRegExp(APP)));
   assert.match(problems[0], /boom/);
 });
 

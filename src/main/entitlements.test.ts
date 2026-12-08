@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { stripXmlComments } from "../../scripts/build-file-provider.mjs";
 
 /**
  * The extension authenticates by reading a keychain item the app wrote, and the
@@ -14,6 +15,9 @@ import { join } from "node:path";
  */
 const desktop = join(import.meta.dirname, "..", "..");
 const read = (p: string) => readFileSync(join(desktop, p), "utf8");
+
+/** `s` as a literal inside a RegExp: every metacharacter escaped, not just the dots. */
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The suffix Session.swift's resolvedAccessGroup() looks for. */
 function accessGroupSuffix(): string {
@@ -49,7 +53,7 @@ test("no Xcode build variable survives into anything codesign reads", () => {
   ]) {
     // Comments are stripped first: the templates explain in prose why
     // $(AppIdentifierPrefix) is NOT used, and that sentence is not a value.
-    const withoutComments = read(path).replace(/<!--[\s\S]*?-->/g, "");
+    const withoutComments = stripXmlComments(read(path));
     assert.doesNotMatch(withoutComments, /\$\([A-Za-z]/, `${path} still carries an Xcode variable`);
   }
 });
@@ -161,7 +165,7 @@ test("the app keeps the entitlements it already had", () => {
     "com.apple.security.network.client",
     "com.apple.security.files.user-selected.read-write",
   ]) {
-    assert.match(app, new RegExp(key.replace(/\./g, "\\.")), `${key} was dropped`);
+    assert.match(app, new RegExp(escapeRegExp(key)), `${key} was dropped`);
   }
 });
 
@@ -238,7 +242,7 @@ test("the extension is sandboxed", () => {
   // "dosya encountered an error", and nothing on screen names the cause. Seen
   // on the first approved build, 2026-10-02. The sandbox is not a restricted
   // entitlement, so the profile needs no change.
-  const plist = read("build/entitlements.fileprovider.plist").replace(/<!--[\s\S]*?-->/g, "");
+  const plist = stripXmlComments(read("build/entitlements.fileprovider.plist"));
   assert.match(
     plist,
     /<key>com\.apple\.security\.app-sandbox<\/key>\s*<true\/>/,
@@ -274,7 +278,7 @@ test("the store helpers inherit the sandbox and claim nothing else", () => {
 test("electron-builder's mas target carries the store identifier the extension nests under", () => {
   const yml = read("electron-builder.yml");
   const block = yml.match(/^mas:\n((?:  .*\n|\n)*)/m)?.[1] ?? "";
-  assert.match(block, new RegExp(`^  appId: ${STORE_APP_BUNDLE_ID.replace(/\./g, "\\.")}$`, "m"));
+  assert.match(block, new RegExp(`^  appId: ${escapeRegExp(STORE_APP_BUNDLE_ID)}$`, "m"));
   assert.ok(STORE_EXTENSION_BUNDLE_ID.startsWith(`${STORE_APP_BUNDLE_ID}.`));
   assert.match(block, /^  hardenedRuntime: false$/m);
   assert.match(block, /^  entitlements: build\/entitlements\.mas\.plist$/m);

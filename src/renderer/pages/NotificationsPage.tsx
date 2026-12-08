@@ -156,7 +156,7 @@ export function NotificationsPage() {
                             if (a.handler === "dismiss") onDismiss(item);
                             else if (to) { onRead(item); navigate(to); }
                           }}
-                          className="text-xs font-medium text-[var(--color-primary)] hover:underline"
+                          className="text-xs font-medium text-[var(--color-primary-text)] hover:underline"
                         >
                           {a.label}
                         </button>

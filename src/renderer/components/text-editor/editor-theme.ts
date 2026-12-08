@@ -169,8 +169,8 @@ export const markdownHighlight = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.strong, fontWeight: "700" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
-  { tag: [tags.link, tags.url], color: "var(--color-primary)" },
-  { tag: tags.monospace, color: "var(--color-primary)" },
+  { tag: [tags.link, tags.url], color: "var(--color-primary-text)" },
+  { tag: tags.monospace, color: "var(--color-primary-text)" },
   { tag: tags.quote, color: "var(--color-text-secondary)" },
   { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: MARKUP },
 ]));

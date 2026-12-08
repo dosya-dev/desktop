@@ -7,12 +7,8 @@ import { test, guestTest, expect, navigateTo } from "../fixtures";
  * user actually meets them: a list and a grid, a context menu, a dialog.
  *
  * Fails on serious and critical violations of WCAG 2.0/2.1/2.2 A and AA.
- * colour-contrast is the one rule left out: the colour tokens are being
- * reworked on their own branch (feat/a11y-tokens), and this spec
- * would only pin today's palette. Turn it back on once that lands.
  */
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
-const DISABLED = ["color-contrast"];
 
 async function audit(page: Page, screen: string): Promise<void> {
   // Let queries settle and entry animations finish before taking the snapshot.
@@ -21,7 +17,6 @@ async function audit(page: Page, screen: string): Promise<void> {
   // page, and Electron refuses to open one (Target.createTarget: Not supported).
   const results = await new AxeBuilder({ page })
     .withTags(TAGS)
-    .disableRules(DISABLED)
     .setLegacyMode(true)
     .analyze();
   const blocking = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");

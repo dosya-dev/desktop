@@ -70,7 +70,7 @@ function CopyableId({ id }: { id: string }) {
       title={t("files.tooltip.copyID")}
     >
       <span dir="ltr" className="break-all">{id}</span>
-      {copied ? <Check size={12} className="shrink-0 text-green-600" /> : <Copy size={12} className="shrink-0 opacity-0 group-hover:opacity-100" />}
+      {copied ? <Check size={12} className="shrink-0 text-[var(--brand-text)]" /> : <Copy size={12} className="shrink-0 opacity-0 group-hover:opacity-100" />}
     </button>
   );
 }

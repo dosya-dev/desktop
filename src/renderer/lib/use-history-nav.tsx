@@ -137,7 +137,7 @@ export function HistoryNavigation() {
         borderColor: "var(--color-border)",
       }}
     >
-      <Icon size={20} className={swipe.progress >= 0.95 ? "text-[var(--color-primary)]" : "text-[var(--color-text-secondary)]"} />
+      <Icon size={20} className={swipe.progress >= 0.95 ? "text-[var(--color-primary-text)]" : "text-[var(--color-text-secondary)]"} />
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 vi.mock("@/lib/api-client", () => ({ apiBase: () => "https://api.test" }));
 
-import { WorkspaceBadge } from "./WorkspaceBadge";
+import { WorkspaceBadge, inkOn } from "./WorkspaceBadge";
 import { useWorkspaceIconVersion } from "@/lib/workspace-icon-version";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,5 +44,17 @@ describe("WorkspaceBadge", () => {
     act(() => { host.querySelector("img")!.dispatchEvent(new Event("error")); });
     expect(host.querySelector("img")).toBeNull();
     expect(host.textContent).toBe("AC");
+  });
+});
+
+describe("inkOn", () => {
+  it("puts black initials on every colour in the workspace palette", () => {
+    for (const c of ["#22c55e", "#3b82f6", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#06b6d4", "#14b8a6"]) {
+      expect(inkOn(c)).toBe("#000000");
+    }
+  });
+  it("puts white initials on a dark colour, and leaves non-hex values alone", () => {
+    expect(inkOn("#123456")).toBe("#ffffff");
+    expect(inkOn("var(--x)")).toBeNull();
   });
 });

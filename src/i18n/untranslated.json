@@ -1,1 +1,5 @@
-[]
+[
+  "native.action.openAnyway",
+  "native.description.thisFileCanRunAsAProgramOnYour",
+  "native.heading.openProgramFileName"
+]

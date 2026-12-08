@@ -71,9 +71,9 @@ export function TwoFactorPage() {
         <div className="mb-6 text-center">
           <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
             {method === "email" ? (
-              <Mail size={20} className="text-[var(--color-primary)]" />
+              <Mail size={20} className="text-[var(--color-primary-text)]" />
             ) : (
-              <Shield size={20} className="text-[var(--color-primary)]" />
+              <Shield size={20} className="text-[var(--color-primary-text)]" />
             )}
           </div>
           <h1 className="text-2xl font-semibold">{t("common.heading.twoFactorAuthentication")}</h1>
@@ -89,7 +89,7 @@ export function TwoFactorPage() {
         </div>
 
         {error && (
-          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <div id={`${fid}-error`} role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-[var(--color-danger-banner-ink)]">
             {error}
           </div>
         )}
@@ -147,7 +147,7 @@ export function TwoFactorPage() {
           {!isRecovery ? (
             <button
               onClick={() => { setIsRecovery(true); setCode(""); setError(""); }}
-              className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
+              className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)]"
             >
               <KeyRound size={11} className="me-1 inline" />
               {t("two-factor.label.useARecoveryCodeInstead")}
@@ -155,7 +155,7 @@ export function TwoFactorPage() {
           ) : (
             <button
               onClick={() => { setIsRecovery(false); setCode(""); setError(""); }}
-              className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
+              className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)]"
             >
               {method === "email" ? t("two-factor.label.backToEmailCode") : t("two-factor.label.backToAuthenticatorCode")}
             </button>

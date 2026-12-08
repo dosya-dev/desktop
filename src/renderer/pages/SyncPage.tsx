@@ -293,7 +293,7 @@ export function SyncPage() {
             /* ── Scanning phase: animated bar + discovered count ── */
             <>
               <div className="flex items-center gap-2 mb-2">
-                <Loader2 size={16} className="animate-spin text-[var(--color-primary)]" />
+                <Loader2 size={16} className="animate-spin text-[var(--color-primary-text)]" />
                 <span dir={externalDir(syncProgress.statusText)} className="text-sm font-semibold">
                   {/* statusText is engine text, translated where the catalog knows it. */}
                   {(syncProgress.statusText && translateExternal(syncProgress.statusText)) || t(syncProgress.pairCount > 1 ? "sync.status.scanningFolders" : "sync.status.scanningFolder")}
@@ -328,7 +328,7 @@ export function SyncPage() {
             <>
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-2">
-                  <Loader2 size={16} className="animate-spin text-[var(--color-primary)]" />
+                  <Loader2 size={16} className="animate-spin text-[var(--color-primary-text)]" />
                   <span className="text-sm font-semibold">
                     {syncProgress.totalFiles > 1
                       ? syncProgress.pairCount > 1
@@ -342,7 +342,7 @@ export function SyncPage() {
                 <div className="flex items-center gap-3 text-xs text-[var(--color-text-secondary)]">
                   {speed && <span>{speed}</span>}
                   <span>{eta || t("sync.status.estimatingTime")}</span>
-                  <span className="font-semibold text-[var(--color-primary)]">{syncProgress.pct}%</span>
+                  <span className="font-semibold text-[var(--color-primary-text)]">{syncProgress.pct}%</span>
                 </div>
               </div>
               <div role="progressbar" aria-label={t("sync.tooltip.syncInProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={syncProgress.pct} className="h-2 w-full rounded-full bg-[var(--color-border)]">
@@ -364,9 +364,9 @@ export function SyncPage() {
                     return (
                       <div key={i} className="flex items-center gap-2 text-[11px]">
                         {t.direction === "upload" ? (
-                          <Upload size={10} className="shrink-0 text-[var(--color-primary)]" />
+                          <Upload size={10} className="shrink-0 text-[var(--color-primary-text)]" />
                         ) : (
-                          <Download size={10} className="shrink-0 text-[var(--color-primary)]" />
+                          <Download size={10} className="shrink-0 text-[var(--color-primary-text)]" />
                         )}
                         <span dir={ownDir} className="truncate text-[var(--color-text-secondary)] max-w-[200px]">{t.fileName}</span>
                         <span className="ms-auto shrink-0 text-[var(--color-text-muted)]">
@@ -465,7 +465,7 @@ export function SyncPage() {
             onClick={() => setTab(t.id)}
             className={`flex items-center gap-1.5 px-3 pb-2.5 text-sm font-medium transition-colors ${
               tab === t.id
-                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                 : "text-[var(--color-text-secondary)]"
             }`}
           >
@@ -579,7 +579,7 @@ export function SyncPage() {
           <div className="space-y-3">
             {!hasIssues ? (
               <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }}>
-                <CheckCircle2 size={32} className="mb-2 text-[var(--color-primary)]" />
+                <CheckCircle2 size={32} className="mb-2 text-[var(--color-primary-text)]" />
                 <p className="text-sm text-[var(--color-text-muted)]">{t("sync.label.noIssues")}</p>
               </div>
             ) : (
@@ -710,7 +710,7 @@ export function SyncPage() {
                 <h4 className="text-sm font-semibold">{t("sync.heading.syncModes")}</h4>
 
                 <div className="flex items-start gap-3 rounded-lg bg-[var(--color-bg-secondary)] p-3">
-                  <ArrowUpDown size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                  <ArrowUpDown size={16} className="mt-0.5 shrink-0 text-[var(--color-primary-text)]" />
                   <div>
                     <p className="text-sm font-medium">{t("sync.label.fullSync")}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
@@ -720,7 +720,7 @@ export function SyncPage() {
                 </div>
 
                 <div className="flex items-start gap-3 rounded-lg bg-[var(--color-bg-secondary)] p-3">
-                  <ArrowUp size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                  <ArrowUp size={16} className="mt-0.5 shrink-0 text-[var(--color-primary-text)]" />
                   <div>
                     <p className="text-sm font-medium">{t("sync.label.pushToCloud")}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
@@ -730,7 +730,7 @@ export function SyncPage() {
                 </div>
 
                 <div className="flex items-start gap-3 rounded-lg bg-[var(--color-bg-secondary)] p-3">
-                  <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                  <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[var(--color-primary-text)]" />
                   <div>
                     <p className="text-sm font-medium">{t("sync.label.protectUpload")}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
@@ -743,7 +743,7 @@ export function SyncPage() {
                 </div>
 
                 <div className="flex items-start gap-3 rounded-lg bg-[var(--color-bg-secondary)] p-3">
-                  <ArrowDown size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                  <ArrowDown size={16} className="mt-0.5 shrink-0 text-[var(--color-primary-text)]" />
                   <div>
                     <p className="text-sm font-medium">{t("sync.label.pullFromCloud")}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
@@ -753,7 +753,7 @@ export function SyncPage() {
                 </div>
 
                 <div className="flex items-start gap-3 rounded-lg bg-[var(--color-bg-secondary)] p-3">
-                  <HardDriveDownload size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                  <HardDriveDownload size={16} className="mt-0.5 shrink-0 text-[var(--color-primary-text)]" />
                   <div>
                     <p className="text-sm font-medium">{t("sync.label.saveToDevice")}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
@@ -832,7 +832,7 @@ const SyncPairRow = memo(function SyncPairRow({
 
   // Keyed by the engine's status value, never by displayed text.
   const statusConfig: Record<string, { icon: React.ReactNode; color: string; label: MessageKey; dot: string }> = {
-    idle: { icon: <CheckCircle2 size={12} />, color: "var(--color-primary)", label: "common.status.synced", dot: "bg-green-500" },
+    idle: { icon: <CheckCircle2 size={12} />, color: "var(--color-primary-text)", label: "common.status.synced", dot: "bg-[var(--brand-text)]" },
     syncing: { icon: <Loader2 size={12} className="animate-spin" />, color: "#3b82f6", label: "sync.label.syncing", dot: "bg-blue-500" },
     paused: { icon: <Pause size={12} />, color: "var(--color-text-muted)", label: "common.status.paused", dot: "bg-gray-400" },
     error: { icon: <AlertCircle size={12} />, color: "var(--color-danger)", label: "common.status.error", dot: "bg-red-500" },
@@ -1268,7 +1268,7 @@ const SyncActivityLog = memo(function SyncActivityLog({ logs, pairs }: { logs: S
           className="flex items-center gap-2 rounded-xl border px-4 py-3"
           style={{ borderColor: "var(--color-primary)", background: "var(--color-primary-bg, var(--color-bg-secondary))" }}
         >
-          <Loader2 size={15} className="shrink-0 animate-spin text-[var(--color-primary)]" />
+          <Loader2 size={15} className="shrink-0 animate-spin text-[var(--color-primary-text)]" />
           <div className="min-w-0 flex-1">
             <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} className="truncate text-sm font-medium">{folderName(p)}</p>
             <p dir={externalDir(p.statusText)} className="truncate text-xs text-[var(--color-text-secondary)]">
@@ -1320,7 +1320,7 @@ const SyncActivityLog = memo(function SyncActivityLog({ logs, pairs }: { logs: S
             style={{ borderColor: "var(--color-border)" }}
           >
             <span className="shrink-0 text-[var(--color-text-muted)]">{timeStr}</span>
-            <span dir={pairNameMap.get(log.pairId) ? pairDirMap.get(log.pairId) : "ltr"} className="shrink-0 text-[var(--color-primary)] max-w-[100px] truncate">{pairName}</span>
+            <span dir={pairNameMap.get(log.pairId) ? pairDirMap.get(log.pairId) : "ltr"} className="shrink-0 text-[var(--color-primary-text)] max-w-[100px] truncate">{pairName}</span>
             {/* Engine text, translated where the catalog knows it. */}
             <span dir={externalDir(log.message)} className="text-[var(--color-text-secondary)]">{translateExternal(log.message)}</span>
           </div>
@@ -1348,7 +1348,7 @@ export function PrefToggle({ label, description, checked, onChange }: { label: s
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-desc`}
         onClick={() => onChange(!checked)}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"}`}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"}`}
       >
         {/* rtl-ok: mirrored, the rtl: twin slides the knob the other way */}
         <div className={`absolute top-0.5 h-5 w-5 rounded-full bg-[var(--color-bg)] shadow transition-transform ${checked ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0.5 rtl:-translate-x-0.5"}`} />
@@ -1660,7 +1660,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                     step === s.num
                       ? "bg-[var(--color-primary)] text-[var(--color-primary-fg)]"
                       : step > s.num
-                        ? "bg-[var(--color-primary)]/20 text-[var(--color-primary)]"
+                        ? "bg-[var(--color-primary)]/20 text-[var(--color-primary-text)]"
                         : "bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]"
                   }`}
                 >
@@ -1697,7 +1697,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                     onClick={() => { setRemoteFolderId(null); setRemoteFolderName(DEFAULT_ROOT_FOLDER_NAME); }}
                     className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
                       remoteFolderId === null
-                        ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                        ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                         : "hover:bg-[var(--color-bg-secondary)]"
                     }`}
                   >
@@ -1732,7 +1732,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                   >
                     {localPath ? (
                       <>
-                        <FolderOpen size={14} className="shrink-0 text-[var(--color-primary)]" />
+                        <FolderOpen size={14} className="shrink-0 text-[var(--color-primary-text)]" />
                         <span dir="ltr" className="ltr-value min-w-0 truncate font-mono text-xs" title={localPath}>{localPath}</span>
                       </>
                     ) : (
@@ -1810,7 +1810,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                       className="mt-0.5 accent-[var(--color-primary)]"
                     />
                     <div>
-                      <p className={`text-sm font-medium ${syncMode === m.id ? "text-[var(--color-primary)]" : ""}`}>{t(m.label)}</p>
+                      <p className={`text-sm font-medium ${syncMode === m.id ? "text-[var(--color-primary-text)]" : ""}`}>{t(m.label)}</p>
                       <p className="text-xs text-[var(--color-text-muted)]">{t(m.desc)}</p>
                       {m.note && <p className="mt-1 text-xs text-[var(--color-text-muted)]">{t(m.note)}</p>}
                     </div>
@@ -1826,7 +1826,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                       onClick={() => setStrategy("last-write-wins")}
                       className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
                         strategy === "last-write-wins"
-                          ? "border-[var(--color-primary)] bg-[var(--color-primary)]/5 text-[var(--color-primary)]"
+                          ? "border-[var(--color-primary)] bg-[var(--color-primary)]/5 text-[var(--color-primary-text)]"
                           : "hover:bg-[var(--color-bg-secondary)]"
                       }`}
                       style={{ borderColor: strategy === "last-write-wins" ? "var(--color-primary)" : "var(--color-border)" }}
@@ -1837,7 +1837,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                       onClick={() => setStrategy("keep-both")}
                       className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
                         strategy === "keep-both"
-                          ? "border-[var(--color-primary)] bg-[var(--color-primary)]/5 text-[var(--color-primary)]"
+                          ? "border-[var(--color-primary)] bg-[var(--color-primary)]/5 text-[var(--color-primary-text)]"
                           : "hover:bg-[var(--color-bg-secondary)]"
                       }`}
                       style={{ borderColor: strategy === "keep-both" ? "var(--color-primary)" : "var(--color-border)" }}
@@ -1929,7 +1929,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
 
               <button
                 onClick={() => setExcludedPatterns([...DEFAULT_EXCLUDED])}
-                className="text-xs text-[var(--color-primary)] hover:underline"
+                className="text-xs text-[var(--color-primary-text)] hover:underline"
               >
                 {t("sync.action.resetToDefaults")}
               </button>
@@ -2028,7 +2028,7 @@ function SyncFolderTreeItem({
           type="button"
           onClick={() => onSelect(folder.id, folder.name)}
           className={`flex flex-1 items-center gap-2 py-1.5 pe-2 text-sm ${
-            isSelected ? "font-medium text-[var(--color-primary)]" : ""
+            isSelected ? "font-medium text-[var(--color-primary-text)]" : ""
           }`}
         >
           <FolderIcon fileCount={folder.file_count ?? 0} size={14} />

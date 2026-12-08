@@ -27,6 +27,7 @@ import { pullCollisions, pullDelta, pullNotListedCount, pullNotListedPages, pull
 import { reconcileWindowed, reconcileIncremental, reconcileRemoteOnly, isSyncTempFile, removeStaleSyncTemp, type WindowedIo } from "./reconciler";
 import {
   collectLocalDeletions, deletionDecision, exceedsDeletionThreshold, removeLocalFile,
+  localDeletionLedger, withheldFolders, withheldPaths, isUnderWithheld,
   deletionSuppressedNotice, type SuppressionReason, type TrackedSnapshot,
   HELD_SAMPLE_MAX, heldStillMissing, neverMaterialisedLocally, isAdoptedRecord, DELETION_NOT_SENT_MESSAGE,
   type LocalDeletionEvent,
@@ -754,6 +755,9 @@ export class SyncEngine extends EventEmitter {
     if (env.userDataDir) setSyncDataDir(env.userDataDir);
     this.client = new RemoteClient(apiBase, env);
     this.transferSemaphore = new Semaphore(this.transferLimit());
+    // The process runs one engine; its deletion window starts with it (and a
+    // second engine, as in tests, does not inherit another's history).
+    localDeletionLedger.reset();
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
@@ -2086,7 +2090,9 @@ export class SyncEngine extends EventEmitter {
       if (planMode !== "incremental" || !rt.retryFullAt) rt.notices.delete("deletions-held");
       let suppressed = false;
       const onSuppressed = (count: number, reason: SuppressionReason) => {
-        suppressed = true;
+        // Files kept under a locked folder are not deletions waiting for a
+        // healthier pass: no early re-walk, nothing held back from consuming.
+        if (reason !== "withheld") suppressed = true;
         this.reportSuppressedDeletions(rt, count, reason);
       };
       if (planMode === "full") {
@@ -2716,6 +2722,9 @@ export class SyncEngine extends EventEmitter {
               if (check === "unchanged") await this.removeLocalFile(rt, action.localPath);
               this.dropFile(rt, action.record.remoteId);
               this.dropError(rt, action.record.localPath);
+              // The cumulative valve's memory (F21): the tracked set just
+              // shrank by one, and the next cycle's share is judged with it.
+              localDeletionLedger.record(rt.pair.id);
             } catch (error) {
               this.recordLocalDeletionFailure(rt, action.record.localPath, error);
             }
@@ -5244,12 +5253,28 @@ export class SyncEngine extends EventEmitter {
         const storedCount = this.index.countFiles(rt.pair.id);
         // Only the rows the listing lost: counted first (one anti-join), and
         // read a page at a time only once the valve lets them through.
-        const missingCount = delta ? delta.notListed.length : pullNotListedCount(listing, pullBase);
+        // Rows under a folder the server reports as locked are not gone
+        // (F07): kept on disk, left out of the count and of the deletions.
+        const withheldIds = withheldFolders(rt.pair.workspaceId, rt.pair.remoteFolderId);
+        const withheld = withheldIds.size > 0
+          ? withheldPaths(withheldIds, rt.pair.remoteFolderId, this.index.iterFolders(rt.pair.id), indexPathKey)
+          : null;
+        const isWithheld = (relPath: string): boolean => withheld !== null && isUnderWithheld(relPath, withheld, indexPathKey);
+        let missingCount = delta ? delta.notListed.length : pullNotListedCount(listing, pullBase);
+        if (withheld) {
+          let kept = 0;
+          for (const page of delta ? [delta.notListed] : pullNotListedPages(listing, pullBase)) {
+            for (const record of page) if (isWithheld(record.localPath)) kept++;
+          }
+          missingCount -= kept;
+          if (kept > 0) this.reportSuppressedDeletions(rt, kept, "withheld");
+        }
 
-        // If more than 50% of tracked files are missing from the snapshot
-        // and there are more than 5 missing, assume the snapshot is incomplete
-        // (the same valve the reconciler and the watcher path use).
-        const snapshotLooksIncomplete = exceedsDeletionThreshold(missingCount, storedCount);
+        // An implausible share of the tracked files missing from the snapshot
+        // (cumulative over this pair's recent local deletions, F21) means the
+        // snapshot is incomplete (the same valve the reconciler and the
+        // watcher path use).
+        const snapshotLooksIncomplete = exceedsDeletionThreshold(missingCount, storedCount, localDeletionLedger.recent(rt.pair.id));
 
         if (snapshotLooksIncomplete) {
           console.warn(
@@ -5264,6 +5289,7 @@ export class SyncEngine extends EventEmitter {
           for (const page of pages) for (const record of page) {
             const id = record.remoteId;
             if (this.stopped || (rt.status as SyncPairStatus) === "paused") break;
+            if (isWithheld(record.localPath)) continue; // locked, not deleted
             // A row under a path this pair now ignores is forgotten, never
             // acted on: the local file there is out of sync's hands.
             if (this.remotePathIgnored(rt, record.localPath, false)) {
@@ -5288,6 +5314,7 @@ export class SyncEngine extends EventEmitter {
               const how = check === "unchanged" ? await this.removeLocalFile(rt, absPath) : "missing";
               this.dropFile(rt, id);
               this.dropError(rt, record.localPath);
+              localDeletionLedger.record(rt.pair.id);
               console.log(`[sync] Deleted local (${how}): ${record.localPath}`);
             } catch (error) {
               this.recordLocalDeletionFailure(rt, record.localPath, error);

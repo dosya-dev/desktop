@@ -207,7 +207,7 @@ function ExpiryPicker({ value, onChange, isLocked, lockedHint, labelledBy }: {
                 } ${selected ? "font-medium" : ""}`}
               >
                 <span className="min-w-0 truncate">{t(opt.label)}</span>
-                {selected && <Check size={14} className="ms-auto shrink-0 text-[var(--color-primary)]" />}
+                {selected && <Check size={14} className="ms-auto shrink-0 text-[var(--color-primary-text)]" />}
                 {locked && <Lock size={12} aria-label={lockedHint} className="ms-auto shrink-0" data-testid="expiry-lock" />}
               </div>
             );
@@ -548,7 +548,7 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
             onClick={() => setTab(value)}
             className={`flex flex-1 items-center justify-center gap-1.5 py-2.5 text-xs font-medium transition-colors ${
               tab === value
-                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                 : "text-[var(--color-text-secondary)]"
             }`}
           >
@@ -750,7 +750,7 @@ export function ShareModal({ open, target, name, workspaceId, onClose }: ShareMo
             <label className="mb-1.5 block text-xs font-medium text-[var(--color-text-muted)]">{t("sharing.label.shareLinkCreated")}</label>
             <div className="flex items-center gap-2 rounded-lg border bg-[var(--color-bg-secondary)] px-3 py-2" style={borderStyle}>
               <span dir="ltr" className="ltr-value flex-1 truncate font-mono text-[11px] text-[var(--color-text-muted)]">{resultUrl}</span>
-              <button onClick={handleCopyUrl} aria-label={t("common.action.copyLink")} className="shrink-0 text-xs font-semibold text-[var(--color-primary)] hover:opacity-80">
+              <button onClick={handleCopyUrl} aria-label={t("common.action.copyLink")} className="shrink-0 text-xs font-semibold text-[var(--color-primary-text)] hover:opacity-80">
                 <Copy size={14} />
               </button>
             </div>

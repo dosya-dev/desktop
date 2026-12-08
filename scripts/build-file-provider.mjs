@@ -25,6 +25,21 @@ const DEPLOYMENT_TARGET = "12.0";
 export const DEFAULT_EXTENSION_BUNDLE_ID = "dev.dosya.desktop.fileprovider";
 
 /**
+ * A plist with its `<!-- ... -->` comments removed, so a placeholder named in
+ * prose is not mistaken for a value. Repeated until nothing changes: one pass
+ * can leave a new `<!--` behind where two fragments meet.
+ */
+export function stripXmlComments(text) {
+  let out = text;
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(/<!--[\s\S]*?-->/g, "");
+  } while (out !== prev);
+  return out;
+}
+
+/**
  * Fills the Info.plist template. Pure, so the substitution is testable without
  * compiling Swift. Throws on a missing identifier or a surviving placeholder:
  * an extension whose identifier does not start with the app's is refused by
@@ -40,7 +55,7 @@ export function renderInfoPlist({ template, version = "0.0.0", buildVersion = ve
     .replaceAll("__BUILD_VERSION__", buildVersion)
     .replaceAll("__VERSION__", version)
     .replaceAll("__BUNDLE_ID__", bundleId);
-  const values = filled.replace(/<!--[\s\S]*?-->/g, "");
+  const values = stripXmlComments(filled);
   const leftover = values.match(/__[A-Z_]+__/);
   if (leftover) throw new Error(`Info.plist still carries an unexpanded placeholder: ${leftover[0]}`);
   return filled;
@@ -145,7 +160,7 @@ export function materializeEntitlements({ outDir, teamId, bundleId = DEFAULT_EXT
   const filled = template.replaceAll("__TEAM_ID__", teamId).replaceAll("__BUNDLE_ID__", bundleId);
   // Comments are stripped before the check: the template explains in prose why
   // $(AppIdentifierPrefix) is NOT used, and that sentence is not a value.
-  const values = filled.replace(/<!--[\s\S]*?-->/g, "");
+  const values = stripXmlComments(filled);
   const leftover = values.match(/__[A-Z_]+__/);
   if (leftover || values.includes("$(")) {
     throw new Error(`entitlements still carry an unexpanded placeholder: ${leftover ? leftover[0] : "$("}`);

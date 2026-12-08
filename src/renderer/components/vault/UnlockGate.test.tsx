@@ -2,11 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
 import { UnlockGate } from "./UnlockGate";
+import { VAULT_INTRO_SEEN_KEY } from "@/lib/vault/intro-seen";
 import { useVault, type E2eeEngine } from "@/lib/vault/store";
 
 const authUser = vi.hoisted(() => ({ current: { id: "user_1" } as { id: string; email?: string; has_password?: boolean } }));
 const apiPost = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: authUser.current }) }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("react-router-dom", async (importOriginal) => ({ ...(await importOriginal<typeof import("react-router-dom")>()), useNavigate: () => navigate }));
 // apiBase is overridden too, not just api.get: the store's module-level
 // initial state eagerly constructs the REAL engine (defaultEngine() ->
 // buildE2eeClient() -> apiBase()), unprimed in this test environment (no
@@ -33,7 +36,10 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   authUser.current = { id: "user_1" };
   apiPost.mockClear();
+  navigate.mockClear();
   localStorage.clear();
+  // Most cases are about the forms behind the intro; the intro has its own cases.
+  localStorage.setItem(VAULT_INTRO_SEEN_KEY, "1");
   useVault.setState({ status: "locked", error: null, hasIdentity: null, busy: false, recoveryKeyOnce: null, ownerUserId: null, workspaces: [] });
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
@@ -61,6 +67,49 @@ describe("UnlockGate", () => {
     await render();
     expect(host.querySelector('[data-testid="vault-setup"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="vault-unlock"]')).toBeNull();
+  });
+
+  it("shows the intro before Setup the first time, and Set up Vault remembers it", async () => {
+    localStorage.removeItem(VAULT_INTRO_SEEN_KEY);
+    useVault.getState().__setEngine(fakeEngine(async () => false));
+    await render();
+    expect(host.querySelector('[data-testid="vault-intro"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vault-setup"]')).toBeNull();
+
+    await act(async () => { (host.querySelector('[data-testid="vault-intro-continue"]') as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-testid="vault-intro"]')).toBeNull();
+    expect(host.querySelector('[data-testid="vault-setup"]')).not.toBeNull();
+    expect(localStorage.getItem(VAULT_INTRO_SEEN_KEY)).toBe("1");
+  });
+
+  it("Not now leaves the Vault page without marking the intro seen", async () => {
+    localStorage.removeItem(VAULT_INTRO_SEEN_KEY);
+    useVault.getState().__setEngine(fakeEngine(async () => false));
+    await render();
+    await act(async () => { (host.querySelector('[data-testid="vault-intro-not-now"]') as HTMLButtonElement).click(); });
+    expect(navigate).toHaveBeenCalledWith("/files");
+    expect(localStorage.getItem(VAULT_INTRO_SEEN_KEY)).toBeNull();
+  });
+
+  it("a new workspace shows the intro to someone with a Vault too, and its button leads to Unlock", async () => {
+    localStorage.removeItem(VAULT_INTRO_SEEN_KEY);
+    useVault.getState().__setEngine(fakeEngine(async () => true));
+    await render();
+    expect(host.querySelector('[data-testid="vault-intro"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vault-intro-continue"]')!.textContent).toBe("Unlock");
+    expect(host.textContent).not.toContain("Two steps");
+    await act(async () => { (host.querySelector('[data-testid="vault-intro-continue"]') as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-testid="vault-unlock"]')).not.toBeNull();
+  });
+
+  it("is remembered per workspace: seen in one, shown again in a new one", async () => {
+    localStorage.removeItem(VAULT_INTRO_SEEN_KEY);
+    localStorage.setItem(`${VAULT_INTRO_SEEN_KEY}:ws_old`, "1");
+    useVault.getState().__setEngine(fakeEngine(async () => true));
+    await act(async () => { root.render(<UnlockGate workspaceId="ws_old" />); await new Promise((r) => setTimeout(r, 0)); });
+    expect(host.querySelector('[data-testid="vault-intro"]')).toBeNull();
+    await act(async () => { root.render(<UnlockGate workspaceId="ws_new" />); await new Promise((r) => setTimeout(r, 0)); });
+    expect(host.querySelector('[data-testid="vault-intro"]')).not.toBeNull();
   });
 
   it("shows Unlock when an identity exists", async () => {

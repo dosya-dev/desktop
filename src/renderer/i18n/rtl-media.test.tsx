@@ -10,6 +10,7 @@ import { renderInLocale, type RenderResult } from "../test-utils/rtl";
 
 vi.mock("@dosya-dev/video-player/react", () => ({
   DosyaVideo: ({ className }: { className?: string }) => <div data-testid="dp-root" className={className} />,
+  useSidecarCaptions: () => [],
 }));
 vi.mock("@dosya-dev/video-player/skin.css", () => ({}));
 vi.mock("@/lib/api-client", () => ({

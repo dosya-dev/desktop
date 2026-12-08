@@ -85,6 +85,8 @@ export interface VideoPlayerLabels {
   playbackRate: string;
   pictureInPicture: string;
   exitFullscreen: string;
+  /** The control-bar toggle that shows or hides subtitles (only there when the video has some). */
+  captions: string;
   reportPopover: ReportLabels;
 }
 
@@ -157,6 +159,7 @@ export const DEFAULT_LABELS: VideoPlayerLabels = {
   playbackRate: 'Playback Rate',
   pictureInPicture: 'Picture-in-Picture',
   exitFullscreen: 'Exit Fullscreen',
+  captions: 'Captions',
   reportPopover: DEFAULT_REPORT_LABELS,
 };
 

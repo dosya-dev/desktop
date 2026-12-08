@@ -428,7 +428,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
                     <div className="flex items-center gap-1.5 text-xs font-semibold">
                       {t("common.label.v")}{v.version_number}
                       {isLatest && (
-                        <span className="rounded bg-green-500 px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-white">{t("common.status.latest")}</span>
+                        <span className="rounded bg-[var(--brand)] px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-[var(--brand-foreground)]">{t("common.status.latest")}</span>
                       )}
                     </div>
                     <div className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
@@ -541,7 +541,7 @@ function FileContent({ file, files, rawUrl, version, onDownload, onNavigate, wor
     // user to the next one in the strip.
     return (
       <div className="relative h-full w-full max-w-full max-h-full flex items-center justify-center">
-        <VideoPlayer key={file.id} file={file} rawUrl={rawUrl} version={version} onDownload={onDownload} />
+        <VideoPlayer key={file.id} file={file} files={files} rawUrl={rawUrl} version={version} onDownload={onDownload} />
         {still && (
           <button
             type="button"
@@ -914,7 +914,7 @@ function MdInline({ tokens }: { tokens: InlineToken[] }) {
           // refuses anything but http/https/mailto before it ever reaches
           // the DOM as an href.
           if (!isLinkableUrl(t.url)) return <span key={i}>{t.text}</span>;
-          return <a key={i} href={t.url} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--color-primary)" }}>{t.text}</a>;
+          return <a key={i} href={t.url} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--color-primary-text)" }}>{t.text}</a>;
         }
         return <span key={i}>{t.text}</span>;
       })}

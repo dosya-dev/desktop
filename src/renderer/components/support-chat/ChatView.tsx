@@ -152,7 +152,7 @@ export function ChatView({ onBack }: { onBack: () => void }) {
       <button
         type="button"
         onClick={onBack}
-        className="mb-3 flex items-center gap-1 self-start text-sm text-[var(--color-primary)] hover:underline"
+        className="mb-3 flex items-center gap-1 self-start text-sm text-[var(--color-primary-text)] hover:underline"
       >
         <ChevronLeft size={16} className="rtl:-scale-x-100" /> {t("profile.heading.helpContact")}
       </button>

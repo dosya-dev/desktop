@@ -323,7 +323,7 @@ export function markedLines(root) {
       .forEach((text, i) => {
         const at = text.indexOf('rtl-ok:');
         if (at < 0) return;
-        const reason = text.slice(at + 'rtl-ok:'.length).split('*/')[0].replace(/-->.*$/, '').trim();
+        const reason = text.slice(at + 'rtl-ok:'.length).split('*/')[0].replace(/--!?>.*$/, '').trim();
         out.push({ file: rel, line: i + 1, reason });
       });
   }

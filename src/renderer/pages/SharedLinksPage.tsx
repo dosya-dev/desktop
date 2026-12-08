@@ -77,11 +77,14 @@ const STATUS_LABEL: Record<StatusFilter, MessageKey> = {
   revoked: "shared-links.label.revoked",
 };
 
-const STATUS_COLORS: Record<string, string> = {
-  active: "#22c55e",
-  expiring: "#f59e0b",
-  expired: "#9ca3af",
-  revoked: "#ef4444",
+// Ink and ground per status, from the tone tokens: each pair is >= 4.5:1 in both
+// modes. The fixed hexes these replaced (#22c55e text on a 15% tint, etc.) were
+// 2.0-3.8:1 in light mode.
+const STATUS_STYLE: Record<string, { color: string; background: string }> = {
+  active: { color: "var(--tone-yes-ink)", background: "var(--tone-yes-bg)" },
+  expiring: { color: "var(--tone-warn-ink)", background: "var(--tone-warn-bg)" },
+  expired: { color: "var(--color-text-secondary)", background: "var(--color-bg-secondary)" },
+  revoked: { color: "var(--tone-no-ink)", background: "var(--tone-no-bg)" },
 };
 
 export function SharedLinksPage() {
@@ -154,7 +157,7 @@ export function SharedLinksPage() {
             onClick={() => setTab("mine")}
             className={`pb-2.5 text-sm font-medium transition-colors ${
               tab === "mine"
-                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                 : "text-[var(--color-text-secondary)]"
             }`}
           >
@@ -164,7 +167,7 @@ export function SharedLinksPage() {
             onClick={() => setTab("shared")}
             className={`pb-2.5 text-sm font-medium transition-colors ${
               tab === "shared"
-                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                ? "border-b-2 border-[var(--color-primary)] text-[var(--color-primary-text)]"
                 : "text-[var(--color-text-secondary)]"
             }`}
           >
@@ -181,7 +184,7 @@ export function SharedLinksPage() {
                 onClick={() => setStatusFilter(f)}
                 className={`rounded-full px-3 py-1 text-xs font-medium first-letter:uppercase transition-colors ${
                   statusFilter === f
-                    ? "bg-[var(--color-primary)]/10 text-[var(--color-primary)]"
+                    ? "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)]"
                     : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)]"
                 }`}
               >
@@ -268,10 +271,7 @@ export function SharedLinksPage() {
                     <td className="py-3">
                       <span
                         className="inline-block rounded-full px-2 py-0.5 text-xs font-medium first-letter:uppercase"
-                        style={{
-                          color: STATUS_COLORS[link.status],
-                          background: STATUS_COLORS[link.status] + "15",
-                        }}
+                        style={STATUS_STYLE[link.status] ?? STATUS_STYLE.expired}
                       >
                         {STATUS_LABEL[link.status] ? t(STATUS_LABEL[link.status]) : link.status}
                       </span>

@@ -6,7 +6,7 @@ import {
   shell,
   Notification,
 } from "electron";
-import { app } from "electron";
+import { app, powerMonitor } from "electron";
 import { release as osRelease, arch as osArch } from "os";
 import { HIDDEN_LAUNCH_ARG } from "./window-show";
 import { currentDistribution } from "./distribution";
@@ -24,7 +24,7 @@ import { makeIpcGate, rendererOrigin } from "./ipc-sender";
 import { describePlatform, tailOfFile, LOG_TAIL_LINES } from "./bug-report";
 import { detectDistribution } from "./distribution";
 import { clearSessionCookie } from "./session";
-import { isSessionCookieName, sessionCookieHeader } from "./session-cookie";
+import { isApiSessionCookie, sessionCookieHeader } from "./session-cookie";
 import { buildDownloadUrl } from "./download-url";
 import { markFromInternet } from "./mark-of-the-web";
 import { tMain as t } from "./i18n";
@@ -36,11 +36,13 @@ import {
   linkFileProvider,
   relinkFileProvider,
   unlinkFileProvider,
+  startFileProviderPolling,
   type FileProviderDeps,
   type FileProviderNative,
 } from "./file-provider";
 import { appleSignInAvailable, runAppleSignIn } from "./apple-sign-in";
 import { confirmDangerousAction } from "./confirm-action";
+import { opensAsProgram, safeOpenName, type OpenFileResult } from "./open-file-policy";
 import {
   addonPath,
   loadAddon,
@@ -316,7 +318,9 @@ export function registerIpcHandlers(apiBase: string): void {
     /** Returns true when the cookie is present and usable (fixing it if not). */
     const tryResolve = async (): Promise<boolean> => {
       const all = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookies = all.filter((c) => isSessionCookieName(c.name));
+      // The API host's own cookie only: `get({ url })` also returns a
+      // parent-domain cookie a sibling host could have set (Strix #17).
+      const cookies = all.filter((c) => isApiSessionCookie(c, apiBase));
       if (cookies.some((c) => c.sameSite === "no_restriction")) return true;
 
       const unfixed = cookies.find((c) => c.sameSite !== "no_restriction");
@@ -359,7 +363,7 @@ export function registerIpcHandlers(apiBase: string): void {
         _cause: string,
         removed: boolean,
       ): void => {
-        if (!isSessionCookieName(cookie.name) || removed) return;
+        if (!isApiSessionCookie(cookie, apiBase) || removed) return;
         void tryResolve().then((ok) => { if (ok) finish(); });
       };
       const timer = setTimeout(finish, WAIT_TIMEOUT_MS);
@@ -418,7 +422,7 @@ export function registerIpcHandlers(apiBase: string): void {
 
   handle(
     "file:open",
-    async (_event, { fileId, fileName }: { fileId: string; fileName: string }) => {
+    async (event, { fileId, fileName }: { fileId: string; fileName: string }): Promise<OpenFileResult> => {
       // Validate inputs
       if (typeof fileId !== "string" || fileId.length === 0 || fileId.length > 200) {
         throw new Error(t("native.error.invalidFileId"));
@@ -427,10 +431,22 @@ export function registerIpcHandlers(apiBase: string): void {
         throw new Error(t("native.error.invalidFileName"));
       }
 
-      // Sanitize fileName: strip directory separators to prevent path traversal
-      const safeName = basename(fileName).replace(/[/\\]/g, "_");
-      if (!safeName || safeName === "." || safeName === "..") {
+      // The on-disk name, decided here and not by the caller (Strix #5): one
+      // path segment, bidi/invisible characters stripped so the extension the
+      // OS acts on is the one a person can read, Windows-special characters
+      // and trailing dots defused. See open-file-policy.ts.
+      const safeName = safeOpenName(fileName);
+      if (!safeName) {
         throw new Error(t("common.error.invalidFileName"));
+      }
+
+      // A program, script, installer, shortcut or disk image is never handed
+      // to the OS on a bare IPC call: the main process asks in a native dialog
+      // the renderer cannot script, naming the cleaned file name, BEFORE
+      // anything is downloaded. Cancel is the default.
+      const program = opensAsProgram(safeName);
+      if (program && !(await confirmDangerousAction({ kind: "open-program", fileName: safeName }, event.sender))) {
+        return { ok: false, reason: "cancelled" };
       }
 
       // Download the file to a temp directory and open it with the system default app
@@ -447,7 +463,7 @@ export function registerIpcHandlers(apiBase: string): void {
 
       // Get session cookie
       const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies);
+      const cookieHeader = sessionCookieHeader(cookies, apiBase);
       if (!cookieHeader) {
         throw new Error(t("native.error.notAuthenticated"));
       }
@@ -478,7 +494,7 @@ export function registerIpcHandlers(apiBase: string): void {
       // path-too-long failure into an unconditional one.
       const openErr = await shell.openPath(filePath);
       if (openErr) throw new Error(t("native.error.couldNotOpenTheFileOpenErr", { openErr }));
-      return { ok: true };
+      return { ok: true, kind: program ? "program" : "document" };
     },
   );
 
@@ -529,7 +545,7 @@ export function registerIpcHandlers(apiBase: string): void {
       if (canceled || !filePath) return { ok: false, canceled: true };
 
       const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies);
+      const cookieHeader = sessionCookieHeader(cookies, apiBase);
       if (!cookieHeader) {
         throw new Error(t("native.error.notAuthenticated"));
       }
@@ -565,7 +581,7 @@ export function registerIpcHandlers(apiBase: string): void {
       if (canceled || !filePath) return { ok: false, canceled: true };
 
       const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies);
+      const cookieHeader = sessionCookieHeader(cookies, apiBase);
       if (!cookieHeader) throw new Error(t("native.error.notAuthenticated"));
 
       const res = await fetch(`${apiBase}/api/files/download-archive`, {
@@ -679,12 +695,21 @@ export function registerIpcHandlers(apiBase: string): void {
     mint: () =>
       mintLinkedSession(apiBase, {
         cookieHeader: async () =>
-          sessionCookieHeader(await session.defaultSession.cookies.get({ url: apiBase })),
+          sessionCookieHeader(await session.defaultSession.cookies.get({ url: apiBase }), apiBase),
         fetch: globalThis.fetch,
       }),
   });
 
   const preferenceDir = (): string => app.getPath("userData");
+
+  // Finder hears about server-side changes only when told; see
+  // startFileProviderPolling. A Mac waking from sleep has the most catching up
+  // to do, so it is told straight away.
+  if (process.platform === "darwin") {
+    const poller = startFileProviderPolling(fileProviderDeps);
+    powerMonitor.on("resume", () => poller.poke());
+    app.on("will-quit", () => poller.stop());
+  }
 
   /**
    * True when a domain is registered but macOS has not been told it may run it.

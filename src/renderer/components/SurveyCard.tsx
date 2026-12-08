@@ -67,7 +67,7 @@ export function SurveyCard({ survey, onAnswer, onSkip, onClose }: Props) {
       style={{ borderColor: "var(--color-border)" }}
     >
       <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-        <span className="flex items-center gap-1.5 font-semibold text-[var(--color-primary)]">
+        <span className="flex items-center gap-1.5 font-semibold text-[var(--color-primary-text)]">
           <MessageSquare size={14} aria-hidden="true" />
           {t("feedback.label.quickQuestion")}
         </span>

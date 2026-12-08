@@ -88,6 +88,22 @@ test(".git is always ignored, as a folder or a file, in any spelling", () => {
   assert.equal(hasProtectedSegment(".github/workflows/ci.yml"), false);
 });
 
+// Strix pentest 2026-12-01, F19: FAT, exFAT and NTFS fold `.git.`, `.git `,
+// `.git::$INDEX_ALLOCATION` and the 8.3 name `GIT~1` onto `.git` wherever the
+// volume is mounted (Linux's exfat/vfat drivers drop trailing dots too), so
+// the protected-name gate matches them on every platform, not only win32.
+test(".git aliases a FAT/exFAT/NTFS volume collapses are protected on every platform", () => {
+  for (const alias of [".git.", ".GIT ", ".git. .", ".git::$INDEX_ALLOCATION", ".git:x", "GIT~1", "git~12", "Git~1.abc"]) {
+    assert.equal(isProtectedName(alias), true, JSON.stringify(alias));
+    assert.equal(hasProtectedSegment(`${alias}/hooks/pre-commit`), true, JSON.stringify(alias));
+  }
+  assert.equal(isRemotePathIgnored("GIT~1/hooks/pre-commit", false, [], "/root", false), true);
+  assert.equal(isRemotePathIgnored(".git./hooks/pre-commit", false, [], "/root", false), true);
+  for (const name of [".github", "gitlab~1", "digit~1", "notes~1.txt", ".", "~1"]) {
+    assert.equal(isProtectedName(name), false, JSON.stringify(name));
+  }
+});
+
 test("remote paths under .git are ignored with an empty exclude list", () => {
   assert.equal(isRemotePathIgnored(".git/hooks/pre-commit", false, [], "/root", false), true);
   assert.equal(isRemotePathIgnored("repo/.Git/config", false, [], "/root", false), true);

@@ -129,9 +129,9 @@ export function OnboardingPage() {
                 onClick={() => setStep(i)}
                 className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-start transition-all ${
                   isActive
-                    ? "bg-[var(--color-primary)]/10 text-[var(--color-primary)]"
+                    ? "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)]"
                     : isDone
-                      ? "text-[var(--color-primary)] opacity-60"
+                      ? "text-[var(--color-primary-text)] opacity-60"
                       : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                 }`}
               >
@@ -163,7 +163,7 @@ export function OnboardingPage() {
           <div className="mb-8 flex h-20 w-20 items-center justify-center rounded-2xl bg-[var(--color-primary)]/10">
             <Icon
               size={36}
-              className="text-[var(--color-primary)]"
+              className="text-[var(--color-primary-text)]"
               strokeWidth={1.5}
             />
           </div>
@@ -189,7 +189,7 @@ export function OnboardingPage() {
                 <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
                   <ChevronRight
                     size={14}
-                    className="text-[var(--color-primary)] rtl:-scale-x-100"
+                    className="text-[var(--color-primary-text)] rtl:-scale-x-100"
                   />
                 </div>
                 <span className="text-sm text-[var(--color-text)]">

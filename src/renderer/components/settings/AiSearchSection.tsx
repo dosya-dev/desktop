@@ -136,7 +136,7 @@ export function AiSearchSection({ wsId }: { wsId: string }) {
               disabled={switchDisabled}
               onClick={() => save("enabled", { enabled: !settings.enabled })}
               className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                settings.enabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"
+                settings.enabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"
               }`}
             >
               <div

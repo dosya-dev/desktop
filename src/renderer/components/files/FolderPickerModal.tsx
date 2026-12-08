@@ -104,7 +104,7 @@ export function FolderPickerModal({
                   onClick={() => onSelect(id)}
                   className={`absolute inset-s-0 flex w-full items-center gap-2.5 rounded-lg pe-3 text-sm transition-colors ${
                     selected
-                      ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary)]"
+                      ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
                       : "hover:bg-[var(--color-bg-secondary)]"
                   }`}
                   style={{

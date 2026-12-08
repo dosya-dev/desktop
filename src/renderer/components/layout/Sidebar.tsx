@@ -435,7 +435,7 @@ export function Sidebar() {
   // between rows behind them (see the measuring effect above and the element
   // rendered inside <nav>). Two backgrounds would show as a flash of the old
   // one while the pill is still travelling.
-  const ROW_ACTIVE = "font-medium text-[var(--color-primary)]";
+  const ROW_ACTIVE = "font-medium text-[var(--color-primary-text)]";
   const ROW_IDLE = "text-[var(--color-text-secondary)] hover:bg-black/5";
 
   /** A Files child row, used by both the expanded tree and the collapsed flyout. */
@@ -568,10 +568,10 @@ export function Sidebar() {
           <span className="text-[10px] font-medium text-[var(--color-text-muted)]">{t("common.status.paused")}</span>
         )}
         {!collapsed && showRunning && (
-          <span className="text-[10px] font-medium text-[var(--color-primary)]">{t("navigation.status.running")}</span>
+          <span className="text-[10px] font-medium text-[var(--color-primary-text)]">{t("navigation.status.running")}</span>
         )}
         {!collapsed && showStartNow && (
-          <span className="text-[10px] font-medium text-[var(--color-primary)]">{t("navigation.label.startNow")}</span>
+          <span className="text-[10px] font-medium text-[var(--color-primary-text)]">{t("navigation.label.startNow")}</span>
         )}
       </NavLink>
     );
@@ -745,12 +745,12 @@ export function Sidebar() {
                         ) : wsSync.paused ? (
                           <span className="h-1.5 w-1.5 rounded-full bg-gray-400" />
                         ) : (
-                          <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand-text)]" />
                         )}
                       </span>
                     )}
                     {ws.id === active?.id && (
-                      <Check size={14} className="text-[var(--color-primary)]" />
+                      <Check size={14} className="text-[var(--color-primary-text)]" />
                     )}
                   </button>
                 );

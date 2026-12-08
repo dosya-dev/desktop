@@ -5,6 +5,7 @@ import {
   relinkFileProvider,
   unlinkFileProvider,
   signalFileProvider,
+  startFileProviderPolling,
   __resetFileProviderLink,
 } from "./file-provider.ts";
 import type { FileProviderNative, MintedSession } from "./file-provider.ts";
@@ -239,4 +240,52 @@ test("a link reports whether it actually linked", async (t) => {
   );
   __resetFileProviderLink();
   assert.equal(await linkFileProvider("u1", { native: null, mint: neverMints }), false);
+});
+
+test("polling nudges Finder on every interval while a location is linked", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const native = fakeNative("u1");
+  const poller = startFileProviderPolling(() => ({ native, mint: neverMints }), 60_000);
+  t.after(() => poller.stop());
+
+  assert.deepEqual(native.calls, [], "nothing before the first interval");
+  t.mock.timers.tick(60_000);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(60_000);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(native.calls, ["signalChanges", "signalChanges"]);
+
+  poller.stop();
+  t.mock.timers.tick(60_000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(native.calls.length, 2, "stopped means stopped");
+});
+
+test("polling does nothing while no location is linked", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const native = fakeNative(null);
+  const poller = startFileProviderPolling(() => ({ native, mint: neverMints }), 60_000);
+  t.after(() => poller.stop());
+  t.mock.timers.tick(60_000);
+  poller.poke();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(native.calls, []);
+});
+
+test("a poke nudges at once, and a nudge still in flight is not stacked", async (t) => {
+  const native = fakeNative("u1");
+  let settle: (v: boolean) => void = () => {};
+  native.signalChanges = () => {
+    native.calls.push("signalChanges");
+    return new Promise<boolean>((r) => (settle = r));
+  };
+  const poller = startFileProviderPolling(() => ({ native, mint: neverMints }), 60_000);
+  t.after(() => poller.stop());
+  poller.poke();
+  poller.poke();
+  assert.deepEqual(native.calls, ["signalChanges"]);
+  settle(true);
+  await new Promise((r) => setImmediate(r));
+  poller.poke();
+  assert.deepEqual(native.calls, ["signalChanges", "signalChanges"]);
 });

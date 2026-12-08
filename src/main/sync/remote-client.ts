@@ -7,7 +7,7 @@ import { longPath } from "./paths";
 import { md5FromEtag } from "./etag";
 import { UnsafeSyncPathError } from "./filesystem-safety";
 import type { EnvProvider } from "./env-provider";
-import { HOST_SESSION_COOKIE } from "../session-cookie";
+import { sessionCookieHeader } from "../session-cookie";
 import { syncDir } from "./config";
 import { DEVICE_ID_HEADER, currentDeviceId, ensureDeviceId } from "./device-id";
 import {
@@ -22,6 +22,7 @@ import {
 import type { RemoteFileInfo, RemoteFolderInfo } from "./types";
 import { createProxyCache, type ProxyCache } from "./proxy-cache";
 import { parseFolderFingerprint, type FolderFingerprint } from "./folder-fingerprint";
+import { noteWithheldFolders } from "./deletion-guard";
 import http from "http";
 import https from "https";
 import { HttpProxyAgent } from "http-proxy-agent";
@@ -465,23 +466,12 @@ export class RemoteClient {
       return this.cachedCookie;
     }
 
-    const apiHost = new URL(this.apiBase).hostname;
-    const allSession = await this.env.getSessionCookies();
-
-    // Exact host match first, else a dot-suffix domain match
-    // (e.g. ".dosya.dev" for https://dosya.dev).
-    let pool = allSession.filter(c => c.domain === apiHost);
-    if (pool.length === 0) {
-      pool = allSession.filter(c => {
-        if (!c.domain) return false;
-        const bare = c.domain.replace(/^\./, "");
-        return apiHost === bare || apiHost.endsWith(`.${bare}`);
-      });
-    }
-
-    // Prefer the untossable __Host- cookie when the store holds both.
-    const chosen = pool.find(c => c.name === HOST_SESSION_COOKIE) ?? pool[0] ?? null;
-    const header = chosen ? `${chosen.name}=${chosen.value}` : null;
+    // Only the API host's own cookie (isApiSessionCookie): the store also
+    // returns parent-domain cookies, and any sibling host can set one of
+    // those, so falling back to it let a planted session ride the sync
+    // client (Strix F17, session fixation). Prefers the untossable __Host-
+    // cookie when the store holds both.
+    const header = sessionCookieHeader(await this.env.getSessionCookies(), this.apiBase);
 
     if (header) {
       this.cachedCookie = header;
@@ -1631,6 +1621,13 @@ export class RemoteClient {
 
         const data = await res.json();
         if (!data.ok) return null;
+
+        // Locked folders the server left out of this listing (F07): their
+        // files are not deleted, and the reconciler must not treat them as
+        // such. First page only; absent means none (or an older server).
+        if (page === 0) {
+          noteWithheldFolders(workspaceId, rootFolderId, Array.isArray(data.withheld_folder_ids) ? data.withheld_folder_ids : null);
+        }
 
         // Folders only come in the first page, except a folders delta, whose
         // changed folders may run across pages.

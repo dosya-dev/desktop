@@ -35,7 +35,7 @@ export function RecoveryKeyModal() {
     // No overlay-click dismissal: the only way out is the button, on purpose.
     <Modal onClose={() => {}}>
       <div className="space-y-3" data-testid="vault-recovery-key">
-        <h2 className="flex items-center gap-2 text-base font-semibold"><KeyRound size={16} className="text-[var(--color-primary)]" /> {t("vault.heading.saveYourRecoveryKey")}</h2>
+        <h2 className="flex items-center gap-2 text-base font-semibold"><KeyRound size={16} className="text-[var(--color-primary-text)]" /> {t("vault.heading.saveYourRecoveryKey")}</h2>
         <p className="text-xs text-[var(--color-text-secondary)]">
           {t("vault.description.thisIsTheOnlyTimeThisKeyWillEver")}
         </p>
@@ -43,7 +43,7 @@ export function RecoveryKeyModal() {
           <code dir="ltr" className="flex-1 break-all font-mono text-xs">{recoveryKeyHex}</code>
           <VaultButton variant="outline" size="icon" onClick={copy} title={t("vault.tooltip.copyRecoveryKey")}><Copy size={14} /></VaultButton>
         </div>
-        {copied && <p className="text-[11px] text-[var(--color-primary)]">{t("common.description.copiedToClipboard")}</p>}
+        {copied && <p className="text-[11px] text-[var(--color-primary-text)]">{t("common.description.copiedToClipboard")}</p>}
         <div className="flex justify-end">
           <VaultButton onClick={() => dismissRecoveryKey()} data-testid="vault-recovery-key-saved">{t("vault.action.iVeSavedIt")}</VaultButton>
         </div>

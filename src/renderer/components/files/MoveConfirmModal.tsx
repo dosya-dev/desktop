@@ -73,7 +73,7 @@ export function MoveConfirmModal({
     <Modal onClose={onCancel}>
       <div className="flex items-start gap-3" role="alertdialog" aria-modal="true" aria-labelledby="move-confirm-title" aria-describedby="move-confirm-description">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-          <Move size={20} className="text-[var(--color-primary)]" />
+          <Move size={20} className="text-[var(--color-primary-text)]" />
         </div>
         <div className="min-w-0">
           <h3 id="move-confirm-title" className="text-lg font-semibold text-[var(--color-text)]">{t("common.heading.areYouSure")}</h3>

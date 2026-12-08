@@ -201,7 +201,7 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
                                   type="button"
                                   key={i}
                                   data-testid={`action-${item.id}-${i}`}
-                                  className="text-[11px] font-medium text-[var(--color-primary)] hover:underline"
+                                  className="text-[11px] font-medium text-[var(--color-primary-text)] hover:underline"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     if (a.handler === "dismiss") void dismiss(item.id).then(refresh).catch(() => {});

@@ -17,7 +17,14 @@ import type { MessageKey } from "../i18n/keys";
 export type DangerousAction =
   | { kind: "factory-reset" }
   | { kind: "launch-at-login" }
-  | { kind: "install-update"; version?: string };
+  | { kind: "install-update"; version?: string }
+  /**
+   * file:open about to hand a program, script, installer, shortcut or disk
+   * image to the OS (Strix #5, open-file-policy.ts). `fileName` is the
+   * CLEANED name - bidi and invisible characters already stripped - so the
+   * dialog shows the extension the OS will actually act on.
+   */
+  | { kind: "open-program"; fileName: string };
 
 export interface ConfirmPrompt {
   message: string;
@@ -28,7 +35,10 @@ export interface ConfirmPrompt {
 
 type Translate = (key: MessageKey, values?: Record<string, string>) => string;
 
-/** The dialog copy, all from strings the app already ships in every language. */
+/**
+ * The dialog copy. The first three use strings the app already ships in every
+ * language; open-program's are new and English-only until translated.
+ */
 export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt {
   const cancel = t("common.cancel");
   switch (action.kind) {
@@ -51,6 +61,12 @@ export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt 
           ? t("updater.message.dosyaVersionIsReadyToInstallRestartToUpdate", { version: action.version })
           : t("about.action.restartToUpdate"),
         buttons: [cancel, t("profile.action.installRestart")],
+      };
+    case "open-program":
+      return {
+        message: t("native.heading.openProgramFileName", { fileName: action.fileName }),
+        detail: t("native.description.thisFileCanRunAsAProgramOnYour"),
+        buttons: [cancel, t("native.action.openAnyway")],
       };
   }
 }

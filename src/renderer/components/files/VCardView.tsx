@@ -201,11 +201,11 @@ function FieldRow({ icon, type, value, href, external }: { icon: React.ReactNode
       <div className="min-w-0 flex-1">
         <p className="mb-0.5 text-[11px] capitalize leading-none text-[var(--color-text-muted)]">{typeLabel(t, type)}</p>
         {href
-          ? <a href={href} {...(external ? { target: "_blank", rel: "noreferrer" } : {})} className="break-all text-sm text-[var(--color-primary)] hover:underline">{value}</a>
+          ? <a href={href} {...(external ? { target: "_blank", rel: "noreferrer" } : {})} className="break-all text-sm text-[var(--color-primary-text)] hover:underline">{value}</a>
           : <p className="break-all text-sm">{value}</p>}
       </div>
       <button onClick={copy} title={t("common.copy")} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-0 transition-opacity hover:bg-[var(--color-bg-tertiary)] group-hover:opacity-100">
-        {copied ? <Check size={14} className="text-green-600" /> : <Copy size={14} className="text-[var(--color-text-muted)]" />}
+        {copied ? <Check size={14} className="text-[var(--brand-text)]" /> : <Copy size={14} className="text-[var(--color-text-muted)]" />}
       </button>
     </div>
   );

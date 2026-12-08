@@ -13,13 +13,131 @@
  */
 
 /**
- * The reconciler's valve, verbatim: deleting more than 5 files AND more than
- * half of what the pair tracks is far more likely to be a partial scan, an
- * incomplete snapshot or a vanished volume than a real decision. Tiny pairs
- * (10 tracked files or fewer) are exempt - there, deleting half is ordinary.
+ * The valve every deletion path asks: is this share of the tree too large to
+ * be a real decision rather than a partial scan, an incomplete snapshot or a
+ * vanished volume?
+ *
+ * Proportional and cumulative (Strix pentest 2026-12-01, F21). The old rule
+ * (more than 5 AND more than half of what the pair tracks, pairs of 10 or
+ * fewer exempt) was judged per cycle against the tree as the last cycle left
+ * it, so a listing that hid just under half every poll emptied a tree in a
+ * few polls (100 -> 55 -> 30 -> ... -> 0), and a pair of 10 files lost all of
+ * them to one empty listing with no question asked. Now:
+ *
+ *  - `recentDeleted` (what this pair already deleted locally inside the
+ *    rolling window, DeletionLedger below) counts towards the total, and is
+ *    added back to the tree size, so a run of sub-threshold cycles is judged
+ *    as the one loss it adds up to;
+ *  - half of the tree is enough (>=, not >);
+ *  - a small tree (10 or fewer) is protected too: losing more than half of
+ *    it is held once 3 or more files go (one or two files deleted on the
+ *    web stays an ordinary edit).
  */
-export function exceedsDeletionThreshold(deleteCount: number, storedCount: number): boolean {
-  return storedCount > 10 && deleteCount > 5 && deleteCount > storedCount * 0.5;
+export function exceedsDeletionThreshold(deleteCount: number, storedCount: number, recentDeleted = 0): boolean {
+  if (deleteCount <= 0) return false;
+  const total = deleteCount + Math.max(0, recentDeleted);
+  const tree = storedCount + Math.max(0, recentDeleted);
+  if (tree > 10) return total > 5 && total * 2 >= tree;
+  return total >= 3 && total * 2 > tree;
+}
+
+/** How long a local deletion counts towards the cumulative valve. */
+export const DELETION_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Local deletions this process made per pair, inside a rolling window, for
+ * the cumulative half of exceedsDeletionThreshold. Recorded when a server
+ * deletion actually removed a local file (not when one was planned, so a
+ * delete that keeps failing does not inflate the count). In memory: a
+ * restart forgets the window, which errs towards the per-cycle rule, never
+ * towards deleting more.
+ */
+export class DeletionLedger {
+  private byPair = new Map<string, { at: number; count: number }[]>();
+
+  /** Local deletions recorded for this pair within the window. */
+  recent(pairId: string, now: number = Date.now()): number {
+    const list = this.byPair.get(pairId);
+    if (!list) return 0;
+    const kept = list.filter((e) => now - e.at < DELETION_WINDOW_MS);
+    if (kept.length === 0) {
+      this.byPair.delete(pairId);
+      return 0;
+    }
+    if (kept.length !== list.length) this.byPair.set(pairId, kept);
+    let n = 0;
+    for (const e of kept) n += e.count;
+    return n;
+  }
+
+  record(pairId: string, count = 1, now: number = Date.now()): void {
+    if (count <= 0) return;
+    const list = this.byPair.get(pairId);
+    const last = list?.[list.length - 1];
+    // Coalesce a burst (one cycle's deletions) into one entry.
+    if (last && now - last.at < 60_000) last.count += count;
+    else if (list) list.push({ at: now, count });
+    else this.byPair.set(pairId, [{ at: now, count }]);
+  }
+
+  clear(pairId: string): void {
+    this.byPair.delete(pairId);
+  }
+
+  reset(): void {
+    this.byPair.clear();
+  }
+}
+
+/** The engine's one ledger of local deletions driven by the server. */
+export const localDeletionLedger = new DeletionLedger();
+
+/**
+ * Folders the server left out of a listing because they are locked, not
+ * because they were deleted (`withheld_folder_ids` on the snapshot's first
+ * page, Strix pentest 2026-12-01, F07). Keyed by workspace and listing root,
+ * which is exactly what one snapshot response describes; the latest response
+ * for that scope replaces the set (absent = nothing withheld).
+ */
+const withheldByScope = new Map<string, ReadonlySet<string>>();
+const scopeKey = (workspaceId: string, rootFolderId: string | null): string => `${workspaceId}\u0000${rootFolderId ?? ""}`;
+
+export function noteWithheldFolders(workspaceId: string, rootFolderId: string | null, ids: readonly string[] | null | undefined): void {
+  const key = scopeKey(workspaceId, rootFolderId);
+  const clean = (ids ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (clean.length === 0) withheldByScope.delete(key);
+  else withheldByScope.set(key, new Set(clean));
+}
+
+export function withheldFolders(workspaceId: string, rootFolderId: string | null): ReadonlySet<string> {
+  return withheldByScope.get(scopeKey(workspaceId, rootFolderId)) ?? new Set();
+}
+
+/**
+ * The local folder paths a withheld set covers, from the pair's tracked
+ * folders (remote id -> local path). `null` means the whole pair is withheld
+ * (its root is locked). Paths are compared through `keyOf` so the same
+ * case/normalization rules as the rest of the engine apply.
+ */
+export function withheldPaths(
+  withheld: ReadonlySet<string>,
+  rootFolderId: string | null,
+  folders: Iterable<{ remoteId: string; localPath: string }>,
+  keyOf: (relPath: string) => string,
+): { all: boolean; prefixes: string[] } {
+  if (withheld.size === 0) return { all: false, prefixes: [] };
+  if (rootFolderId !== null && withheld.has(rootFolderId)) return { all: true, prefixes: [] };
+  const prefixes: string[] = [];
+  for (const f of folders) if (withheld.has(f.remoteId)) prefixes.push(keyOf(f.localPath));
+  return { all: false, prefixes };
+}
+
+/** Whether a relative path sits at or under a withheld folder. */
+export function isUnderWithheld(relPath: string, w: { all: boolean; prefixes: readonly string[] }, keyOf: (relPath: string) => string): boolean {
+  if (w.all) return true;
+  if (w.prefixes.length === 0) return false;
+  const key = keyOf(relPath);
+  return w.prefixes.some((p) => key === p || key.startsWith(p + "/"));
 }
 
 export interface TrackedFileRef {
@@ -216,12 +334,12 @@ export async function heldStillMissing<T extends { remoteId: string; pathKey: st
 }
 
 /** Apply a small batch; hold a large one until the user decides. */
-export function deletionDecision(deletionCount: number, trackedCount: number): "apply" | "confirm" {
-  return exceedsDeletionThreshold(deletionCount, trackedCount) ? "confirm" : "apply";
+export function deletionDecision(deletionCount: number, trackedCount: number, recentDeleted = 0): "apply" | "confirm" {
+  return exceedsDeletionThreshold(deletionCount, trackedCount, recentDeleted) ? "confirm" : "apply";
 }
 
 /** Why a batch of deletions was withheld this cycle. */
-export type SuppressionReason = "scan-incomplete" | "over-threshold";
+export type SuppressionReason = "scan-incomplete" | "over-threshold" | "withheld";
 
 /**
  * What to tell the user when deletions were withheld.
@@ -235,6 +353,9 @@ export type SuppressionReason = "scan-incomplete" | "over-threshold";
  */
 export function deletionSuppressedNotice(count: number, reason: SuppressionReason): string {
   const files = `${count.toLocaleString()} file${count === 1 ? "" : "s"}`;
+  if (reason === "withheld") {
+    return `${files} were kept on this computer: their folder is locked on dosya.dev, so it is not synced right now. Nothing was removed.`;
+  }
   const because = reason === "scan-incomplete"
     ? "a folder on this device could not be read, so dosya cannot tell a deletion from a folder it simply cannot see"
     : "that is an unusually large share of this folder, which usually means a drive or folder went missing rather than someone deleting things";

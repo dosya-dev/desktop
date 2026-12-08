@@ -7,6 +7,7 @@ import {
   CHALLENGE_COOKIE,
   sessionCookieHeader,
   isSessionCookieName,
+  isApiSessionCookie,
   HOST_SESSION_COOKIE,
   LEGACY_SESSION_COOKIE,
 } from "./session-cookie.ts";
@@ -152,4 +153,40 @@ test("an empty or Max-Age=0 challenge cookie clears it", () => {
 test("no challenge cookie on the response means nothing to do", () => {
   assert.equal(parseChallengeCookieHeader({ "set-cookie": ["dosya_session=x; Path=/"] }), null);
   assert.equal(parseChallengeCookieHeader(undefined), null);
+});
+
+// Strix #17 (CWE-384): the cookies.on("changed") listener copied ANY cookie
+// named like the session onto the API origin. The framed ONLYOFFICE server
+// sets `dosya_session=ATTACKER; SameSite=None; Secure` for its own host, the
+// listener re-wrote it against apiBase, and the desktop was now signed in to
+// the attacker's account. Only the API host's own cookie may be re-written.
+test("isApiSessionCookie: a session cookie from another host is not the API's (fixation PoC shape)", () => {
+  // The PoC: set from the framed document server for its own host.
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: "docs.dosya.dev" }, API), false);
+  assert.equal(isApiSessionCookie({ name: HOST_SESSION_COOKIE, domain: "localhost" }, API), false);
+  // A look-alike host and a parent-domain toss are refused too.
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: "api.dosya.dev.evil.example" }, API), false);
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: ".dosya.dev" }, API), false);
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: "" }, API), false);
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE }, API), false);
+});
+
+test("isApiSessionCookie: the API host's own cookie still counts", () => {
+  assert.equal(isApiSessionCookie({ name: HOST_SESSION_COOKIE, domain: "api.dosya.dev" }, API), true);
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: ".api.dosya.dev" }, API), true);
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: "API.dosya.dev" }, API), true);
+  // Dev: http://localhost:4322 stores the cookie under "localhost".
+  assert.equal(isApiSessionCookie({ name: LEGACY_SESSION_COOKIE, domain: "localhost" }, "http://localhost:4322"), true);
+  // Name still matters.
+  assert.equal(isApiSessionCookie({ name: "theme", domain: "api.dosya.dev" }, API), false);
+  assert.equal(isApiSessionCookie({ name: HOST_SESSION_COOKIE, domain: "api.dosya.dev" }, "not a url"), false);
+});
+
+test("sessionCookieHeader with apiBase ignores another host's session cookie", () => {
+  const store = [
+    { name: LEGACY_SESSION_COOKIE, value: "attacker", domain: ".dosya.dev" },
+    { name: LEGACY_SESSION_COOKIE, value: "mine", domain: "api.dosya.dev" },
+  ];
+  assert.equal(sessionCookieHeader(store, API), "dosya_session=mine");
+  assert.equal(sessionCookieHeader([store[0]], API), null);
 });

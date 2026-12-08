@@ -190,7 +190,7 @@ const NO_BREADCRUMBS: { id: string; name: string }[] = [];
 const ROW_DROP_ACTIVE = "bg-[var(--color-primary)]/10 outline outline-2 -outline-offset-2 outline-[var(--color-primary)]";
 
 /** A breadcrumb segment while a drag-to-move hovers it. */
-const CRUMB_DROP_ACTIVE = "bg-[var(--color-primary)]/15 !text-[var(--color-primary)] ring-1 ring-[var(--color-primary)]";
+const CRUMB_DROP_ACTIVE = "bg-[var(--color-primary)]/15 !text-[var(--color-primary-text)] ring-1 ring-[var(--color-primary)]";
 
 /**
  * The inline position of a menu opened at the cursor, kept 224px (its width
@@ -1945,7 +1945,7 @@ export function FileBrowserPage() {
       {/* Drop overlay */}
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary)]/5">
-          <div className="flex flex-col items-center gap-2 text-[var(--color-primary)]">
+          <div className="flex flex-col items-center gap-2 text-[var(--color-primary-text)]">
             <Upload size={40} />
             <p className="text-sm font-semibold">{t("files.label.dropFilesOrFoldersToUpload")}</p>
             <p className="text-xs opacity-70">{uploadHover
@@ -2032,7 +2032,7 @@ export function FileBrowserPage() {
                           onClick={() => { setCrumbsOpen(false); navigateToFolder(c.id); }}
                           {...dropTargetProps(c.id, c.name)}
                           dir={ownDir}
-                          className={`block w-full truncate px-3 py-1.5 text-start text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] hover:text-[var(--color-text)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] focus-visible:text-[var(--color-text)] ${dropTarget === c.id ? "bg-[var(--color-primary)]/10 text-[var(--color-primary)] outline outline-1 -outline-offset-1 outline-[var(--color-primary)]" : ""}`}
+                          className={`block w-full truncate px-3 py-1.5 text-start text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] hover:text-[var(--color-text)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] focus-visible:text-[var(--color-text)] ${dropTarget === c.id ? "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)] outline outline-1 -outline-offset-1 outline-[var(--color-primary)]" : ""}`}
                           title={c.name}
                         >
                           {c.name}
@@ -2081,7 +2081,7 @@ export function FileBrowserPage() {
                 size={14}
                 aria-hidden
                 data-testid="files-search-spinner"
-                className="absolute inset-s-2.5 top-1/2 -translate-y-1/2 animate-spin text-[var(--color-primary)]"
+                className="absolute inset-s-2.5 top-1/2 -translate-y-1/2 animate-spin text-[var(--color-primary-text)]"
               />
             ) : (
               <Search
@@ -2655,7 +2655,7 @@ export function FileBrowserPage() {
                               <span
                                 title={file.name}
                                 dir={ownDir}
-                                className="relative z-[2] truncate hover:text-[var(--color-primary)] hover:underline"
+                                className="relative z-[2] truncate hover:text-[var(--color-primary-text)] hover:underline"
                                 onClick={(e) => { e.stopPropagation(); openFileWithLockCheck(file, "view"); }}
                               >
                                 {file.name}
@@ -2673,7 +2673,7 @@ export function FileBrowserPage() {
                                 <span title={hiddenTitle(file.hidden_mode)} className="inline-flex shrink-0"><EyeOff size={12} className="text-[var(--color-text-muted)]" /></span>
                               )}
                               {file.share_count > 0 && (
-                                <Share2 size={12} className="shrink-0 text-[var(--color-primary)]" />
+                                <Share2 size={12} className="shrink-0 text-[var(--color-primary-text)]" />
                               )}
                             </div>
                           </td>
@@ -3589,7 +3589,7 @@ function FileCard({
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the ItemOpen control inside is the keyboard and screen reader path
     <div
       className={`group relative aspect-[3/2] cursor-pointer overflow-hidden rounded-xl transition-[box-shadow,translate] hover:-translate-y-px hover:shadow-lg ${
-        active ? "ring-2 ring-green-500" : selected ? "ring-2 ring-[var(--color-primary)]" : "ring-1 ring-black/10"
+        active ? "ring-2 ring-[var(--color-active-ring)]" : selected ? "ring-2 ring-[var(--color-primary)]" : "ring-1 ring-black/10"
       }`}
       id={`file-${file.id}`}
       {...dnd}

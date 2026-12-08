@@ -47,9 +47,18 @@ interface Sink {
   path: string;
   written: number;
   limit: number;
+  /** The size the sender announced; 0 when it announced none (or nothing usable). */
+  declared: number;
 }
 
 const sinks = new Map<string, Sink>();
+/**
+ * Opens past the limit check that have not reached `sinks.set` yet - they sit
+ * on the save dialog, an unbounded wait on a human. Counted against
+ * MAX_OPEN_SINKS so concurrent file-start frames cannot all pass the check
+ * (Strix 2026-12-01, F50; same as `pendingOpens` in vault-save.ts).
+ */
+let pendingOpens = 0;
 
 /** How many receive sinks are open. Lets the quit/crash paths be asserted. */
 export function openSinkCount(): number {
@@ -76,24 +85,29 @@ export async function openSink(
   }
   const declared = typeof size === "number" && Number.isFinite(size) && size >= 0 ? size : 0;
   if (declared > MAX_FILE_BYTES) throw new Error(t("lan-transfer.error.fileTooLarge"));
-  if (sinks.size >= MAX_OPEN_SINKS) throw new Error(t("lan-transfer.error.tooManyTransfersInProgress"));
+  if (sinks.size + pendingOpens >= MAX_OPEN_SINKS) throw new Error(t("lan-transfer.error.tooManyTransfersInProgress"));
+  pendingOpens++;
+  try {
+    // Reduce to a leaf name, then strip anything that could still steer a path.
+    const safeName = basename(name).replace(/[/\\]/g, "_").replace(/^\.+/, "") || "received-file";
 
-  // Reduce to a leaf name, then strip anything that could still steer a path.
-  const safeName = basename(name).replace(/[/\\]/g, "_").replace(/^\.+/, "") || "received-file";
+    const { canceled, filePath } = await deps.showSaveDialog({
+      title: t("lan-transfer.window.saveFileFromTheOtherDevice"),
+      defaultPath: join(deps.downloadsDir(), safeName),
+    });
+    if (canceled || !filePath) return { ok: false };
 
-  const { canceled, filePath } = await deps.showSaveDialog({
-    title: t("lan-transfer.window.saveFileFromTheOtherDevice"),
-    defaultPath: join(deps.downloadsDir(), safeName),
-  });
-  if (canceled || !filePath) return { ok: false };
-
-  const handle = await fsOpen(longPath(filePath), "w");
-  const id = randomUUID();
-  // The limit is the declared size where there is one: a sender that keeps
-  // streaming past what it announced is stopped by the write path too, not
-  // only by the renderer's own accounting.
-  sinks.set(id, { handle, path: filePath, written: 0, limit: declared || MAX_FILE_BYTES });
-  return { ok: true, id };
+    const handle = await fsOpen(longPath(filePath), "w");
+    const id = randomUUID();
+    // The limit is the declared size where there is one: a sender that keeps
+    // streaming past what it announced is stopped by the write path too, not
+    // only by the renderer's own accounting.
+    sinks.set(id, { handle, path: filePath, written: 0, limit: declared || MAX_FILE_BYTES, declared });
+    return { ok: true, id };
+  } finally {
+    // Released on every path, or the reservation leaks and tightens the limit.
+    pendingOpens--;
+  }
 }
 
 export async function writeSink(id: unknown, bytes: unknown): Promise<void> {
@@ -133,6 +147,13 @@ export async function writeSink(id: unknown, bytes: unknown): Promise<void> {
 
 export async function closeSink(id: unknown): Promise<{ path: string }> {
   const sink = requireSink(id);
+  // Short of what the sender announced: the file is not complete, whatever
+  // the peer's file-end says. Remove it rather than keep a truncated file
+  // under the name the user chose (F50; the renderer checks this too).
+  if (sink.declared > 0 && sink.written !== sink.declared) {
+    await destroySink(id as string, true);
+    throw new Error(t("lan-transfer.error.theConnectionClosedMidTransfer"));
+  }
   try {
     await sink.handle.close();
   } finally {

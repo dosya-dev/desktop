@@ -47,7 +47,7 @@ function Switch({ checked, label, disabled, onClick }: { checked: boolean; label
       disabled={disabled}
       onClick={onClick}
       className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-        checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"
+        checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"
       }`}
     >
       <div

@@ -86,15 +86,33 @@
   /* ── Desktop --color-* aliases (map onto the tokens above) ──────── */
   --color-bg: var(--background);
   --color-bg-secondary: var(--secondary);
-  --color-bg-tertiary: color-mix(in oklab, var(--secondary), var(--foreground) 8%);
+  /* Pressed / selected fill, one step deeper than bg-secondary. 5% (was 8%) so
+     secondary and muted text on it still read at 4.5:1. */
+  --color-bg-tertiary: color-mix(in oklab, var(--secondary), var(--foreground) 5%);
   --color-border: var(--border);
+  /* The edge of a field (input, select, textarea) and the track of an off toggle.
+     These are component boundaries, so WCAG 1.4.11 asks for 3:1 against the
+     surface; --color-border stays a quiet hairline because dividers are
+     decoration. Per-theme values come from apps/web (--input-border). */
+  --color-input-border: var(--input-border);
   --color-text: var(--foreground);
-  --color-text-secondary: var(--muted-foreground);
-  --color-text-muted: color-mix(in oklab, var(--muted-foreground) 62%, var(--background));
+  /* 12% toward the ink: the web muted-foreground sits just above 4.5:1 on the
+     page, which leaves nothing for text on the pressed bg-tertiary fill. */
+  --color-text-secondary: color-mix(in oklab, var(--muted-foreground), var(--foreground) 12%);
+  /* Metadata, placeholders, timestamps. It was a 62% mix toward the background,
+     which measured 2.4-3.8:1. Every theme's --muted-foreground is already tuned to
+     sit just above 4.5:1 on the page and on bg-secondary, so in light mode any
+     mix toward the page drops below AA: muted text is secondary text. Dark mode
+     has headroom and keeps a lighter mix (see .dark below). */
+  --color-text-muted: var(--color-text-secondary);
   /* Strong ease-out for UI motion. The built-in `ease-out` is too weak to read
      as deliberate at these durations. */
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --color-primary: var(--primary);
+  /* Primary drawn as text or a thin icon (links, ghost buttons, active labels).
+     The same as the fill in every theme but Amber light, whose gold fill is
+     3:1 (enough for a fill) and whose text needs a darker bronze for 4.5:1. */
+  --color-primary-text: var(--primary-text, var(--primary));
   /* The label that goes ON --color-primary. It exists because the primary fill is no
      longer green: it is graphite in light and paper in dark, so a hardcoded `text-white`
      button renders white-on-white as soon as the user switches theme. */
@@ -105,7 +123,17 @@
   /* Non-fatal conditions - deliberately distinct from danger so a degraded
      watcher or a skipped file doesn't read as a failure. Derived rather than a
      fixed hue so it tracks whichever theme is active. */
-  --color-warning: oklch(0.72 0.16 75);
+  /* Light mode: the same amber hue, darkened until it reads as text. The old
+     oklch(0.72 0.16 75) was 2.3:1 on the page; this is >= 4.5:1 on bg and
+     bg-secondary in every light theme. Dark mode keeps 0.72 (see .dark). */
+  --color-warning: oklch(0.49 0.16 75);
+  /* Ring for the keyboard-active tile or row in the file grid. Green-500 was
+     2.0-2.2:1 on light pages; the brand text green is >= 4.5:1. Dark keeps
+     green-500, which is 8:1 there. */
+  --color-active-ring: var(--brand-text);
+  /* Ink for error banners on bg-red-50. text-red-600 was 4.36:1 there; red-700
+     is 5.9:1. */
+  --color-danger-banner-ink: oklch(50.5% 0.213 27.518);
 
   --sidebar-width: 260px;
   --titlebar-height: 52px;
@@ -136,7 +164,7 @@
   --brand-text: #15803d;
   --destructive-foreground: #ffffff;
   --input: #e4e4e4;
-  --ring: #a1a1a1;
+  --ring: #8c8c8c;
   --sidebar: #f3f3f3;
   --sidebar-foreground: #181818;
   --radius: 0.625rem;
@@ -149,7 +177,7 @@
   --sidebar-accent: #f4f4f4;
   --sidebar-accent-foreground: #181818;
   --sidebar-border: #e4e4e4;
-  --sidebar-ring: #a1a1a1;
+  --sidebar-ring: #8c8c8c;
   --chart-1: #22c55e;
   --tone-yes-bg: oklch(96.2% 0.044 156.743);
   --tone-yes-ink: oklch(44.8% 0.119 151.328);
@@ -161,6 +189,7 @@
   --tone-note-ink: oklch(42.4% 0.199 265.638);
   --warning: #c2410c;
   --warning-foreground: #ffffff;
+  --input-border: #8c8c8c;
 
 }
 
@@ -212,6 +241,10 @@
 }
 
 .dark {
+  /* Desktop-only aliases that differ by mode (see :root). */
+  --color-text-muted: color-mix(in oklab, var(--color-text-secondary) 90%, var(--background));
+  --color-warning: oklch(0.72 0.16 75);
+  --color-active-ring: oklch(72.3% 0.219 149.579);
   --background: #131313;
   --foreground: #ededed;
   --primary: #fafafa;
@@ -259,6 +292,7 @@
   --tone-note-ink: oklch(70.7% 0.165 254.624);
   --warning: #fb923c;
   --warning-foreground: #181818;
+  --input-border: #717171;
 
 }
 
@@ -267,35 +301,47 @@
   --background: oklch(1 0 0); --foreground: oklch(0.21 0 0);
   --primary: oklch(0.24 0 0); --secondary: oklch(0.96 0 0);
   --muted-foreground: oklch(0.52 0 0); --border: oklch(0.90 0 0);
+  --primary-foreground: oklch(0.99 0 0); --input-border: oklch(0.63 0 0);
 }
 [data-theme="mono"].dark {
   --background: oklch(0.14 0 0); --foreground: oklch(0.96 0 0);
   --primary: oklch(0.92 0 0); --secondary: oklch(0.26 0 0);
   --muted-foreground: oklch(0.71 0 0); --border: oklch(0.28 0 0);
+  --primary-foreground: oklch(0.20 0 0); --input-border: oklch(0.54 0 0);
 }
 
 /* ── Claude ──────────────────────────────────────────────────────── */
 [data-theme="claude"] {
   --background: oklch(0.98 0.01 84); --foreground: oklch(0.34 0.02 62);
   --primary: oklch(0.56 0.13 43); --secondary: oklch(0.92 0.02 83);
-  --muted-foreground: oklch(0.55 0.02 62); --border: oklch(0.88 0.02 78);
+  --muted-foreground: oklch(0.48 0.02 62); --border: oklch(0.88 0.02 78);
+  --primary-foreground: oklch(0.98 0.01 84); --input-border: oklch(0.60 0.02 78);
+  /* Primary as text: darker than the fill so it reads at 4.5:1 on every surface. */
+  --primary-text: oklch(0.48 0.13 43);
 }
 [data-theme="claude"].dark {
   --background: oklch(0.22 0.01 61); --foreground: oklch(0.94 0.01 84);
-  --primary: oklch(0.64 0.13 44); --secondary: oklch(0.31 0.01 61);
+  --primary: oklch(0.65 0.13 44); --secondary: oklch(0.31 0.01 61);
   --muted-foreground: oklch(0.74 0.01 78); --border: oklch(0.34 0.01 61);
+  --primary-foreground: oklch(0.20 0.01 61); --input-border: oklch(0.58 0.01 61);
+  --primary-text: oklch(0.73 0.13 44);
 }
 
 /* ── Amber ───────────────────────────────────────────────────────── */
 [data-theme="amber"] {
   --background: oklch(0.99 0.01 90); --foreground: oklch(0.28 0.02 82);
-  --primary: oklch(0.77 0.16 78); --secondary: oklch(0.95 0.02 90);
-  --muted-foreground: oklch(0.55 0.02 82); --border: oklch(0.90 0.02 88);
+  --primary: oklch(0.66 0.16 78); --secondary: oklch(0.95 0.02 90);
+  --muted-foreground: oklch(0.52 0.02 82); --border: oklch(0.90 0.02 88);
+  --primary-foreground: oklch(0.28 0.05 78); --input-border: oklch(0.63 0.02 88);
+  /* Text and thin icons: the gold fill is 3:1, text needs 4.5:1. */
+  --primary-text: oklch(0.49 0.16 78);
 }
 [data-theme="amber"].dark {
   --background: oklch(0.16 0.01 84); --foreground: oklch(0.95 0.01 90);
   --primary: oklch(0.79 0.16 78); --secondary: oklch(0.27 0.01 84);
   --muted-foreground: oklch(0.71 0.02 88); --border: oklch(0.29 0.01 84);
+  --primary-foreground: oklch(0.22 0.04 78); --input-border: oklch(0.55 0.01 84);
+  --primary-text: oklch(0.79 0.16 78);
 }
 
 /* ── Ocean ───────────────────────────────────────────────────────── */
@@ -303,47 +349,76 @@
   --background: oklch(0.98 0.01 240); --foreground: oklch(0.28 0.03 255);
   --primary: oklch(0.55 0.17 255); --secondary: oklch(0.94 0.02 240);
   --muted-foreground: oklch(0.52 0.03 255); --border: oklch(0.89 0.02 244);
+  --primary-foreground: oklch(0.98 0.01 240); --input-border: oklch(0.62 0.02 244);
+  /* Primary as text: darker than the fill so it reads at 4.5:1 on every surface. */
+  --primary-text: oklch(0.50 0.17 255);
 }
 [data-theme="ocean"].dark {
   --background: oklch(0.15 0.02 252); --foreground: oklch(0.94 0.01 240);
   --primary: oklch(0.65 0.16 253); --secondary: oklch(0.26 0.02 252);
   --muted-foreground: oklch(0.70 0.02 244); --border: oklch(0.29 0.02 252);
+  --primary-foreground: oklch(0.14 0.02 252); --input-border: oklch(0.54 0.02 252);
+  --primary-text: oklch(0.69 0.16 253);
 }
 
 /* ── Bubblegum ───────────────────────────────────────────────────── */
 [data-theme="bubblegum"] {
   --background: oklch(0.98 0.01 340); --foreground: oklch(0.34 0.03 350);
-  --primary: oklch(0.62 0.18 350); --secondary: oklch(0.94 0.03 340);
-  --muted-foreground: oklch(0.55 0.03 350); --border: oklch(0.90 0.03 344);
+  --primary: oklch(0.57 0.18 350); --secondary: oklch(0.94 0.03 340);
+  --muted-foreground: oklch(0.51 0.03 350); --border: oklch(0.90 0.03 344);
+  --primary-foreground: oklch(0.99 0.01 340); --input-border: oklch(0.62 0.03 344);
+  /* Primary as text: darker than the fill so it reads at 4.5:1 on every surface. */
+  --primary-text: oklch(0.50 0.18 350);
 }
 [data-theme="bubblegum"].dark {
   --background: oklch(0.19 0.02 348); --foreground: oklch(0.95 0.01 340);
   --primary: oklch(0.72 0.16 350); --secondary: oklch(0.29 0.02 348);
   --muted-foreground: oklch(0.72 0.02 344); --border: oklch(0.32 0.02 348);
+  --primary-foreground: oklch(0.18 0.02 348); --input-border: oklch(0.57 0.02 348);
+  --primary-text: oklch(0.72 0.16 350);
 }
 
 /* ── Vercel ──────────────────────────────────────────────────────── */
 [data-theme="vercel"] {
   --background: oklch(1 0 0); --foreground: oklch(0.15 0 0);
   --primary: oklch(0.15 0 0); --secondary: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.56 0 0); --border: oklch(0.92 0 0);
+  --muted-foreground: oklch(0.54 0 0); --border: oklch(0.92 0 0);
+  --primary-foreground: oklch(0.99 0 0); --input-border: oklch(0.64 0 0);
 }
 [data-theme="vercel"].dark {
   --background: oklch(0.145 0 0); --foreground: oklch(0.99 0 0);
   --primary: oklch(0.99 0 0); --secondary: oklch(0.24 0 0);
   --muted-foreground: oklch(0.68 0 0); --border: oklch(0.26 0 0);
+  --primary-foreground: oklch(0.15 0 0); --input-border: oklch(0.53 0 0);
 }
 
 /* ── Neo-Brutalism (hard black/white borders) ────────────────────── */
 [data-theme="neo-brutal"] {
   --background: oklch(0.96 0 0); --foreground: oklch(0 0 0);
-  --primary: oklch(0.65 0.24 25); --secondary: oklch(0.85 0.16 95);
+  --primary: oklch(0.55 0.24 25); --secondary: oklch(0.85 0.16 95);
   --muted-foreground: oklch(0.35 0 0); --border: oklch(0 0 0);
+  --primary-foreground: oklch(1 0 0); --input-border: oklch(0 0 0);
+  /* Warning text also sits on the yellow bg-secondary here: one step darker. */
+  --color-warning: oklch(0.42 0.16 75);
+  /* Primary as text. Darker than web's because desktop also draws it on the
+     yellow bg-secondary, where red text needs this much depth for 4.5:1. */
+  --primary-text: oklch(0.39 0.24 25);
+  /* Mirrors apps/web: the root green text is 4.47:1 on this grey page. */
+  --brand-text: oklch(0.51 0.14 150);
 }
 [data-theme="neo-brutal"].dark {
   --background: oklch(0.16 0 0); --foreground: oklch(1 0 0);
-  --primary: oklch(0.70 0.23 25); --secondary: oklch(0.80 0.16 95);
+  --primary: oklch(0.70 0.23 25); --secondary: oklch(0.27 0 0);
   --muted-foreground: oklch(0.72 0 0); --border: oklch(1 0 0);
+  --primary-foreground: oklch(0 0 0); --input-border: oklch(1 0 0);
+  /* Desktop draws ordinary light text on bg-secondary (hover rows, panels), and
+     light text on the web theme's yellow secondary is 1.3:1. So in dark the
+     secondary surface is the theme's own dark grey (its --muted); the yellow
+     stays in light mode, where the ink is black. Deliberately differs from
+     apps/web, which pairs its yellow secondary with black text. */
+  --color-warning: oklch(0.72 0.16 75);
+  --primary-text: oklch(0.76 0.23 25);
+  --brand-text: #22c55e;
 }
 
 /* ── Font families ───────────────────────────────────────────────── */
@@ -382,6 +457,20 @@ body {
   user-select: none;
 }
 
+/* ── Field edges (WCAG 1.4.11) ────────────────────────────────────
+   Most forms set an inline `borderColor: var(--color-border)` on their fields,
+   the quiet divider hairline (1.2:1). Unlayered and !important because an inline
+   style beats any class: at rest the edge becomes the 3:1 input-border, and on
+   focus it becomes the primary, which the inline style used to swallow, so the
+   fields' own focus:border-[var(--color-primary)] never showed. Fields that pick
+   another colour on purpose (an error state, a transparent well) don't match. */
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), select, textarea):is([style*="border-color: var(--color-border)"], [class~="border-[var(--color-border)]"]) {
+  border-color: var(--color-input-border) !important;
+}
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), select, textarea):is([style*="border-color: var(--color-border)"], [class~="border-[var(--color-border)]"]):focus {
+  border-color: var(--color-primary) !important;
+}
+
 /* ── Grid background ─────────────────────────────────────────────── */
 
 .bg-grid {
@@ -397,6 +486,11 @@ body {
 }
 
 .titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Controls on the public screens sit over the drag strip and must stay clickable. */
+.public-frame :is(button, a, input, select, textarea, label, [role="button"], [tabindex]) {
   -webkit-app-region: no-drag;
 }
 
@@ -539,7 +633,7 @@ body {
   vertical-align: -1px;
 }
 .md-preview a {
-  color: var(--color-primary);
+  color: var(--color-primary-text);
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--color-primary) 40%, transparent);
   text-underline-offset: 2px;

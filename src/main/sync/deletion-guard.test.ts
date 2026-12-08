@@ -2,6 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   exceedsDeletionThreshold,
+  DeletionLedger,
+  DELETION_WINDOW_MS,
+  noteWithheldFolders,
+  withheldFolders,
+  withheldPaths,
+  isUnderWithheld,
   collectLocalDeletions,
   deletionDecision,
   removeLocalFile,
@@ -20,13 +26,79 @@ import {
 // valve (>5 and >50% of tracked files) is now shared, and a batch over it is
 // HELD for the user instead of applied.
 
-test("the deletion threshold is the reconciler's: more than 5 AND more than half of tracked, with a floor", () => {
+test("the deletion threshold: more than 5 AND at least half of tracked on a larger pair", () => {
   assert.equal(exceedsDeletionThreshold(12, 20), true);
+  assert.equal(exceedsDeletionThreshold(10, 20), true);   // exactly half is held now (F21: >= not >)
   assert.equal(exceedsDeletionThreshold(3, 20), false);   // few
-  assert.equal(exceedsDeletionThreshold(6, 20), false);   // >5 but not >50%
-  assert.equal(exceedsDeletionThreshold(6, 8), false);    // tiny pair: below the floor of 10 tracked
+  assert.equal(exceedsDeletionThreshold(6, 20), false);   // >5 but under half
   assert.equal(exceedsDeletionThreshold(11, 11), true);
   assert.equal(exceedsDeletionThreshold(0, 0), false);
+  assert.equal(exceedsDeletionThreshold(0, 20, 15), false); // nothing to delete this time
+});
+
+// Strix pentest 2026-12-01, F21: pairs of ten files or fewer were exempt, so
+// one empty listing deleted all of them.
+test("small pairs are protected: more than half once 3 or more files go", () => {
+  assert.equal(exceedsDeletionThreshold(10, 10), true);
+  assert.equal(exceedsDeletionThreshold(6, 8), true);
+  assert.equal(exceedsDeletionThreshold(3, 3), true);
+  assert.equal(exceedsDeletionThreshold(2, 2), false); // one or two files is an ordinary edit
+  assert.equal(exceedsDeletionThreshold(3, 4), true);
+  assert.equal(exceedsDeletionThreshold(1, 1), false);  // one file deleted on the web is ordinary
+  assert.equal(exceedsDeletionThreshold(2, 3), false);
+  assert.equal(exceedsDeletionThreshold(5, 10), false);
+});
+
+// F21: the valve was per cycle against a shrinking denominator, so hiding 45%
+// every poll emptied a 60-file tree in eight polls without one question.
+test("cumulative: recent local deletions count towards the total and the tree size", () => {
+  // Poll 2 of the PoC: 27 of 60 already gone, 15 more of the 33 left.
+  assert.equal(exceedsDeletionThreshold(15, 33), false);
+  assert.equal(exceedsDeletionThreshold(15, 33, 27), true);
+  // Replay the PoC: never more than the valve allows, and the tree survives.
+  let tracked = 60;
+  let recent = 0;
+  for (let poll = 0; poll < 8; poll++) {
+    const hide = Math.ceil(tracked * 0.45);
+    if (exceedsDeletionThreshold(hide, tracked, recent)) continue;
+    tracked -= hide;
+    recent += hide;
+  }
+  assert.ok(tracked >= 30, `the tree kept ${tracked} of 60 files`);
+});
+
+test("the ledger counts within the window and forgets after it", () => {
+  const ledger = new DeletionLedger();
+  const t0 = 1_000_000;
+  ledger.record("p", 5, t0);
+  ledger.record("p", 3, t0 + 10_000);             // same burst
+  ledger.record("p", 2, t0 + 2 * 60 * 60 * 1000);  // a later cycle
+  assert.equal(ledger.recent("p", t0 + 3 * 60 * 60 * 1000), 10);
+  assert.equal(ledger.recent("other", t0), 0);
+  assert.equal(ledger.recent("p", t0 + DELETION_WINDOW_MS + 60_000), 2);
+  assert.equal(ledger.recent("p", t0 + 2 * 60 * 60 * 1000 + DELETION_WINDOW_MS), 0);
+  ledger.record("p", 0, t0);
+  assert.equal(ledger.recent("p", t0), 0);
+});
+
+// Strix pentest 2026-12-01, F07: locked folders arrive by id.
+test("withheld folders map to local paths, case-folded, and a locked root covers everything", () => {
+  noteWithheldFolders("ws", "root", ["fld_a"]);
+  assert.deepEqual([...withheldFolders("ws", "root")], ["fld_a"]);
+  assert.equal(withheldFolders("ws", null).size, 0); // another scope
+  const fold = (p: string) => p.toLowerCase();
+  const w = withheldPaths(withheldFolders("ws", "root"), "root",
+    [{ remoteId: "fld_a", localPath: "Shared" }, { remoteId: "fld_b", localPath: "Other" }], fold);
+  assert.equal(isUnderWithheld("shared/x.txt", w, fold), true);
+  assert.equal(isUnderWithheld("Shared/sub/y.txt", w, fold), true);
+  assert.equal(isUnderWithheld("Shared", w, fold), true);
+  assert.equal(isUnderWithheld("SharedX/y.txt", w, fold), false);
+  assert.equal(isUnderWithheld("Other/z.txt", w, fold), false);
+  assert.equal(withheldPaths(new Set(["root"]), "root", [], fold).all, true);
+  noteWithheldFolders("ws", "root", null);
+  assert.equal(withheldFolders("ws", "root").size, 0);
+  noteWithheldFolders("ws", "root", []);
+  assert.equal(withheldFolders("ws", "root").size, 0);
 });
 
 test("a watcher batch's deletions are collected across unlink and unlinkDir, deduped, with the folders to drop", () => {
@@ -55,6 +127,7 @@ test("a batch over the threshold is held for confirmation; a small one is applie
   assert.equal(deletionDecision(12, 20), "confirm");
   assert.equal(deletionDecision(3, 20), "apply");
   assert.equal(deletionDecision(0, 20), "apply");
+  assert.equal(deletionDecision(5, 20, 10), "confirm"); // cumulative
 });
 
 test("delete-local goes to the OS trash first and falls back to the sync root's trash, never an unlink", async () => {

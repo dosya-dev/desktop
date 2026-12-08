@@ -11,7 +11,7 @@ function run(input: string, kind: MdFormat): string {
   let doc: string;
   if (input.includes("|")) {
     from = to = input.indexOf("|");
-    doc = input.replace("|", "");
+    doc = input.slice(0, from) + input.slice(from + 1);
   } else {
     from = input.indexOf("«");
     to = input.indexOf("»") - 1;

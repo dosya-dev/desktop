@@ -9,14 +9,18 @@ import { startMockServer } from "../helpers/mock-api";
  * exercised by packages/e2ee-*'s harness on a real workerd, not here.
  */
 test.describe("vault (default mock: no identity)", () => {
-  test("is reachable from the sidebar and offers Setup", async ({ appPage: page }) => {
+  test("is reachable from the sidebar, explains itself, then offers Setup", async ({ appPage: page }) => {
     await page.getByTestId("nav-vault").click();
     await expect.poll(() => page.url()).toContain("/vault");
+    await expect(page.getByTestId("vault-intro")).toBeVisible();
+    await expect(page.getByTestId("vault-setup")).toHaveCount(0);
+    await page.getByTestId("vault-intro-continue").click();
     await expect(page.getByTestId("vault-setup")).toBeVisible();
     await expect(page.getByTestId("vault-unlock")).toHaveCount(0);
   });
 
   test("Setup refuses until the passphrases match", async ({ appPage: page }) => {
+    await page.evaluate(() => localStorage.setItem("dosya.vault.introSeen:ws_test_1", "1"));
     await navigateTo(page, "/vault");
     await page.locator("#vault-setup-pass").fill("correct horse battery");
     await page.locator("#vault-setup-confirm").fill("correct horse batery");
@@ -36,6 +40,9 @@ test.describe("vault (identity present)", () => {
       const page = await app.firstWindow();
       await page.waitForFunction(() => window.location.hash.includes("/dashboard"), { timeout: 15_000 });
       await navigateTo(page, "/vault");
+      // A workspace new to this device explains Vault first, then unlocks.
+      await expect(page.getByTestId("vault-intro-continue")).toHaveText("Unlock");
+      await page.getByTestId("vault-intro-continue").click();
       await expect(page.getByTestId("vault-unlock")).toBeVisible();
       await expect(page.getByTestId("vault-setup")).toHaveCount(0);
 

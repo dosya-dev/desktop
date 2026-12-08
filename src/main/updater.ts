@@ -9,6 +9,8 @@ import { markQuitting } from "./quit-state";
 import { tMain as t } from "./i18n";
 import { confirmDangerousAction } from "./confirm-action";
 import { currentDistribution, isStoreManaged, storeUpdatesUrl, type Distribution } from "./distribution";
+import { UPDATE_PUBLIC_KEY_SPKI_B64 } from "./update-public-key";
+import { updateSignatureRequired, verifyDownloadedUpdate } from "./update-signature";
 
 export type UpdateStatus =
   | { state: "idle" }
@@ -358,8 +360,21 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
     nativeUpdater.on("before-quit-for-update", onQuitForUpdate);
   }
 
+  // Strix #2: on Windows/Linux, once a public key is compiled in, a
+  // downloaded update installs only after its Ed25519 signature checks out
+  // against the file actually downloaded (update-signature.ts) - the feed's
+  // own SHA-512 proves transport, not authorship. Until then install-on-quit
+  // stays OFF, so nothing can slip in between "downloaded" and "verified";
+  // it is switched on per verified download below.
+  const mustVerify = updateSignatureRequired(process.platform, UPDATE_PUBLIC_KEY_SPKI_B64);
+  if (!mustVerify && process.platform !== "darwin") {
+    console.warn("[updater] update signature verification is not configured (update-public-key.ts is empty)");
+  }
+  /** The version whose download passed verification; installNow refuses anything else. */
+  let verifiedVersion: string | null = null;
+
   autoUpdater.autoDownload = !isCrashLoop;
-  autoUpdater.autoInstallOnAppQuit = !isCrashLoop;
+  autoUpdater.autoInstallOnAppQuit = !isCrashLoop && !mustVerify;
 
   autoUpdater.on("checking-for-update", () => {
     broadcastStatus({ state: "checking" });
@@ -367,6 +382,11 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
 
   autoUpdater.on("update-available", (info: any) => {
     console.log("[updater] Update available:", info.version);
+    // A new download replaces the file a previous verification was about.
+    if (mustVerify) {
+      verifiedVersion = null;
+      autoUpdater.autoInstallOnAppQuit = false;
+    }
     broadcastStatus({ state: "downloading", percent: 0 });
   });
 
@@ -378,8 +398,36 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
     broadcastStatus({ state: "downloading", percent: Math.round(progress.percent) });
   });
 
-  autoUpdater.on("update-downloaded", (info: any) => {
+  autoUpdater.on("update-downloaded", async (info: any) => {
     const filePath: string | undefined = info.downloadedFile;
+    if (mustVerify) {
+      // Synchronously, before the first await: a quit hook left armed by an
+      // earlier verified download must not install THIS file unverified.
+      verifiedVersion = null;
+      autoUpdater.autoInstallOnAppQuit = false;
+      const verdict = await verifyDownloadedUpdate({
+        publicKeySpkiB64: UPDATE_PUBLIC_KEY_SPKI_B64,
+        platform: process.platform,
+        version: info.version,
+        filePath,
+        signatureB64: info.dosyaSignature,
+      });
+      if (!verdict.ok) {
+        // Never offered, never installed on quit (autoInstallOnAppQuit is
+        // still false). The next check downloads it again and re-verifies.
+        console.error(`[updater] refusing update ${info.version}: signature ${verdict.reason}`);
+        broadcastStatus({ state: "error", message: t("updater.error.checkFailed") });
+        return;
+      }
+      verifiedVersion = info.version;
+      if (!isCrashLoop) {
+        autoUpdater.autoInstallOnAppQuit = true;
+        // electron-updater registers its quit hook right after this event,
+        // and only while autoInstallOnAppQuit is true - which it was not.
+        // Register it now that the download is verified.
+        (autoUpdater as unknown as { addQuitHandler?: () => void }).addQuitHandler?.();
+      }
+    }
     broadcastStatus({ state: "ready", version: info.version, filePath });
 
     const isLinux = process.platform === "linux";
@@ -407,7 +455,11 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
     broadcastStatus({ state: "error", message: err.message });
   });
 
-  installNow = () =>
+  installNow = () => {
+    if (mustVerify && (verifiedVersion === null || updateStatus.state !== "ready" || updateStatus.version !== verifiedVersion)) {
+      console.error("[updater] install refused: no verified update is ready");
+      return;
+    }
     installDownloadedUpdate(process.platform, {
       announceInstalling,
       markQuitting,
@@ -425,4 +477,5 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
         if (st.state === "ready" && st.filePath) shell.showItemInFolder(st.filePath);
       },
     });
+  };
 }

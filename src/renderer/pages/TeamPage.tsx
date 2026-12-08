@@ -66,13 +66,18 @@ interface WorkspaceRole {
 }
 
 const CUSTOM_ROLE_COLOR = "#8b5cf6";
+/** The violet as text: 20% toward the ink, so >= 4.5:1 on light and dark surfaces (the raw violet is 4.2:1 on white). */
+const CUSTOM_ROLE_TEXT = "color-mix(in oklab, #8b5cf6, var(--color-text) 20%)";
 
 /** Built-in role ids to their catalog names; custom role names are shown as the server sends them. */
 const ROLE_LABELS: Record<string, { label: MessageKey; color: string; icon: React.ReactNode }> = {
-  role_owner: { label: "common.label.owner", color: "#22c55e", icon: <Crown size={12} /> },
-  role_admin: { label: "common.label.admin", color: "#3b82f6", icon: <Shield size={12} /> },
-  role_member: { label: "common.label.member", color: "#6b7280", icon: <User size={12} /> },
-  role_viewer: { label: "common.label.viewer", color: "#a16207", icon: <Eye size={12} /> },
+  // Theme inks, so each role label reads at >= 4.5:1 in light and dark. The fixed
+  // hexes were 2.2:1 (owner green) and 3.7:1 (admin blue) in light, and the grey
+  // and brown dropped under 4.5:1 in dark.
+  role_owner: { label: "common.label.owner", color: "var(--brand-text)", icon: <Crown size={12} /> },
+  role_admin: { label: "common.label.admin", color: "var(--tone-note-ink)", icon: <Shield size={12} /> },
+  role_member: { label: "common.label.member", color: "var(--color-text-secondary)", icon: <User size={12} /> },
+  role_viewer: { label: "common.label.viewer", color: "var(--tone-warn-ink)", icon: <Eye size={12} /> },
 };
 
 export function TeamPage() {
@@ -279,7 +284,7 @@ export function TeamPage() {
                     const builtin = ROLE_LABELS[m.role_id];
                     const role = builtin
                       ? { label: t(builtin.label), color: builtin.color, icon: builtin.icon }
-                      : { label: roleNameOf(m.role_id), color: "#6b7280", icon: null };
+                      : { label: roleNameOf(m.role_id), color: "var(--color-text-secondary)", icon: null };
                     return (
                       <tr key={m.membership_id} className="border-b last:border-0" style={{ borderColor: "var(--color-border)" }}>
                         <td className="px-4 py-3">
@@ -327,7 +332,7 @@ export function TeamPage() {
                           ) : (
                             <span
                               className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                              style={{ color: role.color, background: role.color + "15" }}
+                              style={{ color: role.color, background: `color-mix(in oklab, ${role.color} 9%, transparent)` }}
                             >
                               {role.icon}
                               {role.label}
@@ -456,7 +461,7 @@ export function TeamPage() {
               return (
                 <div key={r.id} className="flex items-center gap-2">
                   <div className="h-2.5 w-2.5 rounded-full" style={{ background: CUSTOM_ROLE_COLOR }} />
-                  <span dir={ownDir} className="text-xs font-medium" style={{ color: CUSTOM_ROLE_COLOR }}>
+                  <span dir={ownDir} className="text-xs font-medium" style={{ color: CUSTOM_ROLE_TEXT }}>
                     {r.name}
                   </span>
                   <span className="text-xs text-[var(--color-text-muted)]">

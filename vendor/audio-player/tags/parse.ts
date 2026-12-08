@@ -16,6 +16,13 @@ export interface AudioTags {
   title?: string;
   artist?: string;
   album?: string;
+  albumArtist?: string;
+  /** 1-based; 0 and absent are dropped. */
+  trackNo?: number;
+  discNo?: number;
+  /** Four-digit year, 1900..2100 only. */
+  year?: number;
+  genre?: string;
   /** Only ever an estimate. Prefer the <audio> element's own duration once it loads. */
   durationSec?: number;
   /** MP3 only - the MP4 reader does not surface a bitrate. */
@@ -58,6 +65,16 @@ function clean(v: string | undefined): string | undefined {
   return t ? t : undefined;
 }
 
+/** A positive integer, else undefined. */
+function posInt(n: number | undefined): number | undefined {
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** A plausible release year, else undefined. */
+function sane(n: number | undefined): number | undefined {
+  return typeof n === "number" && n >= 1900 && n <= 2100 ? n : undefined;
+}
+
 /** Drops undefined keys so callers can use `in` and deep-equality freely. */
 function compact(tags: AudioTags): AudioTags {
   const out: AudioTags = {};
@@ -79,6 +96,11 @@ export function parseTags(bytes: Uint8Array, ext: string): AudioTags {
         title: clean(m.title),
         artist: clean(m.artist),
         album: clean(m.album),
+        albumArtist: clean(m.albumArtist),
+        trackNo: posInt(m.trackNo),
+        discNo: posInt(m.discNo),
+        year: sane(m.year),
+        genre: clean(m.genre),
         durationSec: m.durationSec,
         artwork: m.artwork,
       });
@@ -90,6 +112,11 @@ export function parseTags(bytes: Uint8Array, ext: string): AudioTags {
       title: clean(id3.title),
       artist: clean(id3.artist),
       album: clean(id3.album),
+      albumArtist: clean(id3.albumArtist),
+      trackNo: posInt(id3.trackNo),
+      discNo: posInt(id3.discNo),
+      year: sane(id3.year),
+      genre: clean(id3.genre),
       artwork: id3.artwork,
       lyrics: id3.lyrics,
       durationSec: mp3.durationSec,
