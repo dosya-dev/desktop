@@ -159,7 +159,9 @@ need R2 S3 credentials that can write `dosyadev-production/desktop-builds/`.
 
    The script verifies the Authenticode signature (osslsigncode on macOS,
    `Get-AuthenticodeSignature` on Windows). It requires a timestamp and the
-   signer CN `DOSYA PTY LTD` (`--publisher` overrides that). It then hashes
+   signer CN `DOSYA PTY LTD` (`--publisher` overrides that), and the signer
+   must also be one of the `publisherName` values pinned in
+   `electron-builder.yml`, which installed clients enforce. It then hashes
    and Ed25519-signs the signed bytes, uploads the exe to
    `desktop-builds/$V/` and checks the uploaded size. Finally it replaces
    only `builds.windows` in `latest.json`. It refuses to go backwards, to
@@ -171,13 +173,21 @@ need R2 S3 credentials that can write `dosyadev-production/desktop-builds/`.
    `version: $V`, the new `sha512` and a `dosyaSignature`. The script prints a
    one-line rollback command that restores the previous `latest.json`.
 
-#### After the first signed release: pin the publisher
+#### The pinned publisher
 
-Once a hand-signed installer is live, uncomment `publisherName` at
-`PIN-PUBLISHER-NAME` in `electron-builder.yml`. electron-builder never sees
-the token, so it cannot fill the name in itself. From then on, installed
-clients refuse any Windows update that is not Authenticode-signed by that
-publisher.
+`publisherName` is pinned to `DOSYA PTY LTD` at `PIN-PUBLISHER-NAME` in
+`electron-builder.yml` (electron-builder never sees the token, so it cannot
+fill the name in itself). Every build that carries the pin refuses any Windows
+update that is not Authenticode-signed with that CN. Builds before the pin
+(3.1.11 and earlier) check nothing, so the update that first brings them the
+pin is itself unverified. After a build check that
+`release/win-unpacked/resources/app-update.yml` contains `publisherName`.
+
+Never publish a Windows installer signed with another CN, and never an
+unsigned one: pinned clients would refuse it and stay on their version until
+reinstalled by hand. To move to a certificate with a different CN, add the new
+name to the list, ship that release signed with the old certificate, and only
+then sign with the new one.
 
 Hand signing covers the installer only. The `dosya.exe` it installs stays
 unsigned. The updater checks only the installer, but signing the inner exe

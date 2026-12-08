@@ -31,6 +31,7 @@ import { SwatchPicker } from "../components/SwatchPicker";
 import { openReport } from "../lib/report-problem-store";
 import { useWorkspaceIconVersion, workspaceIconUrl } from "@/lib/workspace-icon-version";
 import { useT } from "@/lib/i18n";
+import { notifyKeptCleared } from "@/lib/music-keep";
 import { AiSearchSection } from "@/components/settings/AiSearchSection";
 import type { MessageKey } from "../../i18n/keys";
 
@@ -437,7 +438,14 @@ function TroubleshootingSection() {
   const clearCache = async () => {
     setBusy("cache");
     try {
-      await window.electronAPI.clearAppCache();
+      try {
+        await window.electronAPI.clearAppCache();
+      } finally {
+        // Kept songs were part of what main just deleted (even a clear that
+        // failed part-way may have removed some): the player, the Keep switches
+        // and the sidebar size must stop treating them as on this Mac.
+        notifyKeptCleared();
+      }
       // Renderer-side caches too: query results and decoded previews are the
       // caches the user can actually see going stale.
       queryClient.invalidateQueries();

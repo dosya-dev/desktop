@@ -68,9 +68,19 @@ export declare function genesisEntry(args: {
  * Append an `add`/`remove` entry after `prev`: `prevHash =
  * sha256(canonicalEntryBytes(prev.entry))`, `seq = prev.entry.seq + 1`,
  * signed by `actorSignKey` over `adMembershipEntry(entry)`.
+ *
+ * `expectedWorkspaceId` is the workspace the CALLER means to sign for. The
+ * new entry inherits its workspaceId from `prev`, and `prev` normally comes
+ * from the server, so without this check a server could hand over the tip of
+ * ANOTHER workspace's log and get a member's signature on an entry for that
+ * workspace (2026-12-08 bounty report). Throws
+ * `Error("membership: prev entry belongs to a different workspace")` on a
+ * mismatch, before signing anything. Callers should also only ever pass a
+ * `prev` that came out of a `replayLog`-verified log.
  */
 export declare function appendEntry(args: {
     prev: SignedEntry;
+    expectedWorkspaceId: string;
     op: MembershipOp;
     subjectId: string;
     subjectPubkey: Uint8Array;

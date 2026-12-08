@@ -58028,34 +58028,45 @@ async function wrapDek(dek, wk, fmt, workspaceId, wkVersion) {
 async function unwrapDek(wrapped, wk, fmt, workspaceId, wkVersion) {
   return unwrapKey(wrapped, wk, adDek(fmt, workspaceId, wkVersion));
 }
-async function sealGrant(args) {
-  const ad = adGrant({
-    fmt: args.fmt,
-    workspaceId: args.workspaceId,
-    wkVersion: args.wkVersion,
-    granteeId: args.granteeId,
-    granteePubkey: args.granteePubkey,
-    granterId: args.granterId
+function grantTranscriptV2(ad, sealed) {
+  return encodeAD("dosya.grant.sig.v2", [ad, sealed.enc, sealed.ciphertext]);
+}
+function grantAD(a) {
+  return adGrant({
+    fmt: a.fmt,
+    workspaceId: a.workspaceId,
+    wkVersion: a.wkVersion,
+    granteeId: a.granteeId,
+    granteePubkey: a.granteePubkey,
+    granterId: a.granterId
   });
-  const [sealed, granterSig] = await Promise.all([
-    hpkeSeal(args.granteePubkey, ad, args.wk),
-    sign(ad, args.granterSignKey)
+}
+async function sealGrant(args) {
+  const ad = grantAD(args);
+  const sealed = await hpkeSeal(args.granteePubkey, ad, args.wk);
+  const [granterSig, granterSigV2] = await Promise.all([
+    sign(ad, args.granterSignKey),
+    sign(grantTranscriptV2(ad, sealed), args.granterSignKey)
   ]);
-  return { sealed, granterSig };
+  return { sealed, granterSig, granterSigV2 };
+}
+async function verifyGrantSignature(args) {
+  const ad = grantAD(args);
+  if (args.grant.granterSigV2 !== void 0) {
+    const [v2ok, v1ok] = await Promise.all([
+      verify(args.grant.granterSigV2, grantTranscriptV2(ad, args.grant.sealed), args.granterSignPubkey),
+      verify(args.grant.granterSig, ad, args.granterSignPubkey)
+    ]);
+    return v2ok && v1ok ? "v2" : false;
+  }
+  return await verify(args.grant.granterSig, ad, args.granterSignPubkey) ? "v1" : false;
 }
 async function openGrant(args) {
-  const ad = adGrant({
-    fmt: args.fmt,
-    workspaceId: args.workspaceId,
-    wkVersion: args.wkVersion,
-    granteeId: args.granteeId,
-    granteePubkey: args.granteePubkey,
-    granterId: args.granterId
-  });
-  const validSig = await verify(args.grant.granterSig, ad, args.granterSignPubkey);
-  if (!validSig) throw new Error("grant: signature invalid");
+  const level = await verifyGrantSignature(args);
+  if (!level) throw new Error("grant: signature invalid");
+  if (level === "v1" && args.allowLegacyV1 !== true) throw new Error("grant: legacy grant needs key confirmation");
   try {
-    return await hpkeOpen(args.recipientPrivkey, args.grant.sealed.enc, ad, args.grant.sealed.ciphertext);
+    return await hpkeOpen(args.recipientPrivkey, args.grant.sealed.enc, grantAD(args), args.grant.sealed.ciphertext);
   } catch {
     throw new Error("grant: open failed");
   }
@@ -58105,6 +58116,9 @@ async function genesisEntry(args) {
   return { entry, actorSig };
 }
 async function appendEntry(args) {
+  if (args.prev.entry.workspaceId !== args.expectedWorkspaceId) {
+    throw new Error("membership: prev entry belongs to a different workspace");
+  }
   const prevHash = await sha256(canonicalEntryBytes(args.prev.entry));
   const entry = {
     fmt: args.prev.entry.fmt,
@@ -58434,6 +58448,7 @@ export {
   generateWorkspaceKey,
   genesisEntry,
   getCryptoBackend,
+  grantTranscriptV2,
   hpkeOpen,
   hpkeSeal,
   loadArgon2Tiers,
@@ -58466,6 +58481,7 @@ export {
   validateBoundaries,
   verify,
   verifyEntry,
+  verifyGrantSignature,
   verifyManifestIntegrity,
   verifyRootManifest,
   wrapDek,

@@ -20,7 +20,7 @@ test("app pages are restorable, auth and transient pages are not", () => {
   for (const p of ["/files", "/dashboard", "/settings", "/sync", "/map", "/profile?section=appearance"]) {
     assert.equal(isRestorableRoute(p), true, `${p} should be restorable`);
   }
-  for (const p of ["/", "/onboarding", "/login", "/signup", "/forgot-password", "/2fa", "/verify", "/editor/abc123"]) {
+  for (const p of ["/", "/onboarding", "/login", "/signup", "/forgot-password", "/2fa", "/verify", "/editor/abc123", "/about", "/mini"]) {
     assert.equal(isRestorableRoute(p), false, `${p} should NOT be restorable`);
   }
 });

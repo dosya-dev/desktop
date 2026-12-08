@@ -118,3 +118,21 @@ describe("LibraryGrid accessibility", () => {
     expect(first?.getAttribute("aria-rowindex")).toBe("121");
   });
 });
+
+describe("LibraryGrid selectable={false} (an album viewer)", () => {
+  for (const layout of ["grid", "list"] as const) {
+    it(`${layout}: no checkboxes, no Select all, and Space or Ctrl-click select nothing`, async () => {
+      const onToggleSelect = vi.fn();
+      const onOpen = vi.fn();
+      current = await renderInLocale(<LibraryGrid {...props({ layout, selectable: false, onToggleSelect, onOpen })} />, "en");
+      expect(current.container.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+      expect(current.container.textContent).not.toContain("Select all");
+      const open = current.container.querySelector<HTMLButtonElement>('button[aria-label="a.jpg"]')!;
+      await act(async () => { open.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
+      await act(async () => { open.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+      expect(onToggleSelect).not.toHaveBeenCalled();
+      await act(async () => { open.click(); });
+      expect(onOpen).toHaveBeenCalledTimes(1);
+    });
+  }
+});

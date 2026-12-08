@@ -22,6 +22,7 @@ import { installFileLogger } from "./file-logger";
 import { clearQuitting, isQuitting, markQuitting } from "./quit-state";
 import { createQuitGuard } from "./quit-guard";
 import { createWindowReclaimer } from "./window-reclaim";
+import { onPlayerHoldChange, playerHoldsWindow, setMiniPlayerOpen, setPlayerPlaying } from "./player-state";
 import { captureWindowState, readWindowState, resolveWindowState, writeWindowState } from "./window-state";
 import { readZoom, writeZoom } from "./zoom";
 import { probeDirectory, validateSyncDeepLinkPath } from "./deep-link-path";
@@ -32,10 +33,11 @@ import { setupSession, appDocumentCsp } from "./session";
 import { isUnexpectedSessionLoss } from "./session-events";
 import { isApiSessionCookie, HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE } from "./session-cookie";
 import { originAllowed } from "./trusted-origins";
-import { currentDir, initMainI18n, registerI18nIpc, tMain } from "./i18n";
+import { currentDir, initMainI18n, onMainLocaleChange, registerI18nIpc, tMain } from "./i18n";
 import { swipeToHistory } from "./swipe-direction";
 import { createMenu, parseMenuState, type AppMenu } from "./menu";
 import { openAboutWindow } from "./about-window";
+import { configureMiniPlayer, type MiniWindowLike } from "./mini-player-window";
 import { summarizeSyncStatus } from "./sync-status-summary";
 import { throttleTrailing } from "./throttle";
 import { createTray } from "./tray";
@@ -54,6 +56,8 @@ import { abortAllVaultSinks } from "./vault-save";
 import { confirmDangerousAction } from "./confirm-action";
 import { startResourceMonitor, type ResourceMonitor } from "./resource-monitor";
 import { createOAuthNonceGate } from "./oauth-nonce";
+import { clearMusicCache, musicCache } from "./music-cache-host";
+import { MEDIA_SCHEME, serveKeptFile } from "./media-protocol";
 
 // ── File logging ────────────────────────────────────────────────────
 // Every console line also lands in <userData>/logs/main.log. A packaged
@@ -111,6 +115,13 @@ protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
+  },
+  // Music songs kept on this Mac, served to the player's <audio> from disk
+  // (media-protocol.ts). `stream` is what lets the element read it in
+  // ranges; the renderer's CSP allows it in media-src only.
+  {
+    scheme: MEDIA_SCHEME,
+    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
   },
 ]);
 
@@ -251,6 +262,22 @@ function showMainWindow(): void {
   }
   createWindow(); // ready-to-show will show and focus it
 }
+
+// ── Music mini player ───────────────────────────────────────────────
+// A window of its own (mini-player-window.ts) that relays to and from the
+// player in the main window's renderer. It is not mainWindow, so the reclaimer
+// never touches it.
+const miniPlayer = configureMiniPlayer({
+  createWindow: (options) => new BrowserWindow(options) as unknown as MiniWindowLike,
+  rendererUrl: rendererBaseUrl,
+  preloadPath: join(__dirname, "../preload/index.js"),
+  mainContents: () => getWindow()?.webContents ?? null,
+  showMain: () => showMainWindow(),
+  title: () => tMain("music.label.miniPlayer"),
+  onLocaleChange: onMainLocaleChange,
+  platform: process.platform,
+  onOpenChange: setMiniPlayerOpen,
+});
 
 // ── Unsaved text-editor changes vs. quitting ────────────────────────
 // Closing the window hides it (the edits stay in the renderer); quitting
@@ -666,6 +693,13 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
       win.destroy();
     },
   });
+  // Music playing from the tray holds the reclaim (the renderer is the
+  // player). A new window is a new renderer with nothing playing yet.
+  // An open mini window holds it too, paused or not: its queue lives in this
+  // renderer (player-state.ts playerHoldsWindow).
+  setPlayerPlaying(false);
+  reclaimer.setPlaying(playerHoldsWindow());
+  const offPlayerPlaying = onPlayerHoldChange((hold) => reclaimer.setPlaying(hold));
 
   win.on("hide", () => {
     persistBounds();
@@ -709,6 +743,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
     // A window closed for ANY reason must not leave a live timer behind, and
     // stale references must read as "no window" from here on.
     reclaimer.dispose();
+    offPlayerPlaying();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -747,7 +782,13 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   // intentional.
   // A reload (or a crash, below) takes the editor's unsaved text with it, so
   // there is nothing left to ask about on quit.
-  win.webContents.on("did-navigate", () => editorQuitGuard.rendererGone());
+  // A reload starts a fresh, silent player; a "playing" left over from the
+  // old page would hold the reclaim forever.
+  win.webContents.on("did-navigate", () => {
+    editorQuitGuard.rendererGone();
+    setPlayerPlaying(false);
+    miniPlayer.mainRendererGone(); // the queue went with the old page
+  });
 
   // Windows ends the session without before-quit; never hold it up.
   win.on("query-session-end", () => editorQuitGuard.systemEnding());
@@ -755,6 +796,8 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
 
   win.webContents.on("render-process-gone", (_event, details) => {
     editorQuitGuard.rendererGone();
+    setPlayerPlaying(false); // the player died with its renderer
+    miniPlayer.mainRendererGone();
     // Destroying a window kills its renderer, so this fires for INTENTIONAL
     // teardown too - memory reclaim and quit both land here. Recreating the
     // window then would undo the reclaim the moment it happened, which is the
@@ -865,6 +908,9 @@ if (!gotTheLock) {
 
     setupSession(API_BASE);
     registerIpcHandlers(API_BASE);
+    // After registerIpcHandlers, which creates the music cache.
+    protocol.handle(MEDIA_SCHEME, (request) =>
+      serveKeptFile(request, async (fileId) => (await musicCache()?.pathFor(fileId)) ?? null));
 
     // The stored language is read in the background: the window does not
     // wait for it. i18n:get-locale waits on this read instead, so the
@@ -1078,6 +1124,8 @@ if (!gotTheLock) {
         const ses = session.defaultSession;
         await ses.clearCache();
         await ses.clearCodeCaches({});
+        // Songs kept on this Mac (Music) are a cache too.
+        await clearMusicCache();
         return { ok: true };
       });
 
@@ -1115,6 +1163,8 @@ if (!gotTheLock) {
         try {
           await ses.clearCache();
         } catch {}
+        // Songs kept on this Mac (Music): signed out, so they go too.
+        await clearMusicCache();
         // The harness cannot track a relaunched instance - it would outlive
         // the test run as an orphan - so test runs stop at quitting.
         if (process.env.NODE_ENV !== "test") app.relaunch();

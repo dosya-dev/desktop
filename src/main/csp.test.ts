@@ -54,12 +54,22 @@ test("everything else in the packaged policy is unchanged", () => {
   assert.deepEqual(directive(p, "worker-src"), ["'self'", "blob:"]);
   assert.deepEqual(directive(p, "style-src"), ["'self'", "'unsafe-inline'", "blob:"]);
   assert.deepEqual(directive(p, "img-src"), ["'self'", "data:", "blob:", "https://api.dosya.dev", "https://docs.dosya.dev"]);
-  assert.deepEqual(directive(p, "media-src"), ["'self'", "blob:", "data:", "https://api.dosya.dev"]);
+  assert.deepEqual(directive(p, "media-src"), ["'self'", "blob:", "data:", "dosya-media:", "https://api.dosya.dev"]);
   assert.deepEqual(directive(p, "frame-src"), ["'self'", "blob:", "https://api.dosya.dev", "https://docs.dosya.dev"]);
   assert.deepEqual(directive(p, "font-src"), ["'self'", "data:", "blob:"]);
   assert.deepEqual(directive(p, "object-src"), ["'none'"]);
   assert.deepEqual(directive(p, "base-uri"), ["'self'"]);
   assert.equal(p.split("; ").length, 11);
+});
+
+test("csp media-src allows dosya-media:", () => {
+  // Songs kept on this Mac play from dosya-media://file/<id> (media-protocol.ts).
+  // Media only: no script may fetch them, so connect-src does not name it.
+  for (const policy of [packagedCsp(inputs), devCsp(inputs)]) {
+    assert.ok(directive(policy, "media-src")!.includes("dosya-media:"));
+    assert.ok(!directive(policy, "connect-src")!.includes("dosya-media:"));
+    assert.ok(!directive(policy, "default-src")!.includes("dosya-media:"));
+  }
 });
 
 test("chunkOrigins: the built-in list by default, an env override split on commas and whitespace, blanks dropped", () => {

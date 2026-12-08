@@ -229,7 +229,7 @@ win:
   # Installers are signed BY HAND on a YubiKey after CI builds them
   # (scripts/publish-signed-windows.ts, RELEASING.md), so electron-builder
   # never sees the certificate and can NOT compute publisherName itself: it
-  # has to be pinned below. See PIN-PUBLISHER-NAME.
+  # is pinned below. See PIN-PUBLISHER-NAME.
   verifyUpdateCodeSignature: true
   # electron-builder 26 moved signtool options out of `win` (leaving the old
   # key a schema error that fails all three platform builds, not just Windows).
@@ -237,15 +237,31 @@ win:
     signingHashAlgorithms:
       - sha256
     # ── PIN-PUBLISHER-NAME ─────────────────────────────────────────────
-    # NOT YET. Uncomment in the first release AFTER a hand-signed build is
-    # live on the Windows feed, using the exact CN publish-signed-windows.ts
-    # printed ("signed by ..."). From the build that carries it, every later
-    # Windows update must be Authenticode-signed by this publisher, or
-    # installed clients refuse it. Pinned while installers are unsigned it
-    # would break every update. Check after building that
-    # release/win-unpacked/resources/app-update.yml contains publisherName.
-    # publisherName:
-    #   - "DOSYA PTY LTD"
+    # Written into resources/app-update.yml (electron-builder reads it here
+    # when there is no certificate to take the CN from), and electron-updater
+    # then installs a downloaded Windows update ONLY if its Authenticode
+    # signer CN is one of these (bounty ct_4iEP: 3.1.11 and earlier ship
+    # without it, so they skip the check entirely).
+    #
+    # The check runs in the INSTALLED app against the NEW installer, so this
+    # pin protects updates FROM the first build that carries it onward; the
+    # update that brings it to an unpinned client is itself unverified.
+    #
+    # Exactly the CN of the SSL.com OV certificate on the YubiKey (issued
+    # 2026-12-07, subject CN=DOSYA PTY LTD, O=DOSYA PTY LTD, L=Bowen Hills,
+    # ST=Queensland, C=AU), the same string as DEFAULT_PUBLISHER in
+    # scripts/lib/windows-publish.ts (a unit test keeps them equal, and
+    # publish-signed-windows.ts refuses an installer signed by anyone else).
+    # CN only, not the full DN: electron-updater compares a DN key by key
+    # against Windows' rendering ("S=" for the state), and a renewal that moves
+    # the locality would then strand every installed client.
+    #
+    # From here on every Windows update MUST be Authenticode-signed by this
+    # publisher or installed clients refuse it. To move to a certificate with
+    # another CN, ADD the new name here and ship that release signed with the
+    # OLD certificate first; only then sign with the new one.
+    publisherName:
+      - "DOSYA PTY LTD"
 
 # ── Microsoft Store (MSIX/AppX) ────────────────────────────────────
 # Do NOT sign this target. Microsoft re-signs Store packages, and a package

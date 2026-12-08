@@ -118,3 +118,64 @@ describe("download content verification", () => {
     }
   });
 });
+
+// Bounty ct_6QeM: a synced download had no Mark-of-the-Web (Windows
+// Zone.Identifier / macOS quarantine), unlike a manual download, so a
+// teammate's .exe or macro document opened from the sync folder skipped
+// SmartScreen, Protected View and Gatekeeper.
+describe("sync downloads carry the Mark-of-the-Web", () => {
+  let dir: string;
+  let server: Server;
+  let url: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "dosya-dl-motw-"));
+    server = createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader("Content-Length", String(body.length));
+      res.end(body);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    url = `http://127.0.0.1:${(server.address() as { port: number }).port}/obj`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("marks the verified temp file before it is renamed into place", async () => {
+    const target = join(dir, "setup.exe");
+    const client = new RemoteClient("https://api.dosya.dev", NULL_ENV);
+    const seen: { path: string; tempSize: number; targetExisted: boolean }[] = [];
+    client.markDownloaded = async (p) => {
+      seen.push({
+        path: p,
+        tempSize: (await stat(p)).size,
+        targetExisted: await stat(target).then(() => true, () => false),
+      });
+    };
+    await client.downloadFromPresignedUrl(url, target, body.length);
+    expect(seen).toEqual([{ path: `${target}.dosya-sync-tmp`, tempSize: body.length, targetExisted: false }]);
+    expect(await readFile(target)).toEqual(body);
+  });
+
+  it("does not mark a download that failed verification", async () => {
+    const target = join(dir, "short.bin");
+    const client = new RemoteClient("https://api.dosya.dev", NULL_ENV);
+    const marker = vi.fn(async () => {});
+    client.markDownloaded = marker;
+    await expect(client.downloadFromPresignedUrl(url, target, body.length + 1)).rejects.toThrow(/size mismatch/i);
+    expect(marker).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform !== "darwin")("the default marker sets com.apple.quarantine and leaves size and content alone", async () => {
+    const target = join(dir, "script.command");
+    const client = new RemoteClient("https://api.dosya.dev", NULL_ENV);
+    await client.downloadFromPresignedUrl(url, target, body.length);
+    const { execFileSync } = await import("node:child_process");
+    const value = execFileSync("/usr/bin/xattr", ["-p", "com.apple.quarantine", target], { encoding: "utf8" });
+    expect(value).toMatch(/^0081;[0-9a-f]+;dosya;/);
+    expect((await stat(target)).size).toBe(body.length);
+    expect(await readFile(target)).toEqual(body);
+  });
+});

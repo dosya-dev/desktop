@@ -6,6 +6,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { Locale } from "../i18n/locales";
 import type { MenuAction, MenuState } from "../main/menu-template";
 import type { AppleSignInOutcome } from "../main/apple-sign-in-types";
+import type { PlayerCommand, PlayerStateMsg } from "../main/player-messages";
+import type { KeepItem as MusicKeepItem, KeptSong as MusicKeptSong } from "../main/music-cache-types";
 
 /** Typed API exposed to the renderer via window.electronAPI */
 const electronAPI = {
@@ -31,6 +33,64 @@ const electronAPI = {
     ipcRenderer.invoke("app:set-launch-at-login", enabled),
   getStandardPaths: (): Promise<{ desktop: string | null; documents: string | null; pictures: string | null; downloads: string | null; home: string | null }> =>
     ipcRenderer.invoke("app:get-standard-paths"),
+
+  // Music player: tells main whether music is playing, so a window hidden to
+  // the tray is not reclaimed (destroyed) mid-song. Fire and forget.
+  setPlayerPlaying: (playing: boolean): void => ipcRenderer.send("player:set-playing", playing),
+
+  // The mini player window (src/main/mini-player-window.ts). The main window
+  // (the player) posts its state, null once the queue clears, and applies the
+  // commands; the mini window shows the state and sends the commands. Main
+  // relays both ways and drops anything malformed.
+  openMiniPlayer: (): void => ipcRenderer.send("player:open-mini"),
+
+  // Music: Keep on this Mac (src/main/music-cache.ts). Main downloads and
+  // holds the files; the player loads a kept one from dosya-media://file/<id>.
+  // With a listId, keep makes that list's kept songs exactly `items`, and
+  // unkeep turns the list off (a song another list keeps stays).
+  musicKeep: (items: MusicKeepItem[], listId?: string): Promise<{ kept: number; failed: number; errors: string[] }> =>
+    ipcRenderer.invoke("music:keep", items, listId),
+  musicUnkeep: (fileIds: string[], listId?: string): Promise<void> => ipcRenderer.invoke("music:unkeep", fileIds, listId),
+  musicKept: (fileIds: string[]): Promise<Record<string, { version: number; bytes: number }>> =>
+    ipcRenderer.invoke("music:kept", fileIds),
+  musicKeptLists: (): Promise<string[]> => ipcRenderer.invoke("music:kept-lists"),
+  musicKeptSongs: (): Promise<MusicKeptSong[]> => ipcRenderer.invoke("music:songs"),
+  musicUsage: (): Promise<{ bytes: number; files: number }> => ipcRenderer.invoke("music:usage"),
+  musicClear: (): Promise<void> => ipcRenderer.invoke("music:clear"),
+  sendPlayerState: (state: PlayerStateMsg | null): void => ipcRenderer.send("player:state", state),
+  // Hears every relayed state, starting with the last one main holds, so a
+  // freshly opened mini window is not blank while the player is paused.
+  onPlayerState: (cb: (state: PlayerStateMsg) => void): (() => void) => {
+    let live = true;
+    const handler = (_e: unknown, state: PlayerStateMsg) => cb(state);
+    ipcRenderer.on("player:state", handler);
+    void ipcRenderer.invoke("player:get-state").then(
+      (state: PlayerStateMsg | null) => {
+        if (live && state) cb(state);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+      ipcRenderer.removeListener("player:state", handler);
+    };
+  },
+  sendPlayerCommand: (command: PlayerCommand): void => ipcRenderer.send("player:command", command),
+  onPlayerCommand: (cb: (command: PlayerCommand) => void): (() => void) => {
+    const handler = (_e: unknown, command: PlayerCommand) => cb(command);
+    ipcRenderer.on("player:command", handler);
+    return () => ipcRenderer.removeListener("player:command", handler);
+  },
+  // To the player: whether a mini window exists. It posts its state only while one does.
+  onMiniPlayerOpen: (cb: (open: boolean) => void): (() => void) => {
+    const handler = (_e: unknown, open: unknown) => cb(open === true);
+    ipcRenderer.on("player:mini-open", handler);
+    return () => ipcRenderer.removeListener("player:mini-open", handler);
+  },
+  // Asked once when the player's bridge starts: a mini window may already be open.
+  isMiniPlayerOpen: (): Promise<boolean> => ipcRenderer.invoke("player:mini-is-open"),
+  // The mini window's "back to the full window" button.
+  showMainWindow: (): void => ipcRenderer.send("player:show-main"),
 
   // Window controls
   minimize: (): void => ipcRenderer.send("app:minimize"),

@@ -53,6 +53,8 @@ import { activeFilter as readActiveFilter, searchCommitParams } from "@/lib/file
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { restoreTarget } from "@/lib/view-restore";
 import { useLibrary } from "@/lib/use-library";
+import { useFavourites } from "@/lib/use-favourites";
+import { CtxItem, Divider, FileMenuItems } from "@/components/files/FileContextMenu";
 import { useWindowedRows, WINDOW_THRESHOLD } from "@/lib/use-windowed-rows";
 import { tileColumns } from "@/lib/library-window";
 import {
@@ -372,7 +374,8 @@ export function FileBrowserPage() {
   }, []);
 
   // Favourites
-  const [favourites, setFavourites] = useState<Set<string>>(new Set());
+  const favouriteStore = useFavourites(active?.id);
+  const favourites = favouriteStore.ids;
 
   // Unlock gate - unlocked file IDs (fileId → unlock_token) and the pending prompt.
   // Updated immutably so memo/callback dependents (selectableFiles,
@@ -526,26 +529,9 @@ export function FileBrowserPage() {
 
   // ── Favourites ─────────────────────────────────────────────
 
-  const loadFavourites = useCallback(async () => {
-    if (!active?.id) return;
-    try {
-      const res = await api.get<{ ok: boolean; files?: { file_id: string }[] }>(`/api/favourites?workspace_id=${active.id}`);
-      if (res.ok && res.files) setFavourites(new Set(res.files.map((f) => f.file_id)));
-    } catch { /* optional feature */ }
-  }, [active?.id]);
-  useEffect(() => { loadFavourites(); }, [loadFavourites]);
-
   const toggleFavourite = async (fileId: string) => {
-    if (!active?.id) return;
-    const isFav = favourites.has(fileId);
     try {
-      if (isFav) {
-        await api.delete(`/api/favourites?workspace_id=${active.id}&file_id=${fileId}`);
-        setFavourites((prev) => { const next = new Set(prev); next.delete(fileId); return next; });
-      } else {
-        await api.post("/api/favourites", { file_id: fileId, workspace_id: active.id });
-        setFavourites((prev) => new Set(prev).add(fileId));
-      }
+      await favouriteStore.toggle(fileId);
     } catch {
       toast.error(t("files.error.somethingWentWrong"), { description: t("files.error.couldNotUpdateFavourites") });
     }
@@ -2922,86 +2908,41 @@ export function FileBrowserPage() {
               </>
             ) : (
               <>
-                <CtxItem icon={<Eye size={14} />} label={t("files.view")} onClick={() => {
-                  if (ctxFile) openFileWithLockCheck(ctxFile, "view");
-                  setContextMenu(null);
-                }} />
-                {isOfficeFile(contextMenu.item.name) && (
-                  <CtxItem icon={<SquarePen size={14} />} label={t("files.label.openInEditor")} onClick={() => {
+                <FileMenuItems
+                  file={ctxFile ?? { id: contextMenu.item.id, name: contextMenu.item.name }}
+                  close={() => setContextMenu(null)}
+                  can={can}
+                  canLock={canLock}
+                  canHide={canHide}
+                  canDelete={canDeleteFile(ctxFile)}
+                  isFavourite={favourites.has(contextMenu.item.id)}
+                  handlers={{
+                    onView: () => { if (ctxFile) openFileWithLockCheck(ctxFile, "view"); },
                     // In-app now. This used to window.open the web app, which
                     // threw the user out of the desktop app into a browser and a
                     // second login for a document they already had open here.
-                    navigate(`/editor/${contextMenu.item.id}`);
-                    setContextMenu(null);
-                  }} />
-                )}
-                {/* Markdown and plain text: the in-app text editor. Saving is
-                    an upload of a new version, hence upload_files. */}
-                {ctxFile && canEditText(ctxFile) && can("upload_files") && (
-                  <CtxItem icon={<SquarePen size={14} />} label={t("files.label.openInEditor")} onClick={() => {
-                    navigate(`/text-editor/${ctxFile.id}`, { state: { back: true } });
-                    setContextMenu(null);
-                  }} />
-                )}
-                {can("download_files") && <CtxItem icon={<Download size={14} />} label={t("common.action.download")} onClick={() => {
-                  if (ctxFile) downloadViaDialog(ctxFile);
-                  setContextMenu(null);
-                }} />}
-                {can("create_share_links") && <CtxItem icon={<Share2 size={14} />} label={t("files.action.share")} onClick={() => {
-                  setShareTarget({ target: { kind: "file", fileIds: [contextMenu.item.id] }, name: contextMenu.item.name }); setContextMenu(null);
-                }} />}
-                <CtxItem icon={<MessageCircle size={14} />} label={t("files.label.comments")} onClick={() => {
-                  if (ctxFile) setPanel({ file: ctxFile, tab: "comments" });
-                  setContextMenu(null);
-                }} />
-                <CtxItem icon={<Star size={14} />} label={favourites.has(contextMenu.item.id) ? t("files.label.removeFavourite") : t("files.label.addToFavourites")} onClick={() => {
-                  toggleFavourite(contextMenu.item.id); setContextMenu(null);
-                }} />
-                <CtxItem icon={<Info size={14} />} label={t("files.action.getInfo")} onClick={() => {
-                  if (ctxFile) setInfoTarget({ type: "file", item: ctxFile });
-                  setContextMenu(null);
-                }} />
-                <Divider />
-                {can("rename_files") && <CtxItem icon={<Pencil size={14} />} label={t("common.action.rename")} onClick={() => {
-                  setRenameItem(contextMenu.item); setRenameName(contextMenu.item.name); setContextMenu(null);
-                }} />}
-                {can("upload_files") && <CtxItem icon={<Copy size={14} />} label={t("files.label.copyTo")} onClick={() => {
-                  setCopyTarget({ id: contextMenu.item.id, name: contextMenu.item.name });
-                  setPickerFolder(null); setContextMenu(null);
-                }} />}
-                {can("upload_files") && <CtxItem icon={<Move size={14} />} label={t("files.label.moveTo")} onClick={() => {
-                  setMoveTarget({ id: contextMenu.item.id, name: contextMenu.item.name, kind: "file" });
-                  setPickerFolder(null); setContextMenu(null);
-                }} />}
-                <Divider />
-                <CtxItem icon={<ExternalLink size={14} />} label={t("files.label.openInSystemApp")} onClick={() => {
-                  openFileInSystemApp(contextMenu.item.id, contextMenu.item.name); setContextMenu(null);
-                }} />
-                {can("upload_files") && <CtxItem icon={<Upload size={14} />} label={t("files.label.uploadNewVersion")} onClick={() => {
-                  setVersionUploadTarget(contextMenu.item.id); setContextMenu(null);
-                }} />}
-                {/* Opens the detail panel, whose Info tab leads with the version
-                    list. The viewer showed no versions at all for a single-version
-                    file and only a collapsed toggle otherwise. */}
-                <CtxItem icon={<History size={14} />} label={t("files.label.versionHistory")} onClick={() => {
-                  if (ctxFile) openFileWithLockCheck(ctxFile, "versions");
-                  setContextMenu(null);
-                }} />
-                {canLock && <CtxItem icon={<Lock size={14} />} label={ctxFile && ctxFile.lock_mode !== "none" ? t("common.action.unlock") : t("common.action.lock")} onClick={() => {
-                  setLockTarget({ id: contextMenu.item.id, name: contextMenu.item.name, type: "file", size_bytes: ctxFile?.size_bytes, extension: ctxFile?.extension, lock_mode: ctxFile?.lock_mode }); setContextMenu(null);
-                }} />}
-                {canHide && <CtxItem icon={ctxFile?.is_hidden ? <Eye size={14} /> : <EyeOff size={14} />} label={ctxFile?.is_hidden ? t("files.action.unhide") : t("files.action.hide")} onClick={() => {
-                  setHideTarget({ id: contextMenu.item.id, name: contextMenu.item.name, type: "file" }); setContextMenu(null);
-                }} />}
-                <Divider />
-                {canDeleteFile(ctxFile) && <CtxItem icon={<Trash2 size={14} />} label={t("common.delete")} danger onClick={() => {
-                  setDeleteConfirm(ctxFile ? fileDeleteConfirm(ctxFile) : { ids: [contextMenu.item.id], names: [contextMenu.item.name], kinds: ["file"] });
-                  setContextMenu(null);
-                }} />}
-                <CtxItem icon={<Flag size={14} />} label={t("safety.action.report")} onClick={() => {
-                  setReportTarget({ type: "file", id: contextMenu.item.id, name: contextMenu.item.name, workspaceId: active?.id });
-                  setContextMenu(null);
-                }} />
+                    onOpenInEditor: () => navigate(`/editor/${contextMenu.item.id}`),
+                    onEditText: ctxFile ? () => navigate(`/text-editor/${ctxFile.id}`, { state: { back: true } }) : undefined,
+                    onDownload: () => { if (ctxFile) downloadViaDialog(ctxFile); },
+                    onShare: () => setShareTarget({ target: { kind: "file", fileIds: [contextMenu.item.id] }, name: contextMenu.item.name }),
+                    onComments: () => { if (ctxFile) setPanel({ file: ctxFile, tab: "comments" }); },
+                    onFavourite: () => toggleFavourite(contextMenu.item.id),
+                    onInfo: () => { if (ctxFile) setInfoTarget({ type: "file", item: ctxFile }); },
+                    onRename: () => { setRenameItem(contextMenu.item); setRenameName(contextMenu.item.name); },
+                    onCopy: () => { setCopyTarget({ id: contextMenu.item.id, name: contextMenu.item.name }); setPickerFolder(null); },
+                    onMove: () => { setMoveTarget({ id: contextMenu.item.id, name: contextMenu.item.name, kind: "file" }); setPickerFolder(null); },
+                    onOpenInSystemApp: () => { openFileInSystemApp(contextMenu.item.id, contextMenu.item.name); },
+                    onUploadVersion: () => setVersionUploadTarget(contextMenu.item.id),
+                    // Opens the detail panel, whose Info tab leads with the version
+                    // list. The viewer showed no versions at all for a single-version
+                    // file and only a collapsed toggle otherwise.
+                    onVersionHistory: () => { if (ctxFile) openFileWithLockCheck(ctxFile, "versions"); },
+                    onLock: () => setLockTarget({ id: contextMenu.item.id, name: contextMenu.item.name, type: "file", size_bytes: ctxFile?.size_bytes, extension: ctxFile?.extension, lock_mode: ctxFile?.lock_mode }),
+                    onHide: () => setHideTarget({ id: contextMenu.item.id, name: contextMenu.item.name, type: "file" }),
+                    onDelete: () => setDeleteConfirm(ctxFile ? fileDeleteConfirm(ctxFile) : { ids: [contextMenu.item.id], names: [contextMenu.item.name], kinds: ["file"] }),
+                    onReport: () => setReportTarget({ type: "file", id: contextMenu.item.id, name: contextMenu.item.name, workspaceId: active?.id }),
+                  }}
+                />
               </>
             )}
           </Menu>
@@ -3504,37 +3445,6 @@ function ItemOpen({ navKey, name, tabbable, onKeyDown, onFocus }: {
       onFocus={onFocus}
     />
   );
-}
-
-function CtxItem({
-  icon,
-  label,
-  danger,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  danger?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      tabIndex={-1}
-      onClick={onClick}
-      className={`flex w-full items-center gap-2 px-3 py-1.5 text-sm hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)] ${
-        danger ? "text-[var(--color-danger)]" : ""
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-function Divider() {
-  return <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />;
 }
 
 // ── Small row thumbnail (table view): preview if image, else icon ──

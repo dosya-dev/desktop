@@ -153,6 +153,32 @@ export const multiWsTest = base.extend<{ appPage: Page }>({
   },
 });
 
+/** Authenticated test with Music on for the test user (music.spec.ts). */
+export const musicTest = base.extend<{ appPage: Page }>({
+  appPage: async ({}, use) => {
+    const mock = await startMockServer({ authenticated: true, music: true });
+    const { app, cleanup } = await launchApp(mock.url);
+    const page = await app.firstWindow();
+    appsByPage.set(page, app);
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForFunction(
+      () => window.location.hash.includes("/dashboard"),
+      { timeout: 15_000 },
+    );
+    await page.waitForTimeout(500);
+    await use(page);
+    try {
+      await app.close();
+    } finally {
+      try {
+        await mock.close();
+      } finally {
+        cleanup();
+      }
+    }
+  },
+});
+
 /** Guest test - /api/me returns 401, app stays on onboarding/login */
 export const guestTest = base.extend<{ appPage: Page }>({
   appPage: async ({}, use) => {

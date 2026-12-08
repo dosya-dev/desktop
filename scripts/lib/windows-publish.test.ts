@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_PUBLISHER,
   authenticodeProblems,
   commonName,
   compareVersions,
@@ -13,6 +14,8 @@ import {
   mergeWindowsBuild,
   parseOsslsigncodeVerify,
   parsePowerShellSignature,
+  pinProblem,
+  pinnedPublisherNames,
   powerShellProbe,
   windowsBuildEntry,
 } from "./windows-publish.ts";
@@ -202,4 +205,28 @@ test("compareVersions", () => {
   assert.equal(compareVersions("3.1.11", "3.2.0"), -1);
   assert.equal(compareVersions("3.10.0", "3.9.9"), 1);
   assert.equal(compareVersions("3.2.0", "3.2.0"), 0);
+});
+
+// Bounty ct_4iEP: electron-updater skips the Authenticode check when
+// app-update.yml has no publisherName, and electron-builder can only write one
+// from electron-builder.yml (the certificate never reaches the build).
+test("electron-builder.yml pins publisherName to the certificate CN the publish script requires", () => {
+  const yml = readFileSync(new URL("../../electron-builder.yml", import.meta.url), "utf8");
+  assert.deepEqual(pinnedPublisherNames(yml), [DEFAULT_PUBLISHER]);
+  assert.equal(DEFAULT_PUBLISHER, "DOSYA PTY LTD");
+  // Turning this off would also drop publisherName from app-update.yml.
+  assert.match(yml, /^\s+verifyUpdateCodeSignature:\s*true\s*$/m);
+});
+
+test("pinnedPublisherNames reads the list and single forms, and ignores a commented pin", () => {
+  assert.deepEqual(pinnedPublisherNames('win:\n  signtoolOptions:\n    publisherName:\n      - "A B"\n      - C\nappx:\n'), ["A B", "C"]);
+  assert.deepEqual(pinnedPublisherNames('win:\n  signtoolOptions:\n    publisherName: "A B"\n'), ["A B"]);
+  assert.equal(pinnedPublisherNames('win:\n  signtoolOptions:\n    # publisherName:\n    #   - "A B"\n'), null);
+});
+
+test("an installer whose signer the pin does not list is refused", () => {
+  assert.equal(pinProblem("DOSYA PTY LTD", ["DOSYA PTY LTD"]), null);
+  assert.equal(pinProblem("Anyone", null), null);
+  assert.match(pinProblem("Other Pty Ltd", ["DOSYA PTY LTD"])!, /would refuse this update/);
+  assert.match(pinProblem(null, ["DOSYA PTY LTD"])!, /publisherName/);
 });

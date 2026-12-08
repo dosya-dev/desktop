@@ -20,6 +20,7 @@ import { OnboardingPage } from "./pages/OnboardingPage";
 import { AppShell } from "./components/layout/AppShell";
 import { AppToaster } from "./components/layout/AppToaster";
 import { MenuBridge } from "./components/MenuBridge";
+import { musicChildRoutes } from "./pages/music/music-routes";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useT } from "./lib/i18n";
 import { usePinchZoom } from "./lib/pinch-zoom";
@@ -62,7 +63,21 @@ const NotificationsPage = lazyPage(() => import("./pages/NotificationsPage"), "N
 const VaultPage = lazyPage(() => import("./pages/VaultPage"), "VaultPage");
 const AboutPage = lazyPage(() => import("./pages/AboutPage"), "AboutPage");
 const PersonasPage = lazyPage(() => import("./pages/PersonasPage"), "PersonasPage");
+const AlbumRoutes = lazyPage(() => import("./pages/album/AlbumLayout"), "AlbumRoutes");
 const PersonasSettingsPage = lazyPage(() => import("./pages/PersonasSettingsPage"), "PersonasSettingsPage");
+// Music: the layout route (the off state when Music is closed here) and its pages.
+const MusicLayout = lazyPage(() => import("./pages/music/MusicLayout"), "MusicLayout");
+const MusicListenNowPage = lazyPage(() => import("./pages/music/ListenNow"), "ListenNowPage");
+const MusicPlaylistsPage = lazyPage(() => import("./pages/music/Playlists"), "PlaylistsPage");
+const MusicAlbumsPage = lazyPage(() => import("./pages/music/Albums"), "AlbumsPage");
+const MusicTagAlbumPage = lazyPage(() => import("./pages/music/TagAlbum"), "TagAlbumPage");
+const MusicArtistsPage = lazyPage(() => import("./pages/music/Artists"), "ArtistsPage");
+const MusicArtistPage = lazyPage(() => import("./pages/music/Artist"), "ArtistPage");
+const MusicSongsPage = lazyPage(() => import("./pages/music/Songs"), "SongsPage");
+const MusicListPage = lazyPage(() => import("./pages/music/ListPage"), "ListPage");
+const MusicOnThisMacPage = lazyPage(() => import("./pages/music/OnThisMac"), "OnThisMacPage");
+// The mini player window's page (#/mini).
+const MiniPlayerPage = lazyPage(() => import("./pages/music/MiniPlayer"), "MiniPlayer");
 
 /**
  * Records the current page so a reclaimed window can boot straight back into
@@ -100,7 +115,8 @@ function IdlePrefetch() {
   useEffect(() => {
     if (!isAuthenticated) return;
     // The About window loads this bundle too; it never visits these pages.
-    if (window.location.hash.startsWith("#/about")) return;
+    // Nor does the mini player window (#/mini).
+    if (window.location.hash.startsWith("#/about") || window.location.hash.startsWith("#/mini")) return;
     const timer = setTimeout(() => {
       void import("./pages/FileBrowserPage");
       void import("./pages/UploadPage");
@@ -254,9 +270,27 @@ function AppRoutes() {
       {/* This member's own Personas settings (not workspace Settings). */}
       <Route path="/personas/settings" element={<ProtectedPage><PersonasSettingsPage /></ProtectedPage>} />
       <Route path="/personas/:personaId" element={<ProtectedPage><PersonasPage /></ProtectedPage>} />
+      {/* Album: Albums, Photos, People, Places, Archive and one album. */}
+      <Route path="/album/*" element={<ProtectedPage><AlbumRoutes /></ProtectedPage>} />
       <Route path="/editor/:fileId" element={<ProtectedBarePage><EditorPage /></ProtectedBarePage>} />
       {/* Markdown and plain text. Office documents keep /editor (ONLYOFFICE). */}
       <Route path="/text-editor/:fileId" element={<ProtectedBarePage><TextEditorPage /></ProtectedBarePage>} />
+      {/* Music: one layout route inside the shell, its pages through <Outlet />.
+          Any mistyped /music path lands on its own catch-all: Listen now, never the app catch-all below (a redirect loop with
+          RouteMemory, see pages/music/music-routes.tsx). */}
+      <Route path="/music" element={<ProtectedPage><MusicLayout /></ProtectedPage>}>
+        {musicChildRoutes({
+          ListenNow: MusicListenNowPage,
+          Playlists: MusicPlaylistsPage,
+          Albums: MusicAlbumsPage,
+          TagAlbum: MusicTagAlbumPage,
+          Artists: MusicArtistsPage,
+          Artist: MusicArtistPage,
+          Songs: MusicSongsPage,
+          List: MusicListPage,
+          Offline: MusicOnThisMacPage,
+        })}
+      </Route>
       <Route path="/lan-transfer" element={<ProtectedPage><LanTransferPage /></ProtectedPage>} />
       <Route path="/vault" element={<ProtectedPage><VaultPage /></ProtectedPage>} />
       <Route path="/workspaces" element={<ProtectedPage><WorkspaceDashboardPage /></ProtectedPage>} />
@@ -265,6 +299,9 @@ function AppRoutes() {
       {/* The About window (src/main/about-window.ts) loads the bundle at this
           route. No auth gate: it shows "not signed in" rather than redirecting. */}
       <Route path="/about" element={<AboutPage />} />
+      {/* The mini player window (src/main/mini-player-window.ts): signed in,
+          no shell, no sidebar. */}
+      <Route path="/mini" element={<ProtectedBarePage><MiniPlayerPage /></ProtectedBarePage>} />
 
       {/* Default: always start at onboarding */}
       <Route path="*" element={<Navigate to="/onboarding" replace />} />

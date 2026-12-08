@@ -44,6 +44,8 @@
     "src/main/engine-parked.ts",
     "src/main/menu-template.ts",
     "src/main/apple-sign-in-types.ts",
+    "src/main/player-messages.ts",
+    "src/main/music-cache-types.ts",
     "../../packages/shared/src/**/*.ts",
     "vendor/audio-player/**/*.ts",
     "vendor/video-player/**/*.ts",

@@ -135,6 +135,38 @@ export function authenticodeProblems(r: AuthenticodeResult, expectedPublisher: s
   return problems;
 }
 
+/**
+ * The `publisherName` list pinned under win.signtoolOptions in
+ * electron-builder.yml (PIN-PUBLISHER-NAME), or null when none is pinned.
+ * Installed clients built with the pin refuse any update whose Authenticode
+ * signer CN is not in it, so the publish script checks the signer against
+ * this list as well as against --publisher.
+ */
+export function pinnedPublisherNames(builderYml: string): string[] | null {
+  const lines = builderYml.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^\s+publisherName:\s*(#.*)?$/.test(l));
+  if (at === -1) {
+    // Single-value form: `publisherName: "X"`.
+    const one = builderYml.match(/^\s+publisherName:\s*["']?([^"'#\n]+?)["']?\s*(#.*)?$/m);
+    return one ? [one[1].trim()] : null;
+  }
+  const names: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    const item = /^\s+-\s*["']?(.*?)["']?\s*(#.*)?$/.exec(line);
+    if (!item) break;
+    names.push(item[1]);
+  }
+  return names.length > 0 ? names : null;
+}
+
+/** Why a signer would be refused by clients that carry the pin, or null when it would not. */
+export function pinProblem(signerCN: string | null, pinned: string[] | null): string | null {
+  if (!pinned) return null;
+  if (signerCN !== null && pinned.includes(signerCN)) return null;
+  return `signer CN ${JSON.stringify(signerCN)} is not in electron-builder.yml publisherName ${JSON.stringify(pinned)}: every installed client built with that pin would refuse this update`;
+}
+
 export type WindowsBuild = {
   key: string;
   fileName: string;

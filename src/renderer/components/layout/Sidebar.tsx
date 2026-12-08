@@ -32,6 +32,13 @@ import {
   Plug,
   Lock,
   ScanFace,
+  Music,
+  Radio,
+  ListMusic,
+  Disc3,
+  MicVocal,
+  Laptop,
+  Images,
   type LucideIcon,
 } from "lucide-react";
 import type { Workspace } from "@dosya-dev/shared";
@@ -50,6 +57,9 @@ import { useSupportChat } from "@/lib/support-chat/store";
 import { UnreadBadge } from "@/components/support-chat/UnreadBadge";
 import { usePermissions } from "@/lib/use-permissions";
 import { usePersonasVisible } from "@/lib/use-personas-access";
+import { useMusicState } from "@/lib/use-music-enabled";
+import { useMusicKeptBytes } from "@/lib/use-music-kept";
+import { useAlbumEnabled } from "@/lib/use-album-enabled";
 import { ipc } from "@/lib/ipc";
 import { formatBytes } from "@/lib/format";
 import { storagePercent as usagePercent } from "@/lib/storage-percent";
@@ -82,9 +92,11 @@ type FilesChild = {
   perm?: string;
   /**
    * A gate on top of the permission: "personas" rows show for a signed-in
-   * user once the permissions have answered (lib/use-personas-access.ts).
+   * user once the permissions have answered (lib/use-personas-access.ts);
+   * "album" rows show when Album is on here and the role holds access_album
+   * (lib/use-album-enabled.ts).
    */
-  gate?: "personas";
+  gate?: "personas" | "album";
   /** Render a separator above this row. */
   sep?: boolean;
 } & ({ filter: FilterId; to?: never } | { to: string; filter?: never });
@@ -97,6 +109,9 @@ const FILES_CHILDREN: FilesChild[] = [
   // Personas: after Images, before Shared files (its own page, like Map and
   // File requests). Runs on each member's own devices, free on every plan.
   { to: "/personas", label: "common.label.personas", icon: ScanFace, perm: "access_files", gate: "personas" },
+  // Album: right after Personas. Only where an admin switched it on, never in
+  // an end-to-end encrypted workspace, and only with access_album.
+  { to: "/album", label: "album.label.album", icon: Images, gate: "album" },
   // "Shared files" not "Shared": this is the files that HAVE a share link,
   // which is a different thing from the top-level Shared page listing the links
   // themselves. Two rows reading "Shared" on one sidebar would be a riddle.
@@ -114,22 +129,41 @@ const FILES_CHILDREN: FilesChild[] = [
 ];
 
 /** Routes the Files section owns - used for auto-expand and parent highlight. */
-const FILES_ROUTES = ["/files", "/groups", "/map", "/file-requests", "/personas"];
+const FILES_ROUTES = ["/files", "/groups", "/map", "/file-requests", "/personas", "/album"];
 
 /** Whether `pathname` is `route` or a page under it (/personas/:personaId). */
 const underRoute = (pathname: string, route: string) => pathname === route || pathname.startsWith(`${route}/`);
+
+/**
+ * The Music section's children: each a real page under /music. `also` lists
+ * the detail pages that keep a row lit (a playlist page lights Playlists).
+ * "offline" (On this Mac) shows how much music is kept on this Mac.
+ */
+type MusicChild = { id: string; to: string; label: MessageKey; icon: LucideIcon; also?: string[] };
+
+const MUSIC_CHILDREN: MusicChild[] = [
+  { id: "listen", to: "/music/listen", label: "music.label.listenNow", icon: Radio },
+  { id: "playlists", to: "/music/playlists", label: "music.label.playlists", icon: ListMusic, also: ["/music/lists"] },
+  { id: "albums", to: "/music/albums", label: "music.label.albums", icon: Disc3 },
+  { id: "artists", to: "/music/artists", label: "music.label.artists", icon: MicVocal },
+  { id: "songs", to: "/music/songs", label: "music.label.songs", icon: Music },
+  { id: "offline", to: "/music/offline", label: "music.label.onThisMac", icon: Laptop },
+];
 
 type NavEntry =
   // `label` is a catalog key, except "Vault": a product name that reads the
   // same in every language (glossary do-not-translate list).
   | { kind: "link"; to: string; icon: LucideIcon; label: MessageKey | "Vault"; perm?: string }
-  | { kind: "files" };
+  | { kind: "files" }
+  // Shown only while Music is on in the active workspace (useMusicState).
+  | { kind: "music" };
 
 const NAV_MAIN: NavEntry[] = [
   { kind: "link", to: "/dashboard", icon: LayoutDashboard, label: "common.label.dashboard", perm: "access_dashboard" },
   { kind: "files" },
   { kind: "link", to: "/upload", icon: Upload, label: "common.action.upload", perm: "access_upload" },
   { kind: "link", to: "/shared", icon: Share2, label: "common.label.shared", perm: "access_shared" },
+  { kind: "music" },
   // Ungated like Groups: the Vault is a per-user surface (its own passphrase
   // and identity), not a workspace resource, so no access_* permission
   // governs it. Same reasoning as apps/web's sidebar.
@@ -144,6 +178,7 @@ const NAV_WORKSPACE: NavEntry[] = [
 ];
 
 const FILES_OPEN_KEY = "dosya_sidebar_files_open";
+const MUSIC_OPEN_KEY = "dosya_sidebar_music_open";
 
 // The rail animates its width over 200ms (the <aside> below). Rows centre their
 // icon in the collapsed rail with explicit horizontal padding rather than
@@ -226,6 +261,8 @@ export function Sidebar() {
   // to a files-less role for a moment.
   const showPersonas = usePersonasVisible(permissions !== undefined && can("access_files"));
 
+  const showAlbum = useAlbumEnabled();
+
   // Shut on first run, and remembered after that.
   //
   // Nineteen rows of navigation do not fit the ~475px this sidebar gets at the
@@ -244,8 +281,8 @@ export function Sidebar() {
   }, []);
 
   const visibleFilesChildren = useMemo(
-    () => FILES_CHILDREN.filter((c) => (!c.perm || can(c.perm)) && (c.gate !== "personas" || showPersonas)),
-    [can, showPersonas],
+    () => FILES_CHILDREN.filter((c) => (!c.perm || can(c.perm)) && (c.gate !== "personas" || showPersonas) && (c.gate !== "album" || showAlbum)),
+    [can, showPersonas, showAlbum],
   );
 
   // Collapsed (60px) has no room for a tree, so the Files icon opens a flyout
@@ -268,6 +305,32 @@ export function Sidebar() {
   // The workspace menu is anchored to geometry that a collapse/expand flip
   // invalidates, so the flip closes it; the next click re-measures.
   useEffect(() => { setWsOpen(false); }, [collapsed]);
+
+  // ── Music section ──────────────────────────────────────────
+  // The same mechanics as Files: shut on first run and remembered after that,
+  // a chevron for the tree, and a flyout of its own in the collapsed rail.
+  // Absent unless Music is on here (switch on, not encrypted, access_music);
+  // while that is still loading it stays absent rather than flashing in.
+  const musicOn = useMusicState() === "on";
+  const keptBytes = useMusicKeptBytes(musicOn);
+  const inMusicSection = underRoute(location.pathname, "/music");
+  const [musicOpen, setMusicOpen] = useState(() => localStorage.getItem(MUSIC_OPEN_KEY) === "1");
+  const toggleMusic = useCallback((next: boolean) => {
+    setMusicOpen(next);
+    localStorage.setItem(MUSIC_OPEN_KEY, next ? "1" : "0");
+  }, []);
+  const musicRowRef = useRef<HTMLButtonElement>(null);
+  const [musicFlyout, setMusicFlyout] = useState<FlyoutPos | null>(null);
+  const openMusicFlyout = () => {
+    const r = musicRowRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const top = Math.max(8, Math.min(r.top, window.innerHeight - FLYOUT_MAX_H - 8));
+    setMusicFlyout(flyoutBeside(r, top));
+  };
+  useEffect(() => { setMusicFlyout(null); }, [location.pathname, location.search]);
+  useEffect(() => { if (!collapsed) setMusicFlyout(null); }, [collapsed]);
+  const musicChildActive = (c: MusicChild) =>
+    underRoute(location.pathname, c.to) || (c.also ?? []).some((r) => underRoute(location.pathname, r));
 
   // ── Sliding active pill ────────────────────────────────────
   // One indicator glides to whichever row is active instead of each row
@@ -329,8 +392,8 @@ export function Sidebar() {
       window.removeEventListener("resize", measure);
       observer.disconnect();
     };
-    // filesOpen and collapsed change which row is active and how tall it is.
-  }, [location.pathname, location.search, filesOpen, collapsed, visibleFilesChildren.length]);
+    // filesOpen, musicOpen and collapsed change which row is active and how tall it is.
+  }, [location.pathname, location.search, filesOpen, musicOpen, musicOn, collapsed, visibleFilesChildren.length]);
 
   /** Where a Files child row points, given where the user is standing now. */
   const childHref = (c: FilesChild) =>
@@ -456,7 +519,79 @@ export function Sidebar() {
     </div>
   );
 
+  /** A Music child row, used by both the expanded tree and the collapsed flyout. */
+  const renderMusicChild = (c: MusicChild) => {
+    const on = musicChildActive(c);
+    return (
+      <button
+        key={c.id}
+        type="button"
+        onClick={() => navigate(c.to)}
+        data-testid={`nav-music-${c.id}`}
+        data-active={on ? "" : undefined}
+        aria-current={on ? "page" : undefined}
+        className={`relative z-10 flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${on ? ROW_ACTIVE : ROW_IDLE}`}
+      >
+        <c.icon size={14} className="shrink-0" />
+        <span className="flex-1 truncate text-start">{t(c.label)}</span>
+        {c.id === "offline" && keptBytes !== null && keptBytes > 0 && (
+          <span className="shrink-0 text-[11px] font-semibold text-[var(--color-primary-text)] tabular-nums" data-testid="music-kept-size">
+            {formatBytes(keptBytes)}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   const renderNavEntry = (entry: NavEntry) => {
+    if (entry.kind === "music") {
+      if (!musicOn) return null;
+      const parentActive = inMusicSection && (collapsed || !musicOpen);
+      return (
+        <div key="music">
+          <div
+            data-active={parentActive ? "" : undefined}
+            className={`relative z-10 flex items-center rounded-lg text-sm transition-colors ${parentActive ? ROW_ACTIVE : ROW_IDLE}`}
+          >
+            <button
+              ref={musicRowRef}
+              type="button"
+              data-testid="nav-music"
+              title={collapsed ? t("music.label.music") : undefined}
+              aria-haspopup={collapsed ? "true" : undefined}
+              aria-expanded={collapsed ? !!musicFlyout : undefined}
+              onClick={() => {
+                if (collapsed) { musicFlyout ? setMusicFlyout(null) : openMusicFlyout(); return; }
+                if (!musicOpen) toggleMusic(true);
+                navigate("/music/listen");
+              }}
+              className={`flex flex-1 items-center gap-3 rounded-lg py-2 ${collapsed ? "px-[9px]" : "px-3"} ${RAIL_GLIDE}`}
+            >
+              <Music size={18} className="shrink-0" />
+              {!collapsed && <span className="flex-1 truncate text-start">{t("music.label.music")}</span>}
+              {collapsed && <span className="sr-only">{t("music.label.music")}</span>}
+            </button>
+            {!collapsed && (
+              <button
+                type="button"
+                data-testid="nav-music-toggle"
+                onClick={() => toggleMusic(!musicOpen)}
+                aria-expanded={musicOpen}
+                aria-label={musicOpen ? t("navigation.accessibility.collapseMusic") : t("navigation.accessibility.expandMusic")}
+                className="me-1 rounded p-1.5 hover:bg-black/10"
+              >
+                <ChevronRight size={13} className={`transition-transform ${musicOpen ? "rotate-90" : "rtl:rotate-180"}`} />
+              </button>
+            )}
+          </div>
+          {!collapsed && musicOpen && (
+            <div className="ms-[18px] mt-0.5 space-y-0.5 border-s ps-2.5" style={{ borderColor: "var(--color-border)" }}>
+              {MUSIC_CHILDREN.map(renderMusicChild)}
+            </div>
+          )}
+        </div>
+      );
+    }
     if (entry.kind === "files") {
       if (visibleFilesChildren.length === 0) return null;
       // The child carries the highlight while the tree is open; the parent takes
@@ -869,6 +1004,31 @@ export function Sidebar() {
               {t("common.label.files")}
             </p>
             {visibleFilesChildren.map((c) => renderFilesChild(c))}
+          </div>
+        </>
+      )}
+
+      {/* Collapsed-mode Music flyout, the same as the Files one above. */}
+      {musicFlyout && collapsed && musicOn && (
+        <>
+          <div className="fixed inset-0 z-40" aria-hidden="true" onClick={() => setMusicFlyout(null)} />
+          <div
+            data-testid="nav-music-flyout"
+            className="anim-pop-in fixed z-50 w-52 overflow-y-auto rounded-lg border p-1.5 shadow-lg"
+            style={{
+              top: musicFlyout.top,
+              left: musicFlyout.left, // rtl-ok: mirrored, flyoutBeside picks the side
+              right: musicFlyout.right, // rtl-ok: mirrored, flyoutBeside picks the side
+              maxHeight: FLYOUT_MAX_H,
+              transformOrigin: dir === "rtl" ? "top right" : "top left",
+              borderColor: "var(--color-border)",
+              background: "var(--color-bg)",
+            }}
+          >
+            <p className="px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+              {t("music.label.music")}
+            </p>
+            {MUSIC_CHILDREN.map(renderMusicChild)}
           </div>
         </>
       )}

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   libraryRequestPath, mergeLibraryPages, formatItemDate, kindForFilter, sortOptionsFor, plural,
   defaultLayoutFor, loadLibraryLayouts, saveLibraryLayout, LIBRARY_LAYOUT_KEY,
-  LIBRARY_PAGE_SIZE, cursorDepth, type LibraryPage, type LibraryItem,
+  LIBRARY_PAGE_SIZE, cursorDepth, libraryQueryKey, copyKind, isVideoItem, takenIsWallClockOf, type LibraryPage, type LibraryItem,
 } from "./library-request.ts";
 import { setTranslator } from "./locale-state.ts";
 import { makeT } from "../../i18n/translator.ts";
@@ -220,4 +220,67 @@ test("mergeLibraryPages places a window that starts mid-month inside the whole m
   assert.equal(mergeLibraryPages([asc], { counts }, 120, "asc").months[0].offset, 10);
   // Nothing skipped: no offset at all.
   assert.equal(mergeLibraryPages([mid], { counts }, 0).months[0].offset, undefined);
+});
+
+// ── Album options: opt-in, Files feeds keep their request and key ──
+
+test("Files feeds keep their exact request path and query key", () => {
+  const view = { workspaceId: "ws1", kind: "photos", sort: "taken_desc", q: "" } as const;
+  assert.equal(libraryRequestPath(view, null), "/api/library?workspace_id=ws1&kind=photos&limit=60&sort=taken_desc");
+  assert.deepEqual(libraryQueryKey(view), ["library", "ws1", "photos", "taken_desc", ""]);
+});
+
+test("media kind with archived and filter go on the library request with the viewer's zone", () => {
+  const view = { workspaceId: "ws1", kind: "media", sort: "taken_desc", q: "", archived: "exclude", filter: "favourites" } as const;
+  const path = libraryRequestPath(view, "c1", 180);
+  const url = new URL(path, "https://x.test");
+  assert.equal(url.pathname, "/api/library");
+  assert.equal(url.searchParams.get("kind"), "media");
+  assert.equal(url.searchParams.get("archived"), "exclude");
+  assert.equal(url.searchParams.get("filter"), "favourites");
+  assert.equal(url.searchParams.get("tz_offset"), "180");
+  assert.equal(url.searchParams.get("cursor"), "c1");
+});
+
+test("archived only", () => {
+  const view = { workspaceId: "ws1", kind: "media", sort: "uploaded_desc", q: "", archived: "only" } as const;
+  assert.equal(new URL(libraryRequestPath(view, null, 0), "https://x.test").searchParams.get("archived"), "only");
+});
+
+test("an album feed reads the album's items route, paged and sorted, without kind or search", () => {
+  const view = { workspaceId: "ws 1", kind: "media", sort: "uploaded_desc", q: "ignored", albumId: "alb/1" } as const;
+  const url = new URL(libraryRequestPath(view, "cur", -60), "https://x.test");
+  assert.equal(url.pathname, "/api/albums/alb%2F1/items");
+  assert.equal(url.searchParams.get("workspace_id"), "ws 1");
+  assert.equal(url.searchParams.get("sort"), "uploaded_desc");
+  assert.equal(url.searchParams.get("limit"), "60");
+  assert.equal(url.searchParams.get("cursor"), "cur");
+  assert.equal(url.searchParams.get("tz_offset"), "-60");
+  assert.equal(url.searchParams.has("kind"), false);
+  assert.equal(url.searchParams.has("q"), false);
+});
+
+test("the query key gains one trailing object only with an album option, so index 2 stays the kind", () => {
+  const view = { workspaceId: "ws1", kind: "media", sort: "taken_desc", q: "", archived: "only", albumId: "a1" } as const;
+  const key = libraryQueryKey(view);
+  assert.equal(key[2], "media");
+  assert.deepEqual(key[5], { archived: "only", filter: null, albumId: "a1" });
+  assert.notDeepEqual(libraryQueryKey({ ...view, archived: "exclude" }), key);
+});
+
+test("copyKind lets a mixed feed borrow the photos words; isVideoItem tells videos apart", () => {
+  assert.equal(copyKind("media"), "photos");
+  assert.equal(copyKind("documents"), "documents");
+  assert.equal(isVideoItem({ name: "a.jpg", mime_type: "video/mp4" }), true);
+  assert.equal(isVideoItem({ name: "a.MOV" }), true);
+  assert.equal(isVideoItem({ name: "a.jpg" }), false);
+  assert.equal(isVideoItem({ name: "noext" }), false);
+});
+
+test("a row's wall-clock flag follows the server, else the kind", () => {
+  const base = item("a");
+  assert.equal(takenIsWallClockOf({ ...base, taken_is_wall_clock: false }, "photos"), false);
+  assert.equal(takenIsWallClockOf({ ...base, taken_is_wall_clock: true }, "videos"), true);
+  assert.equal(takenIsWallClockOf(base, "media"), true);
+  assert.equal(takenIsWallClockOf({ ...base, name: "a.mp4", mime_type: "video/mp4" }, "media"), false);
 });

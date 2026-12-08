@@ -156,8 +156,10 @@ export function packagedCsp(raw: CspInputs): string {
     `connect-src 'self' sentry-ipc: ${apiBase} ${socketOrigin(apiBase)} ${docsBase} ${chunkOrigins.join(" ")}`,
     // In-app file viewer: <video>/<audio> stream from the API, and the PDF
     // preview loads /raw in an <iframe>. Without these, media falls back to
-    // default-src 'self' and gets blocked.
-    `media-src 'self' blob: data: ${apiBase}`,
+    // default-src 'self' and gets blocked. dosya-media: is a Music song kept
+    // on this Mac, served from disk by main (media-protocol.ts) - media only,
+    // never connect-src, so no script can fetch the files.
+    `media-src 'self' blob: data: dosya-media: ${apiBase}`,
     `frame-src 'self' blob: ${apiBase} ${docsBase}`,
     "font-src 'self' data: blob:",
     "object-src 'none'",
@@ -176,7 +178,7 @@ export function devCsp(raw: CspInputs): string {
     "style-src 'self' 'unsafe-inline' blob:",
     `img-src 'self' data: blob: http://localhost:* ${apiBase} ${docsBase}`,
     `connect-src 'self' sentry-ipc: http://localhost:* ws://localhost:* ${apiBase} ${socketOrigin(apiBase)} ${docsBase} ${chunkOrigins.join(" ")}`,
-    `media-src 'self' blob: data: http://localhost:* ${apiBase}`,
+    `media-src 'self' blob: data: dosya-media: http://localhost:* ${apiBase}`,
     `frame-src 'self' blob: http://localhost:* ${apiBase} ${docsBase}`,
     "font-src 'self' data: blob:",
     "object-src 'none'",

@@ -504,3 +504,119 @@ export const mockWorkspaceDashboard = {
     { id: "ws_shared_1", name: "Design Studio", icon_initials: "DS", icon_color: "#8B5CF6", icon_image_url: null, role_id: "role_member", owner_name: "Dana Owner" },
   ],
 };
+
+// ── Music (music.spec.ts; startMockServer({ music: true })) ───────
+// Shapes mirror src/renderer/lib/music-api.ts. Both songs are the two sample
+// MP3 rows of mockFiles; the mock's /raw serves the same tagged file for both.
+
+/** Every permission the renderer checks, granted, plus access_music. */
+export const musicPermissions: Record<string, boolean> = Object.fromEntries(
+  [
+    "access_files", "access_music", "access_album", "access_dashboard", "access_upload", "access_shared",
+    "access_team", "access_settings", "create_folders", "create_share_links", "delete_any_file",
+    "delete_own_files", "download_files", "invite_members", "manage_roles", "manage_settings",
+    "rename_files", "rename_folders", "upload_files", "view_activity",
+  ].map((k) => [k, true]),
+);
+
+const MUSIC_SONG_BASE = {
+  extension: "mp3",
+  size_bytes: 532_672,
+  created_at: 1_740_830_400,
+  album: "Signal Hills",
+  album_artist: "Neon Aviary",
+  artist: "Neon Aviary",
+  disc_no: 1,
+  year: 2025,
+  genre: "Ambient",
+  duration_ms: 12_000,
+  has_artwork: 1 as const,
+  status: "done" as const,
+  read_at: 1_740_830_400,
+  folder_id: null,
+};
+
+export const mockMusicSongs = [
+  { ...MUSIC_SONG_BASE, file_id: "file_audio", name: "03 Midnight Ferry.mp3", title: "Midnight Ferry", track_no: 3 },
+  { ...MUSIC_SONG_BASE, file_id: "file_audio_2", name: "04 Harbour Static.mp3", title: "Harbour Static", track_no: 4 },
+];
+
+const MUSIC_LIST_BASE = {
+  created_by: "user_test_1",
+  description: null,
+  cover_file_id: null,
+  created_at: 1_740_830_400,
+  updated_at: 1_740_830_400,
+  access: "owner" as const,
+  song_count: 2,
+  duration_ms: 24_000,
+  cover_file_ids: ["file_audio", "file_audio_2"],
+  member_count: 0,
+  is_shared: false,
+  owner_name: "Test User",
+};
+
+export const mockMusicLists = [
+  {
+    ...MUSIC_LIST_BASE,
+    id: "mlist_night",
+    kind: "playlist" as const,
+    title: "Night Drive",
+    home_folder_id: null,
+    artist: null,
+    album_type: null,
+    release_date: null,
+    genre: null,
+  },
+  {
+    ...MUSIC_LIST_BASE,
+    id: "mlist_hills",
+    kind: "album" as const,
+    title: "Signal Hills",
+    home_folder_id: "folder_hills",
+    artist: "Neon Aviary",
+    album_type: "album" as const,
+    release_date: "2025",
+    genre: "Ambient",
+  },
+];
+
+export const mockMusicItems = mockMusicSongs.map((s, i) => ({
+  file_id: s.file_id,
+  position: i,
+  added_by: "user_test_1",
+  added_at: 1_740_830_400,
+  name: s.name,
+  size_bytes: s.size_bytes,
+  extension: s.extension,
+  meta: {
+    title: s.title, artist: s.artist, album: s.album, album_artist: s.album_artist, track_no: s.track_no,
+    disc_no: s.disc_no, year: s.year, genre: s.genre, duration_ms: s.duration_ms, has_artwork: s.has_artwork,
+    status: s.status, read_at: s.read_at,
+  },
+}));
+
+export const mockMusicTagAlbums = [
+  {
+    key: "neon-aviary|signal-hills",
+    album: "Signal Hills",
+    artist: "Neon Aviary",
+    year: 2025,
+    song_count: 2,
+    duration_ms: 24_000,
+    cover_file_id: "file_audio",
+  },
+];
+
+export const mockMusicTagArtists = [
+  { key: "neon-aviary", artist: "Neon Aviary", song_count: 2, album_count: 1, cover_file_id: "file_audio" },
+];
+
+export const mockMusicHome = {
+  recent: [
+    { kind: "list" as const, list: mockMusicLists[0] },
+    { kind: "song" as const, song: mockMusicSongs[0] },
+    { kind: "song" as const, song: mockMusicSongs[1] },
+  ],
+  counts: { songs: 2, favourites: 0, recently_added: 2, most_played: 1, missing_tags: 0 },
+};

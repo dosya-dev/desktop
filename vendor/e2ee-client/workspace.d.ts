@@ -113,6 +113,41 @@ export type Workspace = {
      * unforgeable hard anchor - see `openWorkspace`'s doc comment.
      */
     selfFounded: boolean;
+    /**
+     * The newest membership-log tip this `Workspace` has verified (`seq` of the
+     * last entry and the chain hash through it). Every later fetch of the log
+     * must still contain that exact entry: a shorter log is a rollback, a
+     * different hash at that seq a fork - either way this client refuses to
+     * use it, and above all refuses to SIGN on top of it (2026-12-08 bounty
+     * report: a truncated pre-revocation log turned the client into a signer
+     * of a forked history). In-memory, like `lastSeen`: across sessions the
+     * persisted root `floor` is what pins the log, because every root binds a
+     * log entry (`checkRootBindsLog`) and every `remove` lands together with a
+     * root that binds it.
+     */
+    lastLog?: {
+        seq: number;
+        headHash: Uint8Array;
+    };
+    /**
+     * Set when this `Workspace`'s key came from a LEGACY (v1) grant and there
+     * was nothing member-signed to confirm it against yet: no head, or a head
+     * with no root folder index (see `confirmWorkspaceKey`). The key is then
+     * exactly as trustworthy as the server that served it - a v1 grant does not
+     * authenticate the sealed key (2026-12-08 bounty report) - so it is used
+     * for nothing that ENCRYPTS: every write path refuses while this is set.
+     * Reading is unaffected (there is nothing encrypted to read yet).
+     *
+     * It clears itself the moment a verified head carries a root index the key
+     * decrypts (`getVerifiedHead`), and a mismatch there throws. For the one
+     * case a member hits in practice - their OWN self-grant on a Space that was
+     * never written - `commitFolderOps` instead re-initialises the Space under
+     * a fresh key of its own (`selfGrant`), which needs no trust in the served
+     * key at all.
+     */
+    unconfirmedKey?: {
+        selfGrant: boolean;
+    };
 };
 /**
  * A persistable §6 high-water mark: the newest verified root manifest
@@ -265,8 +300,8 @@ export declare function openWorkspace(api: ApiClient, session: Session, workspac
  * key they actually sign root manifests with - using their x25519
  * (encryption) key here instead would make every root THEY sign
  * unverifiable to every other member. `prev` is the log's current tip (its
- * LAST entry by `seq`, since `getMembershipLog` returns entries ordered
- * ascending) fetched fresh right before appending; this engine has no CAS
+ * LAST entry by `seq`) out of the log `getVerifiedHead` verified right
+ * before appending - never a raw server fetch; this engine has no CAS
  * loop over the log's `seq` (unlike the root-manifest commit's 409/rebase
  * loop) - a concurrent grant/revoke racing the same append would both
  * compute the same `prev` and submit the same `seq`, and the server's

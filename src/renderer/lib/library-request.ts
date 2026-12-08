@@ -10,6 +10,28 @@ export const LIBRARY_QUERY_ROOT = "library";
 export type LibraryKind = "photos" | "videos" | "documents";
 export type LibrarySort = "taken_desc" | "taken_asc" | "uploaded_desc";
 
+/**
+ * What a feed may ask GET /api/library for: the Files kinds, plus Album's
+ * `media` (photos and videos mixed, Live Photo twins left out). `media` has no
+ * words of its own: it borrows the photos copy (copyKind).
+ */
+export type LibraryFeedKind = LibraryKind | "media";
+
+/** The kind whose words a feed uses: a mixed feed counts as photos. */
+export function copyKind(kind: LibraryFeedKind): LibraryKind {
+  return kind === "media" ? "photos" : kind;
+}
+
+// Kept local (file-type.ts pulls in modules node:test cannot load). Same list as web's VIDEO_EXTS.
+const VIDEO_EXTS: ReadonlySet<string> = new Set(["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "flv", "mpg", "mpeg"]);
+
+/** A video row in a mixed feed (by type, else by extension). */
+export function isVideoItem(item: { name: string; mime_type?: string | null }): boolean {
+  if (item.mime_type) return item.mime_type.startsWith("video/");
+  const dot = item.name.lastIndexOf(".");
+  return dot >= 0 && VIDEO_EXTS.has(item.name.slice(dot + 1).toLowerCase());
+}
+
 /** The sidebar's type filters that open the library; every other filter is the folder listing. */
 export function kindForFilter(filter: string): LibraryKind | null {
   if (filter === "images") return "photos";
@@ -68,11 +90,27 @@ export interface LibraryItem {
   folder_id: string | null;
   /** Effective date, unix seconds: photos EXIF → source date → upload; videos and documents source date → upload. */
   taken_at: number;
+  /**
+   * Whether `taken_at` came from EXIF `captured_at` (a wall clock with no zone)
+   * rather than a real epoch. The server decides per row. Older APIs omit it.
+   */
+  taken_is_wall_clock?: boolean;
+}
+
+/**
+ * Should this row's date be read in UTC (the camera's own digits) or in the
+ * viewer's zone? The server's per-row flag; the per-kind guess is only the
+ * fallback for a server that does not send it.
+ */
+export function takenIsWallClockOf(item: LibraryItem, kind: LibraryFeedKind): boolean {
+  const flag = item.taken_is_wall_clock;
+  if (flag !== undefined && flag !== null) return !!flag;
+  return kind === "photos" || (kind === "media" && !isVideoItem(item));
 }
 
 export interface LibraryPage {
   ok: boolean;
-  kind?: LibraryKind;
+  kind?: LibraryFeedKind;
   months: { key: string; label: string; files: LibraryItem[] }[];
   next_cursor: string | null;
   counts?: Record<string, number>;
@@ -81,25 +119,72 @@ export interface LibraryPage {
   can_hide?: boolean;
 }
 
+/** Album's Archive: `exclude` is the timeline, `only` the Archive tab, `include` both. */
+export type LibraryArchived = "include" | "exclude" | "only";
+/** Album's timeline chips. */
+export type LibraryFilter = "favourites" | "live" | "screenshots";
+
 export interface LibraryView {
   workspaceId: string;
-  kind: LibraryKind;
+  kind: LibraryFeedKind;
   sort: LibrarySort;
   q: string;
+  /** Unset leaves the server default (archived photos stay in Files' own feeds). */
+  archived?: LibraryArchived;
+  filter?: LibraryFilter;
+  /** Set: the feed is this album's items (GET /api/albums/:id/items), same page shape. */
+  albumId?: string;
 }
 
+/** True when the view uses anything Album added; Files feeds never do. */
+function isAlbumView(view: LibraryView): boolean {
+  return view.kind === "media" || !!view.archived || !!view.filter || !!view.albumId;
+}
+
+/**
+ * [root, workspaceId, kind, sort, q], plus one trailing object only when an
+ * Album option is set - so the Files feeds keep the key they always had, and
+ * index 2 stays the kind (useLibrary's placeholder rule reads it).
+ */
 export function libraryQueryKey(view: LibraryView) {
-  return [LIBRARY_QUERY_ROOT, view.workspaceId, view.kind, view.sort, view.q] as const;
+  const base = [LIBRARY_QUERY_ROOT, view.workspaceId, view.kind, view.sort, view.q] as const;
+  if (!view.archived && !view.filter && !view.albumId) return base;
+  return [...base, { archived: view.archived ?? null, filter: view.filter ?? null, albumId: view.albumId ?? null }] as const;
 }
 
-export function libraryRequestPath(view: LibraryView, cursor: string | null): string {
+/** Minutes EAST of UTC for the viewer's clock (`getTimezoneOffset` reports minutes WEST). */
+export function viewerTzOffset(): number {
+  return -new Date().getTimezoneOffset();
+}
+
+/**
+ * The Files feeds send no zone (their request is unchanged); an Album view
+ * sends `tz_offset` so the server groups months in the viewer's zone.
+ */
+export function libraryRequestPath(view: LibraryView, cursor: string | null, tzOffset: number = viewerTzOffset()): string {
+  if (view.albumId) {
+    // The album route's own listing: kind, search and filters are the album's,
+    // so only paging, sort, the archive switch and the zone go along.
+    const params = new URLSearchParams({
+      workspace_id: view.workspaceId,
+      limit: String(LIBRARY_PAGE_SIZE),
+      sort: view.sort,
+      tz_offset: String(tzOffset),
+    });
+    if (view.archived) params.set("archived", view.archived);
+    if (cursor) params.set("cursor", cursor);
+    return `/api/albums/${encodeURIComponent(view.albumId)}/items?${params}`;
+  }
   const params = new URLSearchParams({
     workspace_id: view.workspaceId,
     kind: view.kind,
     limit: String(LIBRARY_PAGE_SIZE),
     sort: view.sort,
   });
+  if (isAlbumView(view)) params.set("tz_offset", String(tzOffset));
   if (view.q) params.set("q", view.q);
+  if (view.archived) params.set("archived", view.archived);
+  if (view.filter) params.set("filter", view.filter);
   if (cursor) params.set("cursor", cursor);
   return `/api/library?${params}`;
 }

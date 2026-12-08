@@ -1,0 +1,187 @@
+/**
+ * Music data, cached. Glue only: the calls live in @/lib/music-api.
+ *
+ * Keys all sit under ['music', ws]: the lists, one list, its items, the
+ * library views and the Listen now home. Every mutation invalidates that
+ * whole root, since a write can change a list, its counts, the library
+ * shelves and the home page at once.
+ */
+import { useEffect, useMemo, useRef } from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api-client';
+import { useWorkspace } from '@/lib/workspace-context';
+import {
+  listMusic, createMusicList, getMusicList, updateMusicList, deleteMusicList, listItems, addItems, removeItems,
+  reorderItems, getMembers, setMembers, ensureMusicHomeFolder, getLibrary, getMusicHome, recordPlay,
+  type LibraryParams, type MusicCreateInput, type MusicKind, type MusicListPatch, type MusicMember,
+} from '@/lib/music-api';
+
+export const MUSIC_QUERY_ROOT = 'music';
+export const musicQueryKey = (ws: string) => [MUSIC_QUERY_ROOT, ws] as const;
+
+/** The library and Listen now are recomputed over every song on the server, so a
+ *  read stays fresh for five minutes and window focus never re-reads it. Music
+ *  writes still refresh them at once (they invalidate the whole root). */
+export const MUSIC_STALE_MS = 5 * 60_000;
+
+function useWs(): string {
+  return useWorkspace().active?.id ?? '';
+}
+
+export function useMusicLists(kind?: MusicKind) {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'lists', kind ?? 'all'], queryFn: () => listMusic(ws, kind), enabled: !!ws });
+}
+
+export function useMusicList(id: string | null | undefined) {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'list', id ?? ''], queryFn: () => getMusicList(ws, id!), enabled: !!ws && !!id });
+}
+
+export function useMusicItems(id: string | null | undefined) {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'items', id ?? ''], queryFn: () => listItems(ws, id!), enabled: !!ws && !!id });
+}
+
+export function useMusicMembers(id: string | null | undefined, enabled = true) {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'members', id ?? ''], queryFn: () => getMembers(ws, id!), enabled: !!ws && !!id && enabled });
+}
+
+export function useMusicLibrary(params: LibraryParams = {}, enabled = true) {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'library', params], queryFn: () => getLibrary(ws, params), enabled: !!ws && enabled,
+    staleTime: MUSIC_STALE_MS, refetchOnWindowFocus: false,
+  });
+}
+
+/** The library API's largest page (library.ts accepts limit 1..500). */
+export const LIBRARY_MAX_PAGE = 500;
+
+type LibraryItem = { file_id?: string; key?: string };
+const itemKey = (i: LibraryItem) => i.file_id ?? i.key ?? '';
+
+function useLibraryPages(params: Omit<LibraryParams, 'cursor' | 'limit'>, pageSize: number, tag: string, enabled: boolean) {
+  const ws = useWs();
+  const query = useInfiniteQuery({
+    queryKey: [MUSIC_QUERY_ROOT, ws, tag, params, pageSize],
+    queryFn: ({ pageParam }) => getLibrary(ws, { ...params, cursor: pageParam, limit: pageSize }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: !!ws && enabled,
+    staleTime: MUSIC_STALE_MS,
+    refetchOnWindowFocus: false,
+  });
+  // The cursor is an offset over a live list, so a row can come back on the next page: keep the first copy.
+  const items = useMemo(() => {
+    const seen = new Map<string, unknown>();
+    for (const p of query.data?.pages ?? []) for (const i of p.items as LibraryItem[]) if (!seen.has(itemKey(i))) seen.set(itemKey(i), i);
+    return [...seen.values()];
+  }, [query.data]);
+  return { query, items, total: query.data?.pages[0]?.total ?? 0 };
+}
+
+/**
+ * One library view read page by page: `items` so far, the server's `total`,
+ * and `loadMore` for a "Load more" button (`hasMore` says whether one is due).
+ */
+export function useMusicLibraryPaged(params: Omit<LibraryParams, 'cursor' | 'limit'>, pageSize = 100) {
+  const { query, items, total } = useLibraryPages(params, pageSize, 'library-paged', true);
+  return {
+    items, total,
+    isLoading: query.isLoading,
+    isError: query.isError && !query.data,
+    hasMore: !!query.hasNextPage,
+    loadingMore: query.isFetchingNextPage,
+    loadMoreFailed: query.isFetchNextPageError && !query.isFetching,
+    loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); },
+  };
+}
+
+/**
+ * EVERY row of one library view (an artist's songs, a tag album), read in the
+ * largest pages so Play queues the whole set. `done` once the last page is in;
+ * a failed page stops the reading (no retry loop) and sets `isError`.
+ */
+export function useMusicLibraryAll(params: Omit<LibraryParams, 'cursor' | 'limit'>, enabled = true) {
+  const { query, items, total } = useLibraryPages(params, LIBRARY_MAX_PAGE, 'library-all', enabled);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
+  // The page count is a dependency too: a page that lands in the same render batch it was asked in
+  // leaves every flag as it was, and the next page must still be asked for.
+  const pages = query.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [pages, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  return {
+    items, total,
+    done: query.isSuccess && !hasNextPage,
+    isError: query.isError && !query.isFetching,
+  };
+}
+
+export function useMusicHome() {
+  const ws = useWs();
+  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'home'], queryFn: () => getMusicHome(ws), enabled: !!ws,
+    staleTime: MUSIC_STALE_MS, refetchOnWindowFocus: false,
+  });
+}
+
+/** A mutation bound to the active workspace that refreshes every Music query on success. */
+function useMusicMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>) {
+  const qc = useQueryClient();
+  const wsRef = useRef(useWs());
+  wsRef.current = useWs();
+  return useMutation({
+    // The workspace is read once, when the write starts (onMutate), and that same
+    // id is used for the request and the invalidation: a switch while the write is
+    // in flight still refreshes the workspace that was written to.
+    onMutate: () => ({ ws: wsRef.current }),
+    mutationFn: (vars: V) => fn(wsRef.current, vars),
+    onSuccess: (_data, _vars, ctx) => {
+      void qc.invalidateQueries({ queryKey: musicQueryKey(ctx.ws) });
+    },
+  });
+}
+
+export const useCreateMusicList = () => useMusicMutation((ws, v: MusicCreateInput) => createMusicList(ws, v));
+export const useUpdateMusicList = () => useMusicMutation((ws, v: { id: string; patch: MusicListPatch }) => updateMusicList(ws, v.id, v.patch));
+export const useDeleteMusicList = () => useMusicMutation((ws, v: { id: string; keepFolder: boolean }) => deleteMusicList(ws, v.id, v.keepFolder));
+export const useAddMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => addItems(ws, v.id, v.fileIds));
+export const useRemoveMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => removeItems(ws, v.id, v.fileIds));
+export const useReorderMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => reorderItems(ws, v.id, v.fileIds));
+export const useSetMusicMembers = () =>
+  useMusicMutation((ws, v: { id: string; members: Array<Pick<MusicMember, 'principal_type' | 'principal_id' | 'role'>> }) => setMembers(ws, v.id, v.members));
+export const useEnsureMusicHomeFolder = () => useMusicMutation((ws, v: { id: string }) => ensureMusicHomeFolder(ws, v.id));
+
+/** Fire-and-forget play history: does not refresh queries (Listen now reloads when opened). */
+export function useRecordPlay() {
+  const ws = useWs();
+  return useMutation({ mutationFn: (v: { fileId: string; listId?: string | null }) => recordPlay(ws, v.fileId, v.listId) });
+}
+
+/** One workspace member, as GET /api/team lists them (the Share dialog and "Added by"). */
+export interface RosterMember {
+  user_id: string;
+  name: string;
+  email: string;
+  is_you?: boolean;
+}
+
+/** PUT members takes at most this many entries. */
+export const MAX_MUSIC_MEMBERS = 100;
+
+/**
+ * The workspace's members, or `unavailable` when this role may not list them.
+ * Kept outside the Music root so a Music write does not re-read the roster.
+ */
+export function useMusicRoster(enabled = true) {
+  const ws = useWs();
+  const q = useQuery({
+    queryKey: ['music-roster', ws],
+    queryFn: async () => (await api.get<{ ok: boolean; members?: RosterMember[] }>(`/api/team?workspace_id=${encodeURIComponent(ws)}`)).members ?? [],
+    enabled: !!ws && enabled,
+    retry: false,
+    staleTime: 60_000,
+  });
+  return { members: q.data ?? [], unavailable: q.isError, loaded: q.isSuccess };
+}

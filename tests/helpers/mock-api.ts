@@ -53,6 +53,15 @@ export interface MockApiOptions {
    * Setup), an identity (200, Unlock), or a server error (500, Retry).
    */
   e2eeIdentity?: "none" | "present" | "error";
+  /**
+   * Music on for the test user: every workspace reports `music_enabled: 1`,
+   * /api/me/permissions carries a map that grants `access_music` (and every
+   * permission the app checks, so nothing else flips off), and the
+   * /api/music/* routes answer with the canned shapes of
+   * src/renderer/lib/music-api.ts. Off by default: the Music sidebar entry
+   * and player would otherwise appear in every unrelated spec.
+   */
+  music?: boolean;
 }
 
 export interface MockServer {
@@ -64,7 +73,12 @@ export interface MockServer {
 export async function startMockServer(
   options: MockApiOptions = {},
 ): Promise<MockServer> {
-  const { authenticated = true, workspaces = [data.mockWorkspace], uploadDelayMs = 0, e2eeIdentity = "none", user: userOverrides = {} } = options;
+  const { authenticated = true, workspaces: baseWorkspaces = [data.mockWorkspace], uploadDelayMs = 0, e2eeIdentity = "none", user: userOverrides = {}, music = false } = options;
+  const workspaces = music
+    ? baseWorkspaces.map((w) => ({ ...(w as Record<string, unknown>), music_enabled: 1 }))
+    : baseWorkspaces;
+  /** Every POST /api/music/plays body, so a spec can assert a play was recorded. */
+  const musicPlays: unknown[] = [];
   const mockUser = { ...data.mockUser, ...userOverrides };
 
   // Test-only instrumentation: counts POST /api/upload/init calls so specs
@@ -871,6 +885,47 @@ export async function startMockServer(
       });
     }
 
+    // ── Music ─────────────────────────────────────────────
+    // Canned shapes of src/renderer/lib/music-api.ts. Both songs are the
+    // sample MP3 (served by the /raw handler above, Range included), so the
+    // player really decodes and plays them.
+    if (music && path.startsWith("/api/music/")) {
+      if (path === "/api/music/home" && method === "GET") {
+        return json({ ok: true, ...data.mockMusicHome });
+      }
+      if (path === "/api/music/library" && method === "GET") {
+        const view = url.searchParams.get("view") ?? "songs";
+        const items =
+          view === "albums" ? data.mockMusicTagAlbums : view === "artists" ? data.mockMusicTagArtists : data.mockMusicSongs;
+        return json({ ok: true, view, items, next_cursor: null, total: items.length, truncated: false });
+      }
+      if (path === "/api/music/lists" && method === "GET") {
+        const kind = url.searchParams.get("kind");
+        return json({ ok: true, lists: data.mockMusicLists.filter((l) => !kind || l.kind === kind) });
+      }
+      const listMatch = /^\/api\/music\/lists\/([^/]+)(\/items)?$/.exec(path);
+      if (listMatch && method === "GET") {
+        const list = data.mockMusicLists.find((l) => l.id === decodeURIComponent(listMatch[1]));
+        if (!list) return json({ ok: false, error: "not_found" }, 404);
+        if (listMatch[2]) return json({ ok: true, items: data.mockMusicItems, hidden_count: 0 });
+        return json({
+          ok: true,
+          list,
+          members: [],
+          home_folder: list.kind === "album" ? { id: list.home_folder_id, state: "ok", can_upload: true, reason: null } : null,
+        });
+      }
+      if (path === "/api/music/plays" && method === "POST") {
+        void readBody(req).then((body) => {
+          musicPlays.push(body);
+          res.writeHead(204, corsHeaders);
+          res.end();
+        });
+        return;
+      }
+    }
+    if (path === "/__test/music-plays" && method === "GET") return json({ ok: true, plays: musicPlays });
+
     // ── Roles ─────────────────────────────────────────────
     if (/\/roles/.test(path) && method === "GET") {
       return json({
@@ -888,6 +943,17 @@ export async function startMockServer(
     // open exactly as it does today - returning {} here would resolve every
     // permission to false and flip gated controls off across unrelated specs.
     if (path === "/api/me/permissions" && method === "GET") {
+      if (music) {
+        return json({
+          ok: true,
+          user_id: "user_test_1",
+          role_id: "role_owner",
+          role_name: "owner",
+          is_builtin: true,
+          root_folder_id: null,
+          permissions: data.musicPermissions,
+        });
+      }
       return json({
         ok: true,
         user_id: "user_test_1",

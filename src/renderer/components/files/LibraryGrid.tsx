@@ -81,6 +81,8 @@ export interface LibraryGridProps {
   onSelectMany: (ids: string[]) => void;
   onFavourite: (id: string) => void;
   onContextMenu: (e: ReactMouseEvent, file: LibraryItem) => void;
+  /** False hides the checkboxes and Select all and ignores select gestures (an album viewer). Default true. */
+  selectable?: boolean;
   /**
    * The feed this grid shows (the library query key, as JSON). A new key
    * resets the auto-load gate, and the sync check uses it to find the rows
@@ -157,7 +159,7 @@ export function LibraryGrid(props: LibraryGridProps) {
     kind, months, total, loaded, hasMore, isLoading, isLoadingMore, error, search,
     selected, favourites, unlockedFiles, uploadThumbs = false, activeId, tileSize, layout, columns,
     onLoadMore, onRetry, onUploadClick, onOpen, onToggleSelect, onSelectMany, onFavourite, onContextMenu,
-    hasPrevious = false, isLoadingPrevious = false, onLoadPrevious, viewKey,
+    hasPrevious = false, isLoadingPrevious = false, onLoadPrevious, viewKey, selectable = true,
   } = props;
   const t = useT();
   const { virtualOverscanRows } = useResourceBudget();
@@ -306,11 +308,12 @@ export function LibraryGrid(props: LibraryGridProps) {
   const latest = useRef({ onOpen, onToggleSelect, onFavourite, onContextMenu });
   latest.current = { onOpen, onToggleSelect, onFavourite, onContextMenu };
   const handlers = useMemo<ItemHandlers>(() => ({
+    selectable,
     open: (f) => latest.current.onOpen(f),
-    toggle: (id) => latest.current.onToggleSelect(id),
+    toggle: (id) => { if (selectable) latest.current.onToggleSelect(id); },
     favourite: (id) => latest.current.onFavourite(id),
     contextMenu: (e, f) => latest.current.onContextMenu(e, f),
-  }), []);
+  }), [selectable]);
 
   // A tile covers itemH css px on its long side for photos and documents.
   const thumbSize = gridThumbSize(list ? 28 : itemH);
@@ -602,7 +605,7 @@ export function LibraryGrid(props: LibraryGridProps) {
 
           if (row.type === "header") {
             const m = months[row.month];
-            const selectable = m.files.filter((f) => f.lock_mode !== "full_lock" || unlockedFiles.has(f.id)).map((f) => f.id);
+            const selectableIds = m.files.filter((f) => f.lock_mode !== "full_lock" || unlockedFiles.has(f.id)).map((f) => f.id);
             const partial = m.files.length < m.count;
             return (
               <div
@@ -618,13 +621,13 @@ export function LibraryGrid(props: LibraryGridProps) {
                 <h3 className="text-[15px] font-semibold leading-5 tracking-tight">{m.label}</h3>
                 <span className="text-xs tabular-nums text-[var(--color-text-muted)]">{plural(kind, m.count)}</span>
                 {partial && <span className="text-[11px] tabular-nums text-[var(--color-text-muted)]">{t("files.label.filecountLoaded", { fileCount: String(m.files.length) })}</span>}
-                <button
+                {selectable && <button
                   type="button"
                   className="ms-auto rounded px-1.5 py-0.5 text-[11px] text-[var(--color-text-muted)] opacity-0 transition-opacity hover:bg-[var(--color-bg-tertiary)] hover:text-[var(--color-text)] focus-visible:opacity-100 group-hover/month:opacity-100"
-                  onClick={() => onSelectMany(selectable)}
+                  onClick={() => onSelectMany(selectableIds)}
                 >
-                  {partial ? t("files.action.selectSelectableCountLoaded", { selectableCount: String(selectable.length) }) : t("common.action.selectAll")}
-                </button>
+                  {partial ? t("files.action.selectSelectableCountLoaded", { selectableCount: String(selectableIds.length) }) : t("common.action.selectAll")}
+                </button>}
                 </div>
               </div>
             );
@@ -706,15 +709,17 @@ export function LibraryGrid(props: LibraryGridProps) {
   );
 }
 
-/** Stable, id-based handlers shared by every tile (see `handlers` in LibraryGrid). */
-interface ItemHandlers {
+/** Stable, id-based handlers shared by every tile (see `handlers` in LibraryGrid). Album bodies build their own. */
+export interface ItemHandlers {
+  /** False: no checkbox, and toggle does nothing. */
+  selectable: boolean;
   open: (file: LibraryItem) => void;
   toggle: (id: string) => void;
   favourite: (id: string) => void;
   contextMenu: (e: ReactMouseEvent, file: LibraryItem) => void;
 }
 
-type TileProps = {
+export type TileProps = {
   file: LibraryItem; selected: boolean; anySelected: boolean; active: boolean; isFavourite: boolean; unlockToken: string | null;
   uploadThumb?: boolean;
   handlers: ItemHandlers;
@@ -752,7 +757,8 @@ function useTileActions(file: LibraryItem, h: ItemHandlers) {
   };
 }
 
-const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active, isFavourite, unlockToken, uploadThumb = false, handlers, thumbSize }: TileProps & { thumbSize: ThumbSize }) {
+/** `natural`: the photo at its own shape (an album Board) instead of a square crop. */
+export const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active, isFavourite, unlockToken, uploadThumb = false, handlers, thumbSize, natural = false }: TileProps & { thumbSize: ThumbSize; natural?: boolean }) {
   const { onOpen, onToggle, onFavourite, onContextMenu } = useTileActions(file, handlers);
   const ownDir = useAutoDir();
   const t = useT();
@@ -767,16 +773,16 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut; the OpenControl inside is the keyboard and screen reader path
     <div
       data-testid={`photo-${file.id}`}
-      className={`group relative aspect-square cursor-pointer overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
+      className={`group relative ${natural ? "" : "aspect-square "}cursor-pointer overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)] has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-[var(--color-primary)] ${
         selected ? "ring-2 ring-inset ring-[var(--color-primary)]" : active ? "ring-2 ring-[var(--color-active-ring)]" : "ring-1 ring-black/10"
       }`}
       onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || (anySelected && !locked)) onToggle(); else onOpen(); }}
       onContextMenu={onContextMenu}
     >
       <OpenControl name={file.name} onKey={onKey} />
-      <div className={`absolute inset-0 transition-transform duration-200 ease-out ${selected ? "scale-[.88] overflow-hidden rounded-md" : "group-hover:scale-[1.03]"}`}>
+      <div className={`${natural ? "relative min-h-24" : "absolute inset-0"} transition-transform duration-200 ease-out ${selected ? "scale-[.88] overflow-hidden rounded-md" : "group-hover:scale-[1.03]"}`}>
         {locked ? (
-          <div className="flex h-full w-full items-center justify-center bg-neutral-900 text-white/70"><Lock size={20} /></div>
+          <div className={`flex ${natural ? "h-32" : "h-full"} w-full items-center justify-center bg-neutral-900 text-white/70`}><Lock size={20} /></div>
         ) : (
           <FilePreviewImage
             fileId={file.id}
@@ -786,9 +792,9 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
             size={thumbSize}
             fileSize={file.size_bytes}
             uploadThumb={uploadThumb && (!file.lock_mode || file.lock_mode === "none")}
-            className="h-full w-full object-cover"
+            className={natural ? "block h-auto w-full" : "h-full w-full object-cover"}
             fallback={
-              <div className="flex h-full w-full items-center justify-center" style={{ background: `linear-gradient(135deg, ${colorFor(file.name)}22, #0a0a0a)` }}>
+              <div className={`flex ${natural ? "h-32" : "h-full"} w-full items-center justify-center`} style={{ background: `linear-gradient(135deg, ${colorFor(file.name)}22, #0a0a0a)` }}>
                 <span className="font-mono text-sm font-bold uppercase tracking-widest" style={{ color: colorFor(file.name) }}>{ext}</span>
               </div>
             }
@@ -796,7 +802,7 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
         )}
       </div>
 
-      {!locked && (
+      {!locked && handlers.selectable && (
         <input
           type="checkbox"
           aria-label={t("files.accessibility.selectName", { name: file.name })}
@@ -827,7 +833,7 @@ const PhotoTile = memo(function PhotoTile({ file, selected, anySelected, active,
 // No poster in this pass, so the card is a tinted 16:9 plate: a centred play
 // mark (a lock, when the file is locked), the format top-right, and the name
 // and size always on - there is nothing to reveal on hover.
-const VideoCard = memo(function VideoCard({ file, selected, anySelected, active, isFavourite, unlockToken, handlers }: TileProps) {
+export const VideoCard = memo(function VideoCard({ file, selected, anySelected, active, isFavourite, unlockToken, handlers }: TileProps) {
   const { onOpen, onToggle, onFavourite, onContextMenu } = useTileActions(file, handlers);
   const ownDir = useAutoDir();
   const t = useT();
@@ -860,7 +866,7 @@ const VideoCard = memo(function VideoCard({ file, selected, anySelected, active,
         {locked ? <Lock size={16} /> : <Play size={16} className="ml-0.5 fill-white" />}
       </span>
       <span className="absolute inset-e-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider">{ext}</span>
-      {!locked && (
+      {!locked && handlers.selectable && (
         <input
           type="checkbox"
           aria-label={t("files.accessibility.selectName", { name: file.name })}
@@ -918,7 +924,7 @@ const DocumentTile = memo(function DocumentTile({ file, selected, anySelected, a
       <div className="absolute inset-0 flex items-center justify-center">
         <FileIcon name={file.name} size={48} />
       </div>
-      {!locked && (
+      {!locked && handlers.selectable && (
         <input
           type="checkbox"
           aria-label={t("files.accessibility.selectName", { name: file.name })}
@@ -986,7 +992,7 @@ const LibraryListRow = memo(function LibraryListRow({ file, kind, columns, selec
       onContextMenu={onContextMenu}
     >
       <OpenControl name={file.name} onKey={onKey} />
-      {locked ? (
+      {locked || !handlers.selectable ? (
         <span className="h-4 w-4 shrink-0" />
       ) : (
         <input

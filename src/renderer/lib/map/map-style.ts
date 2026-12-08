@@ -58,6 +58,13 @@ const DARK: Palette = {
   label: '#b6c0b6', waterLabel: '#6a8aa5', labelHalo: '#0d1b2a',
 };
 
+/** The same map without its text labels: for small maps (a trip card's corner), where town names would cover the route. */
+export function buildMapStyleNoLabels(dark: boolean, hasBasemap = false): StyleSpecification {
+  const style = buildMapStyle(dark, hasBasemap);
+  const { glyphs: _glyphs, ...rest } = style;
+  return { ...rest, layers: style.layers.filter((l) => l.type !== 'symbol') };
+}
+
 export function buildMapStyle(dark: boolean, hasBasemap = false): StyleSpecification {
   if (!hasBasemap) return emptyStyle(dark);
   const c = dark ? DARK : LIGHT;

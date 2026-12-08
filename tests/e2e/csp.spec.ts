@@ -76,6 +76,31 @@ test.describe("Renderer Content-Security-Policy", () => {
     expect(csp).toContain("base-uri 'self'");
   });
 
+  test("media-src lets the Music player load songs kept on this Mac (dosya-media:)", async ({ appPage }) => {
+    const { headers } = await probe(appPage, "app://bundle/index.html");
+    const media = (headers["content-security-policy"] ?? "").split("; ").find((d) => d.startsWith("media-src "));
+    expect(media, "the policy must have a media-src").toBeTruthy();
+    expect(media!.split(" ")).toContain("dosya-media:");
+    // Media only: a script cannot fetch the kept files.
+    const connect = (headers["content-security-policy"] ?? "").split("; ").find((d) => d.startsWith("connect-src ")) ?? "";
+    expect(connect.split(" ")).not.toContain("dosya-media:");
+  });
+
+  test("an <audio> may load dosya-media: (a song not kept is a plain load error, not a CSP refusal)", async ({ appPage }) => {
+    const outcome = await appPage.evaluate(() => new Promise<string>((resolve) => {
+      const onViolation = (e: SecurityPolicyViolationEvent) => {
+        if (e.blockedURI.startsWith("dosya-media")) resolve(`csp:${e.violatedDirective}`);
+      };
+      document.addEventListener("securitypolicyviolation", onViolation);
+      const el = new Audio();
+      el.addEventListener("error", () => setTimeout(() => resolve(`error:${el.error?.code}`), 200));
+      el.src = "dosya-media://file/not_kept_here";
+      el.load();
+      setTimeout(() => resolve("timeout"), 5000);
+    }));
+    expect(outcome).toMatch(/^error:/);
+  });
+
   test("the reconstructed document response keeps its status and Content-Type", async ({ appPage }) => {
     // `net.fetch` returns a Response whose headers cannot be mutated, so the
     // handler builds a NEW Response to add the policy. Losing Content-Type in

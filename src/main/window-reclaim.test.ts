@@ -334,3 +334,57 @@ test("a window hidden to the tray IS still reclaimed", () => {
   timers.splice(0).forEach((t) => t.fn());
   assert.equal(destroyed, true);
 });
+
+test("reclaim held while playing", () => {
+  // Music keeps playing from the tray: the renderer IS the player, so
+  // destroying it would stop the song. While main has been told playback is
+  // running, the hidden window survives WINDOW_RECLAIM_MS; once it stops, the
+  // next timer reclaims it as usual.
+  const { clock, reclaimer, destroyedCount } = makeReclaimer();
+
+  reclaimer.setPlaying(true);
+  reclaimer.onHide();
+  clock.fire();
+  assert.equal(destroyedCount(), 0, "a playing window must not be reclaimed");
+  assert.equal(clock.pendingCount(), 1, "the hold re-arms the timer instead of dropping it");
+  clock.fire();
+  assert.equal(destroyedCount(), 0, "still playing, still held");
+
+  reclaimer.setPlaying(false);
+  assert.equal(destroyedCount(), 0, "stopping never destroys on the spot");
+  clock.fire();
+  assert.equal(destroyedCount(), 1, "reclaimed on the next timer once playback stopped");
+});
+
+test("stopping playback while hidden waits a full delay before reclaiming", () => {
+  const { clock, reclaimer, destroyedCount } = makeReclaimer();
+
+  reclaimer.setPlaying(true);
+  reclaimer.onHide();
+  reclaimer.setPlaying(false);
+  assert.deepEqual(clock.pendingDelays(), [5_000], "one timer, the full delay, never stacked");
+  clock.fire();
+  assert.equal(destroyedCount(), 1);
+});
+
+test("playback state changes on a visible window arm nothing", () => {
+  const { clock, reclaimer, destroyedCount } = makeReclaimer({ isHidden: () => false });
+
+  reclaimer.setPlaying(true);
+  reclaimer.setPlaying(false);
+  assert.equal(clock.pendingCount(), 0);
+  assert.equal(destroyedCount(), 0);
+});
+
+test("the verify backstop does not reclaim a playing window", () => {
+  const { clock, reclaimer, destroyedCount } = makeReclaimer({ verifyIntervalMs: 5_000 });
+
+  reclaimer.setPlaying(true);
+  // Hidden without a hide event: the backstop arms the destroy timer...
+  clock.fire();
+  // ...which then fires and must hold.
+  clock.fire();
+  clock.fire();
+  assert.equal(destroyedCount(), 0);
+  reclaimer.dispose();
+});

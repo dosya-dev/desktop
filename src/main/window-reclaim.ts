@@ -35,6 +35,13 @@ export interface WindowReclaimerOptions {
 export interface WindowReclaimer {
   onHide(): void;
   onShow(): void;
+  /**
+   * The renderer reports whether music is playing. While it is, a hidden
+   * window is not destroyed: the renderer IS the player, and tearing it down
+   * would stop the song. The destroy timer keeps re-arming instead, so once
+   * playback stops the window is reclaimed on the next timer as usual.
+   */
+  setPlaying(playing: boolean): void;
   dispose(): void;
 }
 
@@ -45,6 +52,7 @@ export function createWindowReclaimer(opts: WindowReclaimerOptions): WindowRecla
   let timer: unknown = null;
   let verifyTimer: unknown = null;
   let disposed = false;
+  let playing = false;
 
   const clear = (): void => {
     if (timer !== null) {
@@ -60,7 +68,13 @@ export function createWindowReclaimer(opts: WindowReclaimerOptions): WindowRecla
       timer = null;
       // Re-check at fire time: quit owns the window during shutdown, and a
       // window shown through a path that bypassed onShow must survive.
-      if (!opts.isQuitting() && opts.isHidden()) opts.destroy();
+      if (opts.isQuitting() || !opts.isHidden()) return;
+      // Held while music plays from the tray: wait another period.
+      if (playing) {
+        armDestroy();
+        return;
+      }
+      opts.destroy();
     }, opts.delayMs);
   };
 
@@ -91,6 +105,14 @@ export function createWindowReclaimer(opts: WindowReclaimerOptions): WindowRecla
     },
     onShow() {
       clear();
+    },
+    setPlaying(next) {
+      if (disposed || next === playing) return;
+      playing = next;
+      // Playback stopped on a hidden window: the full delay starts now, so
+      // the window lives delayMs past the last song rather than vanishing
+      // the moment the music ends.
+      if (!playing && !opts.isQuitting() && opts.isHidden()) armDestroy();
     },
     dispose() {
       disposed = true;

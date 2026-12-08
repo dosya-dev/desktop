@@ -8,6 +8,7 @@ import { md5FromEtag } from "./etag";
 import { UnsafeSyncPathError } from "./filesystem-safety";
 import type { EnvProvider } from "./env-provider";
 import { sessionCookieHeader } from "../session-cookie";
+import { markFromInternet } from "../mark-of-the-web";
 import { syncDir } from "./config";
 import { DEVICE_ID_HEADER, currentDeviceId, ensureDeviceId } from "./device-id";
 import {
@@ -343,6 +344,17 @@ export class RemoteClient {
   private apiBase: string;
   /** Host services (auth cookie, proxy, dev flag) - see env-provider.ts. */
   private env: EnvProvider;
+
+  /**
+   * Marks a finished download as from the internet (Windows Zone.Identifier,
+   * macOS quarantine) while it is still the temp file, as manual downloads
+   * already are (ipc.ts). Synced files had no mark, so an .exe or macro
+   * document a teammate uploaded opened from the sync folder with no
+   * SmartScreen / Protected View / Gatekeeper check (bounty ct_6QeM). Never
+   * throws: a volume without streams or xattrs keeps the file unmarked.
+   * Replaceable in tests.
+   */
+  markDownloaded: (tmpPath: string) => Promise<unknown> = (tmpPath) => markFromInternet(tmpPath, this.apiBase);
 
   constructor(apiBase: string, env: EnvProvider) {
     this.apiBase = apiBase;
@@ -1014,6 +1026,14 @@ export class RemoteClient {
                     }
                   }
                   await assertSafe();
+                  // Marked on the temp file, before the rename makes it
+                  // visible: the watcher ignores *.dosya-sync-tmp, and the
+                  // engine stats the file only after the rename (and after
+                  // applyDownloadedMtime), so whatever the stream/xattr write
+                  // does to the timestamps is part of the recorded baseline
+                  // and not read as a local edit. Size and content are
+                  // untouched (the mark lives outside the main data stream).
+                  await this.markDownloaded(tmpPath);
                   // The plan was made from a scan; the file may have been
                   // saved since. The engine's hook refuses the replacement
                   // then, and the download is discarded rather than renamed

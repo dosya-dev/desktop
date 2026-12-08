@@ -11,7 +11,9 @@
 // It refuses to publish unless:
 //   - the Authenticode signature verifies (osslsigncode verify on macOS/Linux,
 //     Get-AuthenticodeSignature on Windows), carries a timestamp, and the
-//     signer CN is the expected publisher (--publisher, default DOSYA PTY LTD);
+//     signer CN is the expected publisher (--publisher, default DOSYA PTY LTD)
+//     and one of the publisherName values pinned in electron-builder.yml,
+//     which installed clients enforce;
 // then it recomputes SHA-512 and size from the SIGNED bytes (Authenticode
 // rewrites the file, so CI's numbers are wrong for it), makes the Ed25519
 // update signature over those bytes (Strix #2), uploads the exe to
@@ -37,6 +39,8 @@ import {
   mergeWindowsBuild,
   parseOsslsigncodeVerify,
   parsePowerShellSignature,
+  pinProblem,
+  pinnedPublisherNames,
   powerShellProbe,
   windowsBuildEntry,
   type AuthenticodeResult,
@@ -103,6 +107,10 @@ function verifyAuthenticode(path: string): AuthenticodeResult {
 say(`verifying the Authenticode signature of ${fileName} ...`);
 const auth = verifyAuthenticode(exePath);
 const problems = authenticodeProblems(auth, publisher, !flag("--allow-no-timestamp"));
+// The publisher installed clients actually enforce (electron-builder.yml,
+// PIN-PUBLISHER-NAME): a --publisher override must not get past it.
+const pin = pinProblem(auth.signerCN, pinnedPublisherNames(readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8")));
+if (pin) problems.push(pin);
 if (problems.length > 0) die(`not publishing:\n  - ${problems.join("\n  - ")}`);
 say(`  ok: signed by ${auth.signerCN}${auth.timestamped ? ", timestamped" : ""}`);
 

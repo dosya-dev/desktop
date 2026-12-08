@@ -299,14 +299,21 @@ async function checkOne(queryClient: QueryClient, key: readonly unknown[], id: s
     return;
   }
   const data = q.state.data as InfiniteData<LibraryPage, LibraryCursor> | undefined;
-  const [, workspaceId, kind, sort, qText] = key;
+  const [, workspaceId, kind, sort, qText, extra] = key;
   if (!data || typeof workspaceId !== "string" || typeof kind !== "string") {
     void queryClient.invalidateQueries({ queryKey: key, exact: true });
     return;
   }
   const headIndex = data.pageParams.findIndex((p) => p?.cursor == null);
   try {
-    const view = { workspaceId, kind, sort, q: typeof qText === "string" ? qText : "" } as LibraryView;
+    // The Album options ride in the key's trailing object (libraryQueryKey).
+    const opts = (extra && typeof extra === "object" ? extra : {}) as { archived?: string | null; filter?: string | null; albumId?: string | null };
+    const view = {
+      workspaceId, kind, sort, q: typeof qText === "string" ? qText : "",
+      ...(opts.archived ? { archived: opts.archived } : {}),
+      ...(opts.filter ? { filter: opts.filter } : {}),
+      ...(opts.albumId ? { albumId: opts.albumId } : {}),
+    } as LibraryView;
     const fresh = await fetchLibraryPage(libraryRequestPath(view, null));
     // Once the cap has dropped the head page, there is no head to compare
     // the fresh one with. The remembered head meta stands in for its

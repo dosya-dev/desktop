@@ -21,6 +21,10 @@ import QRCode from "qrcode";
 import { longPath } from "./sync/paths";
 import { holdNote } from "./held-notes";
 import { makeIpcGate, rendererOrigin } from "./ipc-sender";
+import { setPlayerPlaying } from "./player-state";
+import { miniPlayer } from "./mini-player-window";
+import { clearMusicCache, initMusicCache } from "./music-cache-host";
+import type { KeepItem } from "./music-cache";
 import { describePlatform, tailOfFile, LOG_TAIL_LINES } from "./bug-report";
 import { detectDistribution } from "./distribution";
 import { clearSessionCookie } from "./session";
@@ -238,6 +242,41 @@ export function registerIpcHandlers(apiBase: string): void {
     getAnalytics()?.track(name, params);
   });
 
+  // ── Music player ─────────────────────────────────────────────────
+  // The renderer says when music starts and stops, so the window reclaimer
+  // can keep a hidden window (the player) alive while it plays. Fire and
+  // forget; anything but a boolean is ignored, and so is any sender but the
+  // main window's renderer (the gate admits the mini window too, and only the
+  // player may hold the reclaim).
+  on("player:set-playing", (e, playing: unknown) => {
+    if (typeof playing !== "boolean") return;
+    if (!miniPlayer()?.fromMain(e.sender)) return;
+    setPlayerPlaying(playing);
+  });
+
+  // The mini player window (mini-player-window.ts). The gate admits any
+  // top-level frame at the app's origin, which includes the mini window, so
+  // the relay itself checks who sent what: state only from the player (the
+  // main window), commands only from the mini window, and every payload's
+  // shape. Anything else is dropped.
+  on("player:open-mini", () => {
+    miniPlayer()?.open();
+  });
+  on("player:state", (e, state: unknown) => {
+    miniPlayer()?.relayState(e.sender, state);
+  });
+  // The mini window asks once on load; after that it hears every post.
+  handle("player:get-state", () => miniPlayer()?.lastState() ?? null);
+  // The player's bridge asks once on start (it may start with a mini window
+  // already open, after the main window left the shell for an editor).
+  handle("player:mini-is-open", () => !!miniPlayer()?.current());
+  on("player:command", (e, command: unknown) => {
+    miniPlayer()?.relayCommand(e.sender, command);
+  });
+  on("player:show-main", (e) => {
+    miniPlayer()?.showMain(e.sender);
+  });
+
   // ── Bug reports (spec: docs/superpowers/specs/2026-10-03-bug-report-design.md) ──
   // What the renderer cannot know about the machine. Nothing here is a path.
   handle("app:get-diagnostics-info", () => ({
@@ -286,10 +325,29 @@ export function registerIpcHandlers(apiBase: string): void {
     return new Uint8Array(image.toJPEG(85));
   });
 
+  // ── Music: Keep on this Mac ─────────────────────────────────────
+  // The cache lives here in main (music-cache.ts); the renderer only names
+  // songs. Inputs are checked again inside the cache: ids against a strict
+  // pattern, versions as positive integers, at most 5000 items.
+  const musicCache = initMusicCache(apiBase);
+  const ids = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 5000) : [];
+  const listIdOf = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+  handle("music:keep", (_event, items: unknown, listId: unknown) =>
+    musicCache.keep(Array.isArray(items) ? (items as KeepItem[]) : [], listIdOf(listId)));
+  handle("music:unkeep", (_event, fileIds: unknown, listId: unknown) => musicCache.unkeep(ids(fileIds), listIdOf(listId)));
+  handle("music:kept", (_event, fileIds: unknown) => musicCache.kept(ids(fileIds)));
+  handle("music:kept-lists", () => musicCache.keptLists());
+  handle("music:songs", () => musicCache.songs());
+  handle("music:usage", () => musicCache.usage());
+  handle("music:clear", () => clearMusicCache());
+
   // ── Auth ─────────────────────────────────────────────────────────
 
   handle("auth:clear-session", async () => {
     await clearSessionCookie(apiBase);
+    // Songs kept on this Mac belong to the account signing out.
+    await clearMusicCache();
     // The extension holds a session of its own, and the files macOS downloaded
     // for it sit on disk. The server revokes the session with its parent, but
     // only removing the domain takes the location and those files away. Signing

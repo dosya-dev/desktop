@@ -27,6 +27,34 @@ const WorkspaceContext = createContext<WorkspaceState | null>(null);
 
 const STORAGE_KEY = "dosya_active_workspace";
 
+// ── Active workspace for code outside React ─────────────────────────
+// The Music player store lives at module level and must drop its queue when
+// the workspace changes (the queued files, and their /raw URLs, belong to the
+// old one). WorkspaceProvider publishes every change of the active id here.
+let publishedId: string | null = null;
+const changeListeners = new Set<(id: string | null, prev: string | null) => void>();
+
+/** The active workspace id as last published by WorkspaceProvider. */
+export function getActiveWorkspaceId(): string | null {
+  return publishedId;
+}
+
+/** Called whenever the active workspace id changes (including to null on sign-out). */
+export function onWorkspaceChange(cb: (id: string | null, prev: string | null) => void): () => void {
+  changeListeners.add(cb);
+  return () => {
+    changeListeners.delete(cb);
+  };
+}
+
+/** Exported for tests; WorkspaceProvider is the only production caller. */
+export function publishActiveWorkspace(id: string | null): void {
+  if (id === publishedId) return;
+  const prev = publishedId;
+  publishedId = id;
+  for (const cb of [...changeListeners]) cb(id, prev);
+}
+
 // Stable reference while workspaces are loading, so the memoized context value
 // below doesn't churn (and re-render every consumer) on each render.
 const EMPTY_WORKSPACES: Workspace[] = [];
@@ -69,6 +97,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setActiveGlobalWorkspaceId(active?.id ?? null);
   }, [active]);
+
+  const activeWsId = active?.id ?? null;
+  useEffect(() => {
+    publishActiveWorkspace(activeWsId);
+  }, [activeWsId]);
 
   const setActive = useCallback((ws: Workspace) => {
     setActiveId(ws.id);

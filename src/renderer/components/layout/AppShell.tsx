@@ -6,6 +6,8 @@ import { useSyncStore } from "@/lib/sync-store";
 import { DeletionBanner } from "@/components/DeletionBanner";
 import { SupportChatBoot } from "@/components/support-chat/SupportChatBoot";
 import { LiveAnnouncer } from "./LiveAnnouncer";
+import { PlayerBar } from "@/components/music/PlayerBar";
+import { MiniPlayerBridge } from "@/components/music/MiniPlayerBridge";
 import { useT } from "@/lib/i18n";
 
 /** The window title for what is on screen: the page's heading, else the sidebar entry that is current. */
@@ -128,6 +130,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             anchors to the content region because of this. */}
         <main ref={mainRef} id="main-content" className="relative flex-1 overflow-y-auto p-6 outline-none">{children}</main>
       </div>
+      {/* Below everything, full width: music keeps playing on every page. Renders nothing while the queue is empty. */}
+      <PlayerBar />
+      {/* Feeds the mini player window, if one is open. Renders nothing. */}
+      <MiniPlayerBridge />
     </div>
   );
 }

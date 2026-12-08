@@ -293,8 +293,7 @@ import {
   fromB64 as fromB645,
   sealGrant,
   openGrant,
-  adGrant,
-  verify,
+  verifyGrantSignature,
   genesisEntry,
   appendEntry,
   replayLog,
@@ -307,15 +306,26 @@ import {
 // src/grant-codec.ts
 import { toB64 as toB643, fromB64 as fromB643 } from "@dosya-dev/e2ee-core";
 function serializeGrant(g) {
+  if (g.granterSigV2 === void 0) {
+    return JSON.stringify({ enc: toB643(g.sealed.enc), ct: toB643(g.sealed.ciphertext), sig: toB643(g.granterSig) });
+  }
   return JSON.stringify({
+    v: 2,
     enc: toB643(g.sealed.enc),
     ct: toB643(g.sealed.ciphertext),
-    sig: toB643(g.granterSig)
+    sig: toB643(g.granterSig),
+    sig2: toB643(g.granterSigV2)
   });
 }
 function deserializeGrant(s) {
   const o = JSON.parse(s);
-  return { sealed: { enc: fromB643(o.enc), ciphertext: fromB643(o.ct) }, granterSig: fromB643(o.sig) };
+  const grant = { sealed: { enc: fromB643(o.enc), ciphertext: fromB643(o.ct) }, granterSig: fromB643(o.sig) };
+  if (o.v !== void 0 && o.v !== 2) throw new Error("grant: unknown grant format");
+  if (o.v === 2 || o.sig2 !== void 0) {
+    if (typeof o.sig2 !== "string") throw new Error("grant: v2 grant without a v2 signature");
+    grant.granterSigV2 = fromB643(o.sig2);
+  }
+  return grant;
 }
 
 // src/membership-codec.ts
@@ -455,15 +465,16 @@ async function verifyMemberKeyPin(ws, member, trustedGranters) {
   }
   const granteePubkey = fromHex2(member.ed25519Pub);
   const granter = granterIn(member.grant.granterEd25519Pub, granteePubkey, trustedGranters, PIN_GRANT_UNTRUSTED);
-  const ad = adGrant({
+  const ok = await verifyGrantSignature({
+    grant: deserializeGrant(member.grant.sealed),
     fmt: FMT2,
     workspaceId: ws.workspaceId,
     wkVersion: member.grant.wkVersion,
     granteeId: member.ed25519Pub,
     granteePubkey: fromHex2(member.x25519Pub),
-    granterId: toHex2(granter)
+    granterId: toHex2(granter),
+    granterSignPubkey: granter
   });
-  const ok = await verify(deserializeGrant(member.grant.sealed).granterSig, ad, granter);
   if (!ok) {
     throw new Error(`e2ee: member encryption key does not match their signed grant (member "${member.userId}")`);
   }
@@ -484,12 +495,7 @@ async function getVerifiedHead(api, session, ws) {
   const { fields, sig } = decodeSignedRoot(head.signedRoot);
   if (fields.workspaceId !== ws.workspaceId) throw new Error("e2ee: root belongs to a different workspace");
   if (fields.manifestVersion !== head.version) throw new Error("e2ee: head version does not match the signed root");
-  const rawLog = await api.getMembershipLog(ws.workspaceId);
-  const entries = rawLog.map((e) => deserializeSignedEntry(e.entryBlob));
-  const selfPub = session.identity.ed25519.publicKey;
-  const selfId = toHex2(selfPub);
-  const anchor = ws.selfFounded ? { id: selfId, pubkey: selfPub } : void 0;
-  const { members, headHash: logHeadHash } = await replayLog(entries, anchor);
+  const { entries, members, headHash: logHeadHash } = await fetchVerifiedLog(api, session, ws);
   let signer = null;
   for (const pubHex of members.values()) {
     const pub = fromHex2(pubHex);
@@ -520,7 +526,58 @@ async function getVerifiedHead(api, session, ws) {
   if (freshness === "rollback") throw new Error("e2ee: workspace rollback detected");
   if (freshness === "fork") throw new Error("e2ee: workspace fork detected");
   recordSeen(ws, head.version, hash);
-  return { head, fields, logHeadHash, members, everMembers };
+  recordLogSeen(ws, entries, logHeadHash);
+  const verified = { head, fields, logHeadHash, members, everMembers, entries };
+  if (ws.unconfirmedKey) await confirmWorkspaceKey(ws, verified, false, ws.unconfirmedKey.selfGrant);
+  return verified;
+}
+async function fetchVerifiedLog(api, session, ws) {
+  const rawLog = await api.getMembershipLog(ws.workspaceId);
+  const entries = rawLog.map((e) => deserializeSignedEntry(e.entryBlob));
+  for (const { entry } of entries) {
+    if (entry.workspaceId !== ws.workspaceId) throw new Error("e2ee: membership log belongs to a different workspace");
+  }
+  const selfPub = session.identity.ed25519.publicKey;
+  const anchor = ws.selfFounded ? { id: toHex2(selfPub), pubkey: selfPub } : void 0;
+  const { members, headHash } = await replayLog(entries, anchor);
+  checkLogContinuity(ws.lastLog, entries, headHash);
+  return { entries, members, headHash };
+}
+function checkLogContinuity(seen, entries, headHash) {
+  if (!seen) return;
+  const lastSeq = entries.length - 1;
+  if (lastSeq < seen.seq) throw new Error("e2ee: membership log rollback detected");
+  const hashThroughSeen = seen.seq === lastSeq ? headHash : entries[seen.seq + 1].entry.prevHash;
+  if (toHex2(hashThroughSeen) !== toHex2(seen.headHash)) throw new Error("e2ee: membership log fork detected");
+}
+function recordLogSeen(ws, entries, headHash) {
+  const seq = entries.length - 1;
+  if (!ws.lastLog || seq > ws.lastLog.seq) ws.lastLog = { seq, headHash };
+}
+async function confirmWorkspaceKey(ws, verified, grantIsV2, selfGrant) {
+  const root = verified?.head.folderIndexes.find((f) => f.folderId === ROOT_FOLDER_ID);
+  if (!root) {
+    ws.unconfirmedKey = grantIsV2 ? void 0 : { selfGrant };
+    return;
+  }
+  ws.unconfirmedKey = void 0;
+  try {
+    await decryptFolderIndex(
+      fromB645(root.ciphertext),
+      ws.wk,
+      FMT2,
+      ws.workspaceId,
+      ROOT_FOLDER_ID,
+      root.indexVersion,
+      ws.wkVersion
+    );
+  } catch {
+    throw new Error("e2ee: workspace key from the stored grant does not match the signed root");
+  }
+}
+var UNCONFIRMED_KEY_WRITE = "e2ee: this Space's key comes from a legacy grant that nothing signed confirms yet, so it cannot be used to write. Ask the member who shared it to share it again (or open it on a device that already holds a confirmed key)";
+function assertKeyWritable(ws) {
+  if (ws.unconfirmedKey) throw new Error(UNCONFIRMED_KEY_WRITE);
 }
 async function folderIndexFromHead(verified, folderId, ws) {
   if (!verified) return { state: /* @__PURE__ */ new Map(), name: null };
@@ -538,9 +595,15 @@ async function folderIndexFromHead(verified, folderId, ws) {
   return deserializeFolderIndex(plaintext);
 }
 async function createWorkspace(api, session, workspaceId, opts) {
+  const { wk, rootHashBytes } = await initialiseWorkspace(api, session, workspaceId, opts?.name);
+  const ws = { workspaceId, wk, wkVersion: WK_VERSION, selfFounded: true, onAdvance: opts?.onAdvance };
+  recordSeen(ws, 1, rootHashBytes);
+  return ws;
+}
+async function initialiseWorkspace(api, session, workspaceId, name) {
   const wk = await generateWorkspaceKey();
   const indexVersion = 1;
-  const plaintext = serializeFolderIndex(/* @__PURE__ */ new Map(), opts?.name === void 0 ? null : normaliseSpaceName(opts.name));
+  const plaintext = serializeFolderIndex(/* @__PURE__ */ new Map(), name === void 0 ? null : normaliseSpaceName(name));
   const ciphertext = await encryptFolderIndex(plaintext, wk, FMT2, workspaceId, ROOT_FOLDER_ID, indexVersion, WK_VERSION);
   const folderMerkleRoot = await folderMerkleRootOf([{ folderId: ROOT_FOLDER_ID, ciphertext }]);
   const founderPubkey = session.identity.ed25519.publicKey;
@@ -595,16 +658,14 @@ async function createWorkspace(api, session, workspaceId, opts) {
     granterSignKey: session.identity.ed25519.privateKey
   });
   await api.putWorkspaceGrant(workspaceId, WK_VERSION, serializeGrant(grant), selfId);
-  const ws = { workspaceId, wk, wkVersion: WK_VERSION, selfFounded: true, onAdvance: opts?.onAdvance };
-  recordSeen(ws, 1, rootHashBytes);
-  return ws;
+  return { wk, rootHashBytes };
 }
 async function openWorkspace(api, session, workspaceId, opts) {
   const stored = await api.getWorkspaceGrant(workspaceId);
   if (!stored) throw new Error("e2ee: openWorkspace: no stored key for this workspace");
   const floor = opts?.highWater;
   checkWkFloor(floor, stored.wkVersion);
-  const { wk, wkVersion } = await deriveWkFromStoredGrant(session, workspaceId, stored);
+  const { wk, wkVersion, grantIsV2, selfGrant } = await deriveWkFromStoredGrant(session, workspaceId, stored);
   const ws = {
     workspaceId,
     wk,
@@ -615,14 +676,16 @@ async function openWorkspace(api, session, workspaceId, opts) {
   };
   const verified = await getVerifiedHead(api, session, ws);
   if (verified) granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, verified.everMembers, OWN_GRANT_FORGED);
+  await confirmWorkspaceKey(ws, verified, grantIsV2, selfGrant);
   return ws;
 }
 async function deriveWkFromStoredGrant(session, workspaceId, stored) {
   const selfPubHex = toHex2(session.identity.ed25519.publicKey);
   const granterEd25519Pub = stored.granterEd25519Pub ? fromHex2(stored.granterEd25519Pub) : session.identity.ed25519.publicKey;
   const granterId = toHex2(granterEd25519Pub);
+  const grant = deserializeGrant(stored.sealed);
   const wk = await openGrant({
-    grant: deserializeGrant(stored.sealed),
+    grant,
     fmt: FMT2,
     workspaceId,
     wkVersion: stored.wkVersion,
@@ -630,14 +693,26 @@ async function deriveWkFromStoredGrant(session, workspaceId, stored) {
     granteePubkey: session.identity.x25519.publicKey,
     granterId,
     granterSignPubkey: granterEd25519Pub,
-    recipientPrivkey: session.identity.x25519.privateKey
+    recipientPrivkey: session.identity.x25519.privateKey,
+    // Grants written before v2 (and a v2 grant a server stripped back to
+    // that shape) authenticate only their metadata. Every caller of this
+    // function runs `confirmWorkspaceKey` on the result before using it.
+    allowLegacyV1: true
   });
-  return { wk, wkVersion: stored.wkVersion };
+  return { wk, wkVersion: stored.wkVersion, grantIsV2: grant.granterSigV2 !== void 0, selfGrant: granterId === selfPubHex };
 }
 async function grantAccess(api, session, ws, granteeEmail) {
   const dir = await api.lookupUserPubkey(granteeEmail);
   if (!dir) throw new Error("e2ee: grantAccess: that user has no E2EE identity");
   const granterId = toHex2(session.identity.ed25519.publicKey);
+  const verified = await getVerifiedHead(api, session, ws);
+  if (!verified) throw new Error("e2ee: grantAccess: workspace has no head yet");
+  if (!verified.members.has(granterId)) {
+    throw new Error("e2ee: grantAccess: this identity is not a member of the signed membership log");
+  }
+  const prev = verified.entries[verified.entries.length - 1];
+  assertKeyWritable(ws);
+  await confirmWorkspaceKey(ws, verified, true, false);
   const grant = await sealGrant({
     wk: ws.wk,
     fmt: FMT2,
@@ -648,10 +723,9 @@ async function grantAccess(api, session, ws, granteeEmail) {
     granterId,
     granterSignKey: session.identity.ed25519.privateKey
   });
-  const rawLog = await api.getMembershipLog(ws.workspaceId);
-  const prev = deserializeSignedEntry(rawLog[rawLog.length - 1].entryBlob);
   const appended = await appendEntry({
     prev,
+    expectedWorkspaceId: ws.workspaceId,
     op: "add",
     subjectId: dir.ed25519Pub,
     subjectPubkey: fromHex2(dir.ed25519Pub),
@@ -706,13 +780,14 @@ async function revokeAccess(api, session, ws, removed) {
         );
       }
       checkWkFloor(ws.floor, stored.wkVersion);
-      const { wk, wkVersion } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
+      const { wk, wkVersion, grantIsV2, selfGrant: selfGrant2 } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
       ws.wk = wk;
       ws.wkVersion = wkVersion;
       const reverified = await getVerifiedHead(api, session, ws);
       if (reverified) {
         granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, reverified.everMembers, OWN_GRANT_FORGED);
       }
+      await confirmWorkspaceKey(ws, reverified, grantIsV2, selfGrant2);
       continue;
     }
     const selfGrant = selfMember ? payload.grants.find((g) => g.memberUserId === selfMember.userId) : void 0;
@@ -749,6 +824,7 @@ async function computeRotation(api, session, ws, args) {
   if (!verified) {
     throw new Error("e2ee: computeRotation: workspace has no head yet");
   }
+  assertKeyWritable(ws);
   const { head } = verified;
   const logMembers = new Set(verified.members.values());
   if (!logMembers.has(args.removed.ed25519Pub)) {
@@ -836,14 +912,14 @@ async function computeRotation(api, session, ws, args) {
     newFolderCiphertexts.push({ folderId, ciphertext: newCiphertext });
   }
   const folderMerkleRoot = await folderMerkleRootOf(newFolderCiphertexts);
-  const rawLog = await api.getMembershipLog(ws.workspaceId);
-  const existingEntries = rawLog.map((e) => deserializeSignedEntry(e.entryBlob));
+  const existingEntries = verified.entries;
   const prevEntry = existingEntries[existingEntries.length - 1];
   if (!prevEntry) {
     throw new Error("e2ee: computeRotation: workspace has no membership log yet");
   }
   const removeEntry = await appendEntry({
     prev: prevEntry,
+    expectedWorkspaceId: ws.workspaceId,
     op: "remove",
     subjectId: args.removed.ed25519Pub,
     subjectPubkey: fromHex2(args.removed.ed25519Pub),
@@ -957,7 +1033,18 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
   }
   const renameTo = renaming ? opts.spaceName === null ? null : normaliseSpaceName(opts.spaceName) : null;
   const startWkVersion = ws.wkVersion;
-  const firstHead = await getVerifiedHead(api, session, ws);
+  let firstHead = await getVerifiedHead(api, session, ws);
+  if (ws.unconfirmedKey) {
+    if (firstHead !== null || !ws.unconfirmedKey.selfGrant) throw new Error(UNCONFIRMED_KEY_WRITE);
+    const { wk, rootHashBytes } = await initialiseWorkspace(api, session, ws.workspaceId, void 0);
+    ws.wk = wk;
+    ws.wkVersion = WK_VERSION;
+    ws.unconfirmedKey = void 0;
+    recordSeen(ws, 1, rootHashBytes);
+    const carriesFileCiphertext = squashed.some((op) => op.type === "put" && typeof op.entry.meta.record === "string") || (fileExtras?.fileManifests?.length ?? 0) > 0;
+    if (carriesFileCiphertext) throw new WorkspaceRekeyedError(ws.wkVersion);
+    firstHead = await getVerifiedHead(api, session, ws);
+  }
   const { state: remoteAtStart, name: remoteName } = await folderIndexFromHead(firstHead, folderId, ws);
   let inheritedName = remoteName;
   const base = fileExtras?.base?.state ?? remoteAtStart;
@@ -1039,13 +1126,15 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       );
     }
     checkWkFloor(ws.floor, stored.wkVersion);
-    const { wk, wkVersion } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
+    const { wk, wkVersion, grantIsV2, selfGrant } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
     ws.wk = wk;
     ws.wkVersion = wkVersion;
     const reverified = await getVerifiedHead(api, session, ws);
     if (reverified) {
       granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, reverified.everMembers, OWN_GRANT_FORGED);
     }
+    await confirmWorkspaceKey(ws, reverified, grantIsV2, selfGrant);
+    assertKeyWritable(ws);
     if (wkVersion !== startWkVersion) {
       const hasFileRecord = squashed.some(
         (op) => op.type === "put" && typeof op.entry.meta.record === "string"

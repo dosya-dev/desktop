@@ -33,7 +33,7 @@ export interface MyPermissions {
 export function usePermissions() {
   const { active } = useWorkspace();
 
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["me-permissions", active?.id],
     queryFn: () => api.get<MyPermissions>(`/api/me/permissions?workspace_id=${active!.id}`),
     enabled: !!active?.id,
@@ -50,6 +50,8 @@ export function usePermissions() {
   return {
     can,
     permissions,
+    /** The permission map failed to load (can() then answers true; Album and Music read it as off). */
+    isError,
     userId: data?.user_id ?? null,
     roleId: data?.role_id ?? null,
     roleName: data?.role_name ?? null,

@@ -30,6 +30,7 @@ export default defineConfig({
       "@dosya-dev/video-player/react": path.resolve(__dirname, "./vendor/video-player/react.tsx"),
       "@dosya-dev/video-player/skin.css": path.resolve(__dirname, "./vendor/video-player/skin.css"),
       "@dosya-dev/video-player": path.resolve(__dirname, "./vendor/video-player/index.ts"),
+      "@dosya-dev/audio-player": path.resolve(__dirname, "./vendor/audio-player/index.ts"),
       "@dosya-dev/e2ee-core": path.resolve(__dirname, "./vendor/e2ee-core/index.js"),
       "@dosya-dev/e2ee-client": path.resolve(__dirname, "./vendor/e2ee-client/index.js"),
       "@dosya-dev/personas-engine": path.resolve(__dirname, "./vendor/personas-engine/index.js"),
@@ -64,8 +65,15 @@ export default defineConfig({
       // ai-search.ts imports "@/lib/api-client" (path alias), which node:test
       // cannot resolve - same reason as lan-transport.test.ts above.
       "src/renderer/lib/ai-search.test.ts",
+      // album-api.ts imports "@/lib/api-client" too - same reason as ai-search.
+      "src/renderer/lib/album-api.test.ts",
+      "src/renderer/lib/album-search-query.test.ts",
       // personas.ts imports "@/lib/api-client" too - same reason as ai-search.
       "src/renderer/lib/personas.test.ts",
+      // music-api.ts imports "@/lib/api-client" (path alias) - same reason.
+      "src/renderer/lib/music-api.test.ts",
+      // The Music player store uses "@/..." too - same reason.
+      "src/renderer/stores/*.test.ts",
       // The Vault store and its seams use "@/..." and the vendored e2ee alias,
       // which node:test cannot resolve - same reason as lan-peer above.
       "src/renderer/lib/vault/*.test.ts",

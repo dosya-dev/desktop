@@ -15,4 +15,4 @@
  *
  * Public by design; this file is mirrored to the public desktop repo.
  */
-export const UPDATE_PUBLIC_KEY_SPKI_B64 = "";
+export const UPDATE_PUBLIC_KEY_SPKI_B64 = "MCowBQYDK2VwAyEAAyZqM+C3kY0/q0F5QGV28hK8lsw284IwxZYImNyYEQs=";

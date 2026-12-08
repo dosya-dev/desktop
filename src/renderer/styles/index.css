@@ -241,6 +241,25 @@
 }
 
 .dark {
+  /* The aliases again, as in :root. A custom property is resolved where it is
+     declared and then inherited as a value, so an element that turns dark below
+     a light <html> (the Music player bar, the mini player window) would keep
+     the light page's --color-* values under its own dark tokens: light fill,
+     dark ink. Declared here they resolve against this element's tokens; on a
+     dark <html> they give exactly what :root gives. */
+  --color-bg: var(--background);
+  --color-bg-secondary: var(--secondary);
+  --color-bg-tertiary: color-mix(in oklab, var(--secondary), var(--foreground) 5%);
+  --color-border: var(--border);
+  --color-input-border: var(--input-border);
+  --color-text: var(--foreground);
+  --color-text-secondary: color-mix(in oklab, var(--muted-foreground), var(--foreground) 12%);
+  --color-primary: var(--primary);
+  --color-primary-text: var(--primary-text, var(--primary));
+  --color-primary-fg: var(--primary-foreground);
+  --color-primary-hover: color-mix(in oklab, var(--primary) 85%, var(--foreground));
+  --color-danger: var(--destructive);
+  --color-danger-hover: color-mix(in oklab, var(--destructive) 85%, var(--foreground));
   /* Desktop-only aliases that differ by mode (see :root). */
   --color-text-muted: color-mix(in oklab, var(--color-text-secondary) 90%, var(--background));
   --color-warning: oklch(0.72 0.16 75);
