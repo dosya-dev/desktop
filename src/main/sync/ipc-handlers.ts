@@ -12,6 +12,7 @@ import { makeIpcGate, rendererOrigin } from "../ipc-sender";
 import { tMain } from "../i18n";
 import { PickedFolders } from "./picked-folders";
 import { syncRootRefusal, pickRendererConfig } from "./sync-root-gate";
+import { rendererPairUpdate } from "./pair-update-fields";
 
 const VALID_SYNC_MODES: SyncMode[] = ["two-way", "push", "push-safe", "pull", "pull-safe"];
 const VALID_CONFLICT_STRATEGIES = ["last-write-wins", "keep-both"];
@@ -143,20 +144,15 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
 
   handle("sync:update-pair", (_e, { pairId, updates }) => {
     assertString(pairId, "pairId");
-    if (typeof updates !== "object" || updates === null) {
-      throw new Error("Invalid updates");
-    }
+    // Only { localPath, bookmark } (the "Reselect folder" button). The rest of
+    // a pair - workspace, remote folder, mode, excludes - cannot be changed
+    // from the renderer: see pair-update-fields.ts.
+    const safe = rendererPairUpdate(updates);
     // Moving a pair's folder ("Reselect folder") is a new sync root: the same
     // gate as sync:add-pair.
-    if (updates.localPath !== undefined) assertSyncRoot(updates.localPath);
-    if (updates.syncMode && !VALID_SYNC_MODES.includes(updates.syncMode)) {
-      throw new Error(`Invalid syncMode: ${updates.syncMode}`);
-    }
-    // The sandbox grant travels with the path; only a string or "clear it" is valid.
-    if (updates.bookmark !== undefined && updates.bookmark !== null && typeof updates.bookmark !== "string") {
-      throw new Error("bookmark must be a string");
-    }
-    return engine.updatePair(pairId, updates);
+    if (safe.localPath !== undefined) assertSyncRoot(safe.localPath);
+    // `bookmark: null` means "clear the grant", as it always has on this channel.
+    return engine.updatePair(pairId, safe as Partial<SyncPair>);
   });
 
   // Cheap file/folder count so the Add-folder modal can warn about huge trees

@@ -340,7 +340,7 @@ const electronAPI = {
   getSyncStatus: () => ipcRenderer.invoke("sync:get-status"),
   addSyncPair: (opts: any) => ipcRenderer.invoke("sync:add-pair", opts),
   removeSyncPair: (pairId: string) => ipcRenderer.invoke("sync:remove-pair", { pairId }),
-  updateSyncPair: (pairId: string, updates: any) => ipcRenderer.invoke("sync:update-pair", { pairId, updates }),
+  updateSyncPair: (pairId: string, updates: { localPath?: string; bookmark?: string | null }) => ipcRenderer.invoke("sync:update-pair", { pairId, updates }),
   pickLocalFolder: (opts?: { defaultPath?: string }): Promise<{ path: string; bookmark?: string } | null> =>
     ipcRenderer.invoke("sync:pick-local-folder", opts ?? {}),
   estimateLocalFolder: (path: string): Promise<{ files: number; folders: number; truncated: boolean }> =>
