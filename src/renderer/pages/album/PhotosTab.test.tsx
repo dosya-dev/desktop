@@ -286,4 +286,51 @@ describe("PhotosTab", () => {
       expect($$("[data-tile]")).toHaveLength(3);
     });
   });
+  describe("memories", () => {
+    const CARD = { key: "otd:2023-12-09", kind: "on_this_day", title_parts: { years_ago: 3, window: "day" }, from: 1, to: 2, count: 3, cover_file_id: "c1", years_ago: 3 };
+    const answer = (cards: unknown[], memories_off = false) => {
+      api.get.mockImplementation(async (path: string) => (String(path).startsWith("/api/albums/memories?")
+        ? { ok: true, memories_off, cards }
+        : { ok: true, files: [] }));
+    };
+    const memoryCalls = () => api.get.mock.calls.map((c) => String(c[0])).filter((p) => p.startsWith("/api/albums/memories"));
+
+    it("shows neither the strip nor the settings button while album_memories_enabled is 0, and asks for no memories", async () => {
+      ws.active = { id: "ws_1", album_enabled: 1, album_memories_enabled: 0 };
+      answer([CARD]);
+      await open();
+      expect($('[data-testid="memories-strip"]')).toBeNull();
+      expect($('[data-testid="memories-settings-link"]')).toBeNull();
+      expect(memoryCalls()).toEqual([]);
+    });
+
+    it("shows the strip above the chips when there is a card, plus the settings button", async () => {
+      ws.active = { id: "ws_1", album_enabled: 1, album_memories_enabled: 1 };
+      answer([CARD]);
+      await open();
+      const strip = $('[data-testid="memories-strip"]');
+      expect(strip).not.toBeNull();
+      expect(strip!.compareDocumentPosition($('[data-photo-chip="all"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const link = $('[data-testid="memories-settings-link"]')!;
+      expect(link.getAttribute("href")).toBe("/album/photos/memories");
+      expect(link.getAttribute("aria-label")).toBe("Memories settings");
+      const p = new URLSearchParams(memoryCalls()[0].split("?")[1]);
+      expect(p.get("workspace_id")).toBe("ws_1");
+      expect(p.has("tz_offset")).toBe(true);
+      expect(p.get("date")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+
+    it("hides the strip with no cards or with Memories turned off, but keeps the settings button", async () => {
+      ws.active = { id: "ws_1", album_enabled: 1, album_memories_enabled: 1 };
+      answer([]);
+      await open();
+      expect($('[data-testid="memories-strip"]')).toBeNull();
+      expect($('[data-testid="memories-settings-link"]')).not.toBeNull();
+      unmount();
+      answer([], true);
+      await open();
+      expect($('[data-testid="memories-strip"]')).toBeNull();
+      expect($('[data-testid="memories-settings-link"]')).not.toBeNull();
+    });
+  });
 });

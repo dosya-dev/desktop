@@ -62,10 +62,19 @@ describe("AlbumLayout", () => {
   it.each([
     ["/album", "Albums"], ["/album/a1", "Albums"], ["/album/photos", "Photos"], ["/album/people", "People"],
     ["/album/places", "Places"], ["/album/places/t1", "Places"], ["/album/archive", "Archive"],
-    ["/album/search/place/123", "Photos"],
+    ["/album/search/place/123", "Photos"], ["/album/photos/memories", "Photos"],
   ])("lights the right tab on %s", async (at, label) => {
     await mount(at);
     expect(current()).toBe(label);
+  });
+  it("/album/photos/memories is the Memories settings page, and goes back to Photos while Memories are off", async () => {
+    wsState.active = { ...BASE, album_enabled: 1, album_memories_enabled: 1, e2ee_mode: 0 };
+    await mount("/album/photos/memories");
+    expect(container!.querySelector("h1")?.textContent).toBe("Memories settings");
+    act(() => root!.unmount()); root = null; container?.remove();
+    wsState.active = { ...BASE, album_enabled: 1, album_memories_enabled: 0, e2ee_mode: 0 };
+    await mount("/album/photos/memories");
+    expect(loc).toBe("/album/photos");
   });
   it("renders Personas in the People tab", async () => {
     await mount("/album/people");

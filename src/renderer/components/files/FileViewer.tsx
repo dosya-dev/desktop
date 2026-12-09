@@ -3,7 +3,7 @@
 // version is intentionally absent. Markdown and plain text get an Edit button
 // (when the caller passes onEdit) that opens the full-window text editor.
 // Downloads go through the file:download IPC (save dialog) instead of an <a download>.
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
 import {
   X, Download, ChevronLeft, ChevronRight, Clock, SquarePen,
 } from "lucide-react";
@@ -88,6 +88,11 @@ interface FileViewerProps {
   /** Opens the text editor. Offered for Markdown and plain text only; the
    *  caller leaves it out when the user cannot upload a new version. */
   onEdit?: (file: ViewerFile) => void;
+  /** A layer drawn above the media, filling the media area (the Album memory
+   *  story's progress bars and menu). It lets clicks through except where its
+   *  own children take them (`pointer-events-auto`). Without it the viewer
+   *  renders exactly as it always has. */
+  overlay?: ReactNode;
 }
 
 // ── Helpers ───────────────────────────────────────────────
@@ -142,7 +147,7 @@ async function downloadViaDialog(
 
 // ── Component ─────────────────────────────────────────────
 
-export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEdit, unlockToken }: FileViewerProps) {
+export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEdit, unlockToken, overlay }: FileViewerProps) {
   const ownDir = useAutoDir();
   const t = useT();
   // The footer's key hints sit at the mirrored ends in a right-to-left language.
@@ -376,8 +381,9 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
             on one - so it drops the centring and padding every other type wants.
             Archive joins it for the same reason: its own two-column layout
             (tree + preview) is a surface, not an object sitting on one. */}
-        <div className={`flex min-h-0 min-w-0 flex-1 bg-[var(--color-bg-secondary)] ${isAudio(file.name) || isArchive(file.name) ? "overflow-hidden" : isVideo(file.name) ? "items-center justify-center overflow-hidden p-6" : "items-center justify-center overflow-auto p-6"}`}>
+        <div className={`flex min-h-0 min-w-0 flex-1 bg-[var(--color-bg-secondary)] ${isAudio(file.name) || isArchive(file.name) ? "overflow-hidden" : isVideo(file.name) ? "items-center justify-center overflow-hidden p-6" : "items-center justify-center overflow-auto p-6"}${overlay ? " relative" : ""}`}>
           <FileContent file={file} files={files} rawUrl={rawUrl} version={previewVersion} onDownload={onDownload} onNavigate={onNavigate} workspaceId={workspaceId} />
+          {overlay && <div data-testid="viewer-overlay" className="pointer-events-none absolute inset-0 z-10">{overlay}</div>}
         </div>
 
         {/* Version sidebar. Mounted whenever the file has history - a file

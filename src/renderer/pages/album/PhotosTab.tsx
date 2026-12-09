@@ -4,13 +4,17 @@
 // Made for you tiles) picks the starting chip. With Album search on for the
 // workspace, the search field sits above them (components/album/PhotoSearch.tsx)
 // and its results replace them while a search is shown.
+// With Memories on, the Memories strip sits above both (only when there is a
+// card) and a gear in the header opens the Memories settings (always, so a
+// person who turned Memories off can turn them back on).
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Images } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Images, Settings2 } from "lucide-react";
 import { AlbumFeed } from "@/components/album/AlbumFeed";
 import { AlbumChips } from "@/components/album/AlbumChips";
 import { PhotoSearch } from "@/components/album/PhotoSearch";
-import { useAlbumSearchEnabled } from "@/lib/use-album-enabled";
+import { MemoriesStrip } from "@/components/album/memories/MemoriesStrip";
+import { useAlbumMemoriesEnabled, useAlbumSearchEnabled } from "@/lib/use-album-enabled";
 import { useWorkspace } from "@/lib/workspace-context";
 import { KIND_COPY, copyKind, plural, type LibraryFeedKind, type LibraryFilter } from "@/lib/library-request";
 import { useT } from "@/lib/i18n";
@@ -50,6 +54,7 @@ export function PhotosTab() {
   const view = chipView(chip);
   const copy = KIND_COPY[copyKind(view.kind)];
   const searchOn = useAlbumSearchEnabled();
+  const memoriesOn = useAlbumMemoriesEnabled();
   const wsId = useWorkspace().active?.id ?? "";
 
   const feed = (
@@ -75,12 +80,27 @@ export function PhotosTab() {
 
   return (
     <div className="flex flex-col gap-5 px-7 py-5">
-      <header className="flex flex-col gap-0.5">
-        <h1 className="m-0 text-2xl font-semibold">{t("common.heading.photos")}</h1>
-        <p data-photos-total className="m-0 min-h-[18px] text-[13px] text-[var(--color-text-secondary)] tabular-nums">
-          {total !== null ? plural(copyKind(view.kind), total) : ""}
-        </p>
+      <header className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h1 className="m-0 text-2xl font-semibold">{t("common.heading.photos")}</h1>
+          <p data-photos-total className="m-0 min-h-[18px] text-[13px] text-[var(--color-text-secondary)] tabular-nums">
+            {total !== null ? plural(copyKind(view.kind), total) : ""}
+          </p>
+        </div>
+        {memoriesOn && (
+          <Link
+            to="/album/photos/memories"
+            aria-label={t("album.memories.settings")}
+            title={t("album.memories.settings")}
+            data-testid="memories-settings-link"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-primary)]"
+          >
+            <Settings2 size={18} aria-hidden="true" />
+          </Link>
+        )}
       </header>
+
+      {memoriesOn && wsId && <MemoriesStrip key={wsId} wsId={wsId} />}
 
       {searchOn && wsId ? <PhotoSearch key={wsId} wsId={wsId}>{feed}</PhotoSearch> : feed}
     </div>

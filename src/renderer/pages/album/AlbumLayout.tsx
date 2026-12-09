@@ -17,6 +17,7 @@ import { useAlbumStatus } from "@/lib/use-album-enabled";
 import { ALBUM_TABS, activeAlbumTab } from "./tabs";
 import { AlbumsTab } from "./AlbumsTab";
 import { PhotosTab } from "./PhotosTab";
+import { MemoriesSettingsPage } from "./MemoriesSettingsPage";
 import { PeopleTab } from "./PeopleTab";
 import { PlacesTab } from "./PlacesTab";
 import { PlaceTripPage } from "./PlaceTripPage";
@@ -31,6 +32,7 @@ export function AlbumRoutes() {
       <Route element={<AlbumLayout />}>
         <Route index element={<AlbumsTab />} />
         <Route path="photos" element={<PhotosTab />} />
+        <Route path="photos/memories" element={<MemoriesSettingsPage />} />
         <Route path="people" element={<PeopleTab />} />
         <Route path="places" element={<PlacesTab />} />
         <Route path="places/:tripId" element={<PlaceTripPage />} />

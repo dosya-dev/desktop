@@ -457,3 +457,98 @@ export function mergeSearchItems<T extends { id: string }>(prev: T[], next: T[])
   }
   return out;
 }
+
+// ── Memories (GET /api/albums/memories, /items, /dismiss, /hidden-files, /prefs) ──
+
+export type MemoryKind = 'on_this_day' | 'trip_anniversary' | 'recent_trip' | 'month_highlights';
+
+/**
+ * One Memories card. `key` is `otd:YYYY-MM-DD`, `otdw:YYYY-MM-DD` (the week
+ * around that day), `trip:<firstUnix>-<lastUnix>` or `month:YYYY-MM`.
+ * `from`/`to` are the first and last photo's `taken_at` (unix seconds).
+ */
+export interface MemoryCard {
+  key: string;
+  kind: MemoryKind;
+  title_parts: { years_ago?: number; window?: 'day' | 'week'; places?: string[]; month?: string };
+  from: number;
+  to: number;
+  count: number;
+  cover_file_id: string;
+  years_ago?: number;
+}
+
+/** The person's own Memories settings: the switch and what they hid. */
+export interface MemoryPrefs {
+  memories_off: boolean;
+  /** "MM-DD" month-days whose photos never show in Memories. */
+  hidden_days: string[];
+  /** Hidden cards (every key but `day:`), newest first. */
+  dismissed: Array<{ key: string; created_at: number }>;
+  /** Photos hidden from Memories that the person can still open, newest hidden first. */
+  hidden_files: LibraryItem[];
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * The viewer's own calendar day as YYYY-MM-DD. Memories are picked for the
+ * day on this device's clock; the server accepts it when it lies within one
+ * day of its UTC date, which every real zone does.
+ */
+export function localDateParam(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+type MemoryDay = { tzOffset?: number; date?: string };
+const dayParams = (opts: MemoryDay = {}) => ({ tz_offset: String(opts.tzOffset ?? viewerTzOffset()), date: opts.date ?? localDateParam() });
+
+/** The person's cards for today. Memories turned off answer `memories_off: true` with no cards. */
+export async function getMemories(ws: string, opts?: MemoryDay): Promise<{ memories_off: boolean; cards: MemoryCard[] }> {
+  const data = await api.get<{ ok: boolean; memories_off?: boolean; cards?: MemoryCard[] }>(`/api/albums/memories?${q(ws, dayParams(opts))}`);
+  return { memories_off: data.memories_off === true, cards: data.cards ?? [] };
+}
+
+/** One card and its photos, in story order. */
+export async function getMemoryItems(ws: string, key: string, opts?: MemoryDay): Promise<{ card: MemoryCard; items: LibraryItem[] }> {
+  const data = await api.get<{ ok: boolean; card: MemoryCard; items?: LibraryItem[] }>(`/api/albums/memories/items?${q(ws, { key, ...dayParams(opts) })}`);
+  return { card: data.card, items: data.items ?? [] };
+}
+
+/** Hide a card for this person; `day:MM-DD` hides every photo on that month-day. */
+export async function dismissMemory(ws: string, key: string): Promise<void> {
+  await api.post('/api/albums/memories/dismiss', { workspace_id: ws, key });
+}
+
+export async function undismissMemory(ws: string, key: string): Promise<void> {
+  await api.delete('/api/albums/memories/dismiss', { workspace_id: ws, key });
+}
+
+async function memoryHiddenWrite(method: 'POST' | 'DELETE', ws: string, fileIds: string[]): Promise<void> {
+  for (const part of idChunks(fileIds)) {
+    await api[method === 'POST' ? 'post' : 'delete']('/api/albums/memories/hidden-files', { workspace_id: ws, file_ids: part });
+  }
+}
+
+/** Keep these photos out of this person's Memories (nothing else changes). */
+export const hideFromMemories = (ws: string, fileIds: string[]): Promise<void> => memoryHiddenWrite('POST', ws, fileIds);
+export const unhideFromMemories = (ws: string, fileIds: string[]): Promise<void> => memoryHiddenWrite('DELETE', ws, fileIds);
+
+export async function getMemoryPrefs(ws: string): Promise<MemoryPrefs> {
+  const data = await api.get<{ ok: boolean } & Partial<MemoryPrefs>>(`/api/albums/memories/prefs?${q(ws)}`);
+  return {
+    memories_off: data.memories_off === true,
+    hidden_days: data.hidden_days ?? [],
+    dismissed: data.dismissed ?? [],
+    hidden_files: data.hidden_files ?? [],
+  };
+}
+
+export async function setMemoriesOff(ws: string, off: boolean): Promise<void> {
+  await api.put('/api/albums/memories/prefs', { workspace_id: ws, memories_off: off });
+}
+
+/** A Memories read refused for a role without access_files (403). */
+export function isForbidden(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403;
+}

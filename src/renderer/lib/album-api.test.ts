@@ -276,3 +276,67 @@ describe('album-api search', () => {
     expect(A.isAlbumSearchOff(new Error('x'))).toBe(false);
   });
 });
+
+describe('album-api Memories', () => {
+  it('getMemories sends the viewer zone and local date, and passes memories_off and cards through', async () => {
+    apiMock.mockResolvedValue({ ok: true, memories_off: false, cards: [{ key: 'otd:2023-12-09' }] });
+    expect(await A.getMemories('ws_1', { tzOffset: 180, date: '2026-12-09' })).toEqual({ memories_off: false, cards: [{ key: 'otd:2023-12-09' }] });
+    expect(call()).toEqual({ path: '/api/albums/memories?workspace_id=ws_1&tz_offset=180&date=2026-12-09', method: 'GET', body: undefined });
+  });
+
+  it('getMemories defaults to this device zone and local date', async () => {
+    apiMock.mockResolvedValue({ ok: true, memories_off: true, cards: [] });
+    expect(await A.getMemories('ws_1')).toEqual({ memories_off: true, cards: [] });
+    const p = new URLSearchParams(call().path.split('?')[1]);
+    expect(p.get('tz_offset')).toBe(String(-new Date().getTimezoneOffset()));
+    expect(p.get('date')).toBe(A.localDateParam());
+  });
+
+  it('localDateParam is the local calendar day, zero padded', () => {
+    expect(A.localDateParam(new Date(2027, 0, 2, 23, 30))).toBe('2027-01-02');
+    expect(A.localDateParam(new Date(2026, 11, 9, 0, 5))).toBe('2026-12-09');
+  });
+
+  it('getMemoryItems names the key, zone and date', async () => {
+    apiMock.mockResolvedValue({ ok: true, card: { key: 'trip:1-2' }, items: [{ id: 'f1' }] });
+    expect(await A.getMemoryItems('ws_1', 'trip:1-2', { tzOffset: -300, date: '2026-12-08' })).toEqual({ card: { key: 'trip:1-2' }, items: [{ id: 'f1' }] });
+    expect(call().path).toBe('/api/albums/memories/items?workspace_id=ws_1&key=trip%3A1-2&tz_offset=-300&date=2026-12-08');
+  });
+
+  it('dismissMemory posts and undismissMemory deletes the key', async () => {
+    await A.dismissMemory('ws_1', 'day:12-09');
+    await A.undismissMemory('ws_1', 'otd:2023-12-09');
+    expect(call(0)).toEqual({ path: '/api/albums/memories/dismiss', method: 'POST', body: { workspace_id: 'ws_1', key: 'day:12-09' } });
+    expect(call(1)).toEqual({ path: '/api/albums/memories/dismiss', method: 'DELETE', body: { workspace_id: 'ws_1', key: 'otd:2023-12-09' } });
+  });
+
+  it('hideFromMemories and unhideFromMemories send the ids, 500 per request', async () => {
+    const ids = Array.from({ length: 501 }, (_, i) => `f${i}`);
+    await A.hideFromMemories('ws_1', ids);
+    expect(apiMock).toHaveBeenCalledTimes(2);
+    expect(call(0)).toMatchObject({ path: '/api/albums/memories/hidden-files', method: 'POST' });
+    expect((call(0).body as { file_ids: string[] }).file_ids).toHaveLength(500);
+    expect(call(1).body).toEqual({ workspace_id: 'ws_1', file_ids: ['f500'] });
+    await A.unhideFromMemories('ws_1', ['f1']);
+    expect(call(2)).toEqual({ path: '/api/albums/memories/hidden-files', method: 'DELETE', body: { workspace_id: 'ws_1', file_ids: ['f1'] } });
+  });
+
+  it('getMemoryPrefs reads the lists and setMemoriesOff puts the switch', async () => {
+    apiMock.mockResolvedValue({ ok: true, memories_off: true, hidden_days: ['12-09'], dismissed: [{ key: 'month:2026-11', created_at: 1 }], hidden_files: [{ id: 'f1' }] });
+    expect(await A.getMemoryPrefs('ws_1')).toEqual({ memories_off: true, hidden_days: ['12-09'], dismissed: [{ key: 'month:2026-11', created_at: 1 }], hidden_files: [{ id: 'f1' }] });
+    expect(call().path).toBe('/api/albums/memories/prefs?workspace_id=ws_1');
+    await A.setMemoriesOff('ws_1', false);
+    expect(call(1)).toEqual({ path: '/api/albums/memories/prefs', method: 'PUT', body: { workspace_id: 'ws_1', memories_off: false } });
+  });
+
+  it('getMemoryPrefs answers empty lists when the server leaves them out', async () => {
+    apiMock.mockResolvedValue({ ok: true, memories_off: false });
+    expect(await A.getMemoryPrefs('ws_1')).toEqual({ memories_off: false, hidden_days: [], dismissed: [], hidden_files: [] });
+  });
+
+  it('isForbidden is a 403 only', () => {
+    expect(A.isForbidden(refuse(403, { error: 'no' }))).toBe(true);
+    expect(A.isForbidden(refuse(429, { error: 'slow' }))).toBe(false);
+    expect(A.isForbidden(new Error('x'))).toBe(false);
+  });
+});

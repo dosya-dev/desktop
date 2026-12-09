@@ -613,6 +613,16 @@ body {
   transition-delay: 0s;
 }
 
+/* Album memory story: the current photo's bar fills over its 5 s. Width, not
+   a transform, so it grows from the inline-start edge in both directions.
+   The story never auto-advances under reduced motion, so the bar is drawn
+   full there instead (MemoryStory.tsx) and this never runs. */
+@keyframes memory-progress {
+  from { width: 0%; }
+  to   { width: 100%; }
+}
+.memory-progress { width: 0%; animation-name: memory-progress; animation-timing-function: linear; animation-fill-mode: forwards; }
+
 /* ── Text editor: Markdown preview ──────────────────────────────── */
 
 /* The preview's HTML comes from marked + DOMPurify (lib/md-render.ts), which
