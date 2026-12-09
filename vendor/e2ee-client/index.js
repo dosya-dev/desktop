@@ -978,6 +978,22 @@ async function listFolderAt(api, session, ws, folderId) {
   const { state, name } = await folderIndexFromHead(verified, folderId, ws);
   return { state, headVersion: verified?.head.version ?? null, spaceName: name };
 }
+async function openHeadSnapshot(api, session, ws) {
+  const verified = await getVerifiedHead(api, session, ws);
+  const folders = /* @__PURE__ */ new Map();
+  return {
+    headVersion: verified?.head.version ?? null,
+    folder(folderId) {
+      let p = folders.get(folderId);
+      if (!p) {
+        p = folderIndexFromHead(verified, folderId, ws).then((f) => f.state);
+        folders.set(folderId, p);
+        p.catch(() => folders.delete(folderId));
+      }
+      return p;
+    }
+  };
+}
 async function readWorkspaceName(api, session, ws) {
   const verified = await getVerifiedHead(api, session, ws);
   return (await folderIndexFromHead(verified, ROOT_FOLDER_ID, ws)).name;
@@ -1374,9 +1390,9 @@ async function updateFile(deps, folderId, fileId, bytes) {
     }
   }
 }
-async function downloadFileTo(deps, folderId, fileId, sink) {
+async function downloadFileTo(deps, folderId, fileId, sink, opts) {
   const { api, transport, session, ws } = deps;
-  const state = await listFolder(api, session, ws, folderId);
+  const state = opts?.snapshot ? await opts.snapshot.folder(folderId) : await listFolder(api, session, ws, folderId);
   const entry = state.get(fileId);
   if (!entry || entry.kind !== "file") {
     throw new Error(`e2ee: downloadFileTo: no such file "${fileId}" in folder "${folderId}"`);
@@ -1407,11 +1423,11 @@ async function downloadFileTo(deps, folderId, fileId, sink) {
   });
   return { totalSize: manifest.totalSize };
 }
-async function downloadFile(deps, folderId, fileId) {
+async function downloadFile(deps, folderId, fileId, opts) {
   const parts = [];
   await downloadFileTo(deps, folderId, fileId, async (plain) => {
     parts.push(plain);
-  });
+  }, opts);
   return concat(...parts);
 }
 async function deleteEntry(deps, folderId, entryId) {
@@ -1519,6 +1535,7 @@ export {
   listFolderAt,
   listMembers,
   normaliseSpaceName,
+  openHeadSnapshot,
   openWorkspace,
   readWorkspaceName,
   renameWorkspace,

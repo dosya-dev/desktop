@@ -49,3 +49,15 @@ export function useAlbumMemoriesEnabled(): boolean {
   const { active } = useWorkspace();
   return on && active?.album_memories_enabled === 1;
 }
+
+/**
+ * Whether album share links are open: Album is on for this member and the
+ * admin also switched on `album_links_enabled` for the workspace. The link
+ * routes answer 404 `album_links_not_enabled` otherwise. Who may make a link
+ * (create_share_links, owner or editor) is the caller's own check.
+ */
+export function useAlbumLinksEnabled(): boolean {
+  const on = useAlbumEnabled();
+  const { active } = useWorkspace();
+  return on && active?.album_links_enabled === 1;
+}

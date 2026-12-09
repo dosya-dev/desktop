@@ -39,7 +39,7 @@ import { type PlainChunkSource, type PlainChunkSink } from "@dosya-dev/e2ee-core
 import type { ApiClient } from "./api.js";
 import type { ChunkTransport } from "./transport.js";
 import type { Session } from "./session.js";
-import { type Workspace } from "./workspace.js";
+import { type HeadSnapshot, type Workspace } from "./workspace.js";
 export type FileDeps = {
     api: ApiClient;
     transport: ChunkTransport;
@@ -152,11 +152,15 @@ export declare function updateFile(deps: FileDeps, folderId: string, fileId: str
  * doc comment), never this parameter, so downloading a conflicted copy
  * still decrypts correctly.
  */
-export declare function downloadFileTo(deps: FileDeps, folderId: string, fileId: string, sink: PlainChunkSink): Promise<{
+export declare function downloadFileTo(deps: FileDeps, folderId: string, fileId: string, sink: PlainChunkSink, opts?: {
+    snapshot?: HeadSnapshot;
+}): Promise<{
     totalSize: number;
 }>;
 /** Whole-buffer convenience over `downloadFileTo`. */
-export declare function downloadFile(deps: FileDeps, folderId: string, fileId: string): Promise<Uint8Array>;
+export declare function downloadFile(deps: FileDeps, folderId: string, fileId: string, opts?: {
+    snapshot?: HeadSnapshot;
+}): Promise<Uint8Array>;
 /**
  * Remove an entry from `folderId`. A file entry also reports every chunk its
  * manifest references in `chunkRefDeltas.removed`, so the server's refcounts

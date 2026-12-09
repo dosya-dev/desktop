@@ -552,3 +552,142 @@ export async function setMemoriesOff(ws: string, off: boolean): Promise<void> {
 export function isForbidden(err: unknown): boolean {
   return err instanceof ApiError && err.status === 403;
 }
+
+// ── Share links (B4) ─────────────────────────────────────────────────────
+// apps/api/src/pages/api/albums/[id]/links/* and lib/album/links/shape.ts.
+// The desktop moderates (delete, block) but never replies, so there is no
+// replyLinkComment here, unlike the web copy.
+
+/** One album link as the authenticated link routes return it (AlbumLinkDto). */
+export interface AlbumLink {
+  id: string;
+  /** null unless the caller may hand the link out (create_share_links and creator or view_all_shares). */
+  token: string | null;
+  url: string | null;
+  created_by: string;
+  created_at: number;
+  live: boolean;
+  revoked: boolean;
+  expires_at: number | null;
+  password_protected: boolean;
+  max_downloads: number | null;
+  lock_mode: 'none' | 'view_only';
+  strip_metadata: boolean;
+  title: string | null;
+  message: string | null;
+  comments_on: boolean;
+  reactions_on: boolean;
+  show_places: boolean;
+  notify_owner: boolean;
+  counts: { views: number; downloads: number; comments: number; hearts: number };
+  /** What this caller may do, from the server; the UI reads only these. edit/revoke/moderate are false on a revoked link. */
+  can: AlbumLinkCaps;
+}
+
+/** see_token: copy and QR; edit: settings; revoke: Revoke; moderate: delete a comment, block a visitor. */
+export interface AlbumLinkCaps { edit: boolean; revoke: boolean; moderate: boolean; see_token: boolean }
+
+/** The create and PATCH body (lib/album/links/validate.ts AlbumLinkOptions). */
+export interface AlbumLinkOptions {
+  password?: string | null;
+  expires_at?: number | null;
+  max_downloads?: number | null;
+  lock_mode?: 'none' | 'view_only';
+  strip_metadata?: boolean;
+  title?: string | null;
+  message?: string | null;
+  comments_on?: boolean;
+  reactions_on?: boolean;
+  show_places?: boolean;
+  notify_owner?: boolean;
+}
+
+export type LinkCommentAuthor =
+  | {
+    kind: 'visitor'; visitor_id: string; name: string; email: string | null; blocked: boolean;
+    /** 'link': this link's block (Unblock lifts it); 'account': only the album owner's account block. */
+    blocked_via?: 'link' | 'account' | null;
+    dosya_user: boolean;
+  }
+  | { kind: 'member'; user_id: string; name: string };
+
+/** One comment on a link's thread. `email` is only ever sent to an owner or editor. */
+export interface LinkComment {
+  id: string;
+  file_id: string | null;
+  body: string;
+  created_at: number;
+  author: LinkCommentAuthor;
+}
+
+const linkPath = (albumId: string, linkId: string) => `/api/albums/${id(albumId)}/links/${id(linkId)}`;
+
+export async function listAlbumLinks(ws: string, albumId: string): Promise<AlbumLink[]> {
+  const data = await api.get<{ ok: boolean; links?: AlbumLink[] }>(`/api/albums/${id(albumId)}/links?${q(ws)}`);
+  return data.links ?? [];
+}
+
+export async function createAlbumLink(ws: string, albumId: string, opts: AlbumLinkOptions): Promise<AlbumLink> {
+  const data = await api.post<{ ok: boolean; link: AlbumLink }>(`/api/albums/${id(albumId)}/links`, { workspace_id: ws, ...opts });
+  return data.link;
+}
+
+export async function updateAlbumLink(ws: string, albumId: string, linkId: string, patch: Partial<AlbumLinkOptions>): Promise<AlbumLink> {
+  const data = await api.patch<{ ok: boolean; link: AlbumLink }>(linkPath(albumId, linkId), { workspace_id: ws, ...patch });
+  return data.link;
+}
+
+/** Revoking stays on the share route every link uses. */
+export async function revokeAlbumLink(linkId: string): Promise<void> {
+  await api.post(`/api/shares/${id(linkId)}/revoke`);
+}
+
+/**
+ * One page of a link's thread, NEWEST first; `before` (a page's
+ * `older_cursor`) loads the page before it. `fileId: 'any'` is every
+ * comment on the link (the activity panel).
+ */
+export async function listLinkComments(
+  ws: string, albumId: string, linkId: string, opts: { fileId?: string | 'any'; before?: string } = {},
+): Promise<{ comments: LinkComment[]; older_cursor: string | null }> {
+  const extra: Record<string, string> = {};
+  if (opts.fileId) extra.file_id = opts.fileId;
+  if (opts.before) extra.before = opts.before;
+  const data = await api.get<{ ok: boolean; comments?: LinkComment[]; older_cursor?: string | null }>(
+    `${linkPath(albumId, linkId)}/comments?${q(ws, extra)}`,
+  );
+  return { comments: data.comments ?? [], older_cursor: data.older_cursor ?? null };
+}
+
+// DELETE carries the workspace in the query (the album routes' rule) and in
+// the body too, so either reading of the route finds it.
+export async function deleteLinkComment(ws: string, albumId: string, linkId: string, commentId: string): Promise<void> {
+  await api.delete(`${linkPath(albumId, linkId)}/comments/${id(commentId)}?${q(ws)}`, { workspace_id: ws });
+}
+
+export async function setVisitorBlocked(ws: string, albumId: string, linkId: string, visitorId: string, blocked: boolean): Promise<void> {
+  const path = `${linkPath(albumId, linkId)}/visitors/${id(visitorId)}/block`;
+  if (blocked) await api.post(path, { workspace_id: ws });
+  else await api.delete(`${path}?${q(ws)}`, { workspace_id: ws });
+}
+
+/** POST .../links refused because the album already has its 20 live links. */
+export function isLinkLimit(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409 && /limit/i.test(err.message);
+}
+
+/**
+ * The message for a failed link write: the 20-link cap in our words; a
+ * refusal the server words for the user (a 400 - password rules, expiry or
+ * cap limits - or a coded 403/409 such as the plan's link cap or links
+ * turned off for the workspace) in the server's words; else the generic error.
+ */
+export function linkErrorText(t: (key: 'album.links.limit' | 'album.links.error') => string, err: unknown): string {
+  if (isLinkLimit(err)) return t('album.links.limit');
+  if (err instanceof ApiError) {
+    const text = typeof err.data.error === 'string' ? err.data.error.trim() : '';
+    const coded = typeof err.data.code === 'string' && err.data.code.length > 0;
+    if (text && (err.status === 400 || ((err.status === 403 || err.status === 409) && coded))) return text;
+  }
+  return t('album.links.error');
+}

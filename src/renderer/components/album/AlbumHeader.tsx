@@ -3,10 +3,16 @@
 // avatars (or "Only you see this album" for a private album's owner), and
 // Share / Change kind / Add photos and Delete, each for the roles web allows.
 // The page decides the roles; this only draws what it is told.
+//
+// Album share links (when the workspace has them on): "Share link…" for an
+// owner or editor whose role holds create_share_links, "Link activity" for
+// anyone on the album once a link exists, a "Shared by link" badge while a
+// link is live, and a banner when a link is paused because the album's
+// folder is in Trash.
 import { useRef, useState, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, ChevronLeft, ImagePlus, Images, LayoutGrid, Lock, Pencil, Share2, Trash2 } from "lucide-react";
-import type { AlbumMember, AlbumRow } from "@/lib/album-api";
+import { AlertTriangle, ChevronLeft, ImagePlus, Images, LayoutGrid, Link2, Lock, MessageSquare, Pencil, Share2, Trash2 } from "lucide-react";
+import type { AlbumLink, AlbumMember, AlbumRow } from "@/lib/album-api";
 import type { AlbumLayout } from "@/lib/album-layout";
 import { useT } from "@/lib/i18n";
 import { KindBadge } from "./KindBadge";
@@ -33,11 +39,22 @@ export interface AlbumHeaderProps {
   onChangeKind: () => void;
   onAddPhotos: () => void;
   onDelete: () => void;
+  /** Album share links are on for this workspace and member (useAlbumLinksEnabled). */
+  linksOn?: boolean;
+  /** The role holds create_share_links. */
+  canCreateShareLinks?: boolean;
+  /** The album's links (empty while links are off). */
+  links?: AlbumLink[];
+  onShareLink?: () => void;
+  onLinkActivity?: () => void;
 }
+
+const NO_LINKS: AlbumLink[] = [];
 
 export function AlbumHeader({
   album, layout, members, names, meta, folderTrashed, canManage, canAdd, isOwner,
   onRename, onShare, onChangeKind, onAddPhotos, onDelete,
+  linksOn = false, canCreateShareLinks = false, links = NO_LINKS, onShareLink, onLinkActivity,
 }: AlbumHeaderProps) {
   const t = useT();
   const [renaming, setRenaming] = useState(false);
@@ -62,6 +79,12 @@ export function AlbumHeader({
 
   const users = members.filter((m) => m.principal_type === "user");
   const everyone = members.some((m) => m.principal_type === "workspace");
+  const canShareLink = linksOn && canManage && canCreateShareLinks;
+  const showActivity = linksOn && links.length > 0;
+  const liveLinks = linksOn ? links.filter((l) => l.live).length : 0;
+  // Paused = would serve again once the folder is back: not revoked and not expired.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const linkPaused = linksOn && folderTrashed && links.some((l) => !l.revoked && !(l.expires_at !== null && l.expires_at <= nowSec));
 
   return (
     <header className="flex flex-col gap-3">
@@ -88,6 +111,11 @@ export function AlbumHeader({
             <div className="flex min-w-0 items-center gap-2.5">
               <h1 className="m-0 truncate text-2xl font-semibold" dir="auto">{album.title}</h1>
               <KindBadge layout={layout} tone="outline" className="shrink-0" />
+              {liveLinks > 0 && (
+                <span data-album-link-badge className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--color-primary)]/10 px-2.5 py-0.5 text-xs font-semibold text-[var(--color-primary)]">
+                  <Link2 size={12} aria-hidden="true" />{t("album.links.badge", { count: liveLinks })}
+                </span>
+              )}
               {canManage && (
                 <button
                   type="button"
@@ -133,6 +161,16 @@ export function AlbumHeader({
               <Share2 size={14} aria-hidden="true" />{t("common.action.share")}
             </button>
           )}
+          {canShareLink && (
+            <button type="button" data-action="share-link" onClick={onShareLink} className={BTN_OUTLINE}>
+              <Link2 size={14} aria-hidden="true" />{t("album.links.share")}
+            </button>
+          )}
+          {showActivity && (
+            <button type="button" data-action="link-activity" onClick={onLinkActivity} className={BTN_OUTLINE}>
+              <MessageSquare size={14} aria-hidden="true" />{t("album.links.activity")}
+            </button>
+          )}
           {canManage && (
             <button type="button" data-action="change-kind" onClick={onChangeKind} className={BTN_OUTLINE}>
               <LayoutGrid size={14} aria-hidden="true" />{t("album.action.changeKind")}
@@ -161,6 +199,12 @@ export function AlbumHeader({
         <div role="status" data-album-trashed-banner className="flex items-start gap-2.5 rounded-xl border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-4 py-3 text-sm">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
           <span>{t("album.description.thisAlbumsFolderIsInTrash")}</span>
+        </div>
+      )}
+      {linkPaused && (
+        <div role="status" data-album-link-paused className="flex items-start gap-2.5 rounded-xl border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-4 py-3 text-sm">
+          <Link2 size={16} className="mt-0.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
+          <span>{t("album.links.paused")}</span>
         </div>
       )}
     </header>

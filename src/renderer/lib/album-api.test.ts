@@ -340,3 +340,61 @@ describe('album-api Memories', () => {
     expect(A.isForbidden(new Error('x'))).toBe(false);
   });
 });
+
+describe('album share links', () => {
+  it('listAlbumLinks reads the album links with the workspace in the query', async () => {
+    apiMock.mockResolvedValue({ ok: true, links: [{ id: 'sl_1' }] });
+    expect(await A.listAlbumLinks('ws_1', 'alb_1')).toEqual([{ id: 'sl_1' }]);
+    expect(call()).toEqual({ path: '/api/albums/alb_1/links?workspace_id=ws_1', method: 'GET', body: undefined });
+    apiMock.mockResolvedValue({ ok: true });
+    expect(await A.listAlbumLinks('ws_1', 'alb_1')).toEqual([]);
+  });
+
+  it('createAlbumLink posts the options with the workspace and returns the link', async () => {
+    apiMock.mockResolvedValue({ ok: true, link: { id: 'sl_1' } });
+    expect(await A.createAlbumLink('ws_1', 'alb_1', { strip_metadata: true, comments_on: false })).toEqual({ id: 'sl_1' });
+    expect(call()).toEqual({ path: '/api/albums/alb_1/links', method: 'POST', body: { workspace_id: 'ws_1', strip_metadata: true, comments_on: false } });
+  });
+
+  it('updateAlbumLink patches one link', async () => {
+    apiMock.mockResolvedValue({ ok: true, link: { id: 'sl_1' } });
+    await A.updateAlbumLink('ws_1', 'alb_1', 'sl_1', { show_places: true, strip_metadata: false });
+    expect(call()).toEqual({ path: '/api/albums/alb_1/links/sl_1', method: 'PATCH', body: { workspace_id: 'ws_1', show_places: true, strip_metadata: false } });
+  });
+
+  it('revokeAlbumLink posts to the share revoke route', async () => {
+    await A.revokeAlbumLink('sl_1');
+    expect(call()).toEqual({ path: '/api/shares/sl_1/revoke', method: 'POST', body: undefined });
+  });
+
+  it('listLinkComments passes file_id and the before cursor only when given', async () => {
+    apiMock.mockResolvedValue({ ok: true, comments: [{ id: 'c1' }], older_cursor: 'n' });
+    expect(await A.listLinkComments('ws_1', 'alb_1', 'sl_1', { fileId: 'any', before: 'x' })).toEqual({ comments: [{ id: 'c1' }], older_cursor: 'n' });
+    expect(call().path).toBe('/api/albums/alb_1/links/sl_1/comments?workspace_id=ws_1&file_id=any&before=x');
+    apiMock.mockResolvedValue({ ok: true });
+    expect(await A.listLinkComments('ws_1', 'alb_1', 'sl_1')).toEqual({ comments: [], older_cursor: null });
+    expect(call(1).path).toBe('/api/albums/alb_1/links/sl_1/comments?workspace_id=ws_1');
+  });
+
+  it('deleteLinkComment deletes one comment', async () => {
+    await A.deleteLinkComment('ws_1', 'alb_1', 'sl_1', 'c1');
+    expect(call()).toEqual({ path: '/api/albums/alb_1/links/sl_1/comments/c1?workspace_id=ws_1', method: 'DELETE', body: { workspace_id: 'ws_1' } });
+  });
+
+  it('setVisitorBlocked posts to block and deletes to unblock', async () => {
+    await A.setVisitorBlocked('ws_1', 'alb_1', 'sl_1', 'v1', true);
+    expect(call()).toEqual({ path: '/api/albums/alb_1/links/sl_1/visitors/v1/block', method: 'POST', body: { workspace_id: 'ws_1' } });
+    await A.setVisitorBlocked('ws_1', 'alb_1', 'sl_1', 'v1', false);
+    expect(call(1)).toEqual({ path: '/api/albums/alb_1/links/sl_1/visitors/v1/block?workspace_id=ws_1', method: 'DELETE', body: { workspace_id: 'ws_1' } });
+  });
+
+  it('has no reply call on desktop', () => {
+    expect((A as Record<string, unknown>).replyLinkComment).toBeUndefined();
+  });
+
+  it('isLinkLimit is the 409 limit refusal only', () => {
+    expect(A.isLinkLimit(refuse(409, { error: 'This album has reached its limit of 20 links.' }))).toBe(true);
+    expect(A.isLinkLimit(refuse(409, { error: 'Revoked' }))).toBe(false);
+    expect(A.isLinkLimit(refuse(400, { error: 'limit' }))).toBe(false);
+  });
+});

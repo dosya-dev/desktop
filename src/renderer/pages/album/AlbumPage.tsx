@@ -11,8 +11,12 @@
 // owner deletes. A fully locked photo opens nothing here (its unlock prompt
 // lives in Files). Photos stored in the album's own folder cannot just leave
 // it, so Remove sends those through the move-or-delete dialog.
-import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+//
+// Share links (album_links_enabled): "Share link…" opens AlbumLinkDialog for
+// an owner or editor with create_share_links; "Link activity" opens the
+// read-only LinkActivityPanel (delete and block where the link's server `can.moderate` allows).
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ImageMinus, Images, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -27,6 +31,8 @@ import { AlbumMembersDialog, useWorkspaceRoster } from "@/components/album/Album
 import { ChangeKindDialog } from "@/components/album/ChangeKindDialog";
 import { DeleteAlbumDialog } from "@/components/album/DeleteAlbumDialog";
 import { RemoveFromAlbumDialog } from "@/components/album/RemoveFromAlbumDialog";
+import { AlbumLinkDialog } from "@/components/album/AlbumLinkDialog";
+import { LinkActivityPanel } from "@/components/album/LinkActivityPanel";
 import { GalleryBody } from "@/components/album/layouts/GalleryBody";
 import { TripBody, splitLocked } from "@/components/album/layouts/TripBody";
 import { StoryBody } from "@/components/album/layouts/StoryBody";
@@ -39,6 +45,9 @@ import { InHomeFolderError, type AlbumAccess } from "@/lib/album-api";
 import { layoutOf, type AlbumLayout } from "@/lib/album-layout";
 import { tripSummary } from "@/lib/album-places";
 import { useFavourites } from "@/lib/use-favourites";
+import { useAlbumLinksEnabled } from "@/lib/use-album-enabled";
+import { useAlbumLinks } from "@/lib/use-album-links";
+import { usePermissions } from "@/lib/use-permissions";
 import { useWorkspace } from "@/lib/workspace-context";
 import { LIBRARY_QUERY_ROOT, plural, type LibraryItem } from "@/lib/library-request";
 import { useDir, useT } from "@/lib/i18n";
@@ -54,7 +63,7 @@ export function AlbumPage() {
   return <AlbumDetail key={`${wsId}|${id}`} albumId={id} wsId={wsId} />;
 }
 
-type Dialog = "share" | "kind" | "add" | "delete" | null;
+type Dialog = "share" | "kind" | "add" | "delete" | "link" | "activity" | null;
 
 function AlbumDetail({ albumId, wsId }: { albumId: string; wsId: string }) {
   const t = useT();
@@ -83,12 +92,22 @@ function AlbumDetail({ albumId, wsId }: { albumId: string; wsId: string }) {
   const canManage = !!access && MANAGE.has(access);
   const canAdd = !!access && ADD.has(access);
   const isOwner = access === "owner";
+  const linksOn = useAlbumLinksEnabled();
+  const canCreateShareLinks = usePermissions().can("create_share_links");
+  const albumLinks = useAlbumLinks(albumId, linksOn && !!album);
+  const links = albumLinks.data ?? [];
 
   // Names for the member avatars; only asked for when someone is on the album.
   const roster = useWorkspaceRoster(members.some((m) => m.principal_type === "user"));
   const names = useMemo(() => new Map(roster.members.map((m) => [m.user_id, m.name])), [roster.members]);
 
-  const [dialog, setDialog] = useState<Dialog>(null);
+  // ?activity=<linkId>: an album link notice (packages/shared action-path.ts) opens Link activity on that link.
+  const [searchParams] = useSearchParams();
+  const activityParam = searchParams.get("activity");
+  const [dialog, setDialog] = useState<Dialog>(() => (activityParam ? "activity" : null));
+  useEffect(() => {
+    if (activityParam) setDialog("activity");
+  }, [activityParam]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [homeIds, setHomeIds] = useState<string[] | null>(null);
   const [viewing, setViewing] = useState<LibraryItem | null>(null);
@@ -222,6 +241,11 @@ function AlbumDetail({ albumId, wsId }: { albumId: string; wsId: string }) {
         onChangeKind={() => setDialog("kind")}
         onAddPhotos={() => setDialog("add")}
         onDelete={() => setDialog("delete")}
+        linksOn={linksOn}
+        canCreateShareLinks={canCreateShareLinks}
+        links={links}
+        onShareLink={() => setDialog("link")}
+        onLinkActivity={() => setDialog("activity")}
       />
 
       <div data-album-body={layout}>{body}</div>
@@ -271,6 +295,12 @@ function AlbumDetail({ albumId, wsId }: { albumId: string; wsId: string }) {
 
       {canManage && dialog === "share" && (
         <AlbumMembersDialog albumId={albumId} ownerId={album.created_by} members={members} onClose={() => setDialog(null)} />
+      )}
+      {linksOn && canManage && canCreateShareLinks && dialog === "link" && (
+        <AlbumLinkDialog albumId={albumId} onClose={() => setDialog(null)} />
+      )}
+      {linksOn && links.length > 0 && dialog === "activity" && (
+        <LinkActivityPanel albumId={albumId} links={links} initialLinkId={activityParam} onClose={() => setDialog(null)} />
       )}
       {canManage && dialog === "kind" && <ChangeKindDialog album={album} onClose={() => setDialog(null)} />}
       {canAdd && dialog === "add" && <AddPhotosDialog albumId={albumId} albumTitle={album.title} onClose={() => setDialog(null)} />}

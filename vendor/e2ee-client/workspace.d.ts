@@ -539,6 +539,23 @@ export declare function listFolderAt(api: ApiClient, session: Session, ws: Works
     spaceName: string | null;
 }>;
 /**
+ * One verified head, read many times: what a caller that lists several
+ * folders and downloads several files in one go (the Vault album reading a
+ * grid of thumbnail shards) uses instead of paying a head fetch, a log fetch
+ * and a signature check per call.
+ *
+ * The head is fetched and verified exactly as `listFolderAt` does it (same
+ * signature, log binding, Merkle, floor and freshness checks); each folder
+ * index is decrypted at most once. A snapshot never refreshes itself: the
+ * caller decides how long it may serve (keep it short) and drops it after
+ * any write.
+ */
+export interface HeadSnapshot {
+    headVersion: number | null;
+    folder(folderId: string): Promise<FolderState>;
+}
+export declare function openHeadSnapshot(api: ApiClient, session: Session, ws: Workspace): Promise<HeadSnapshot>;
+/**
  * The Space's own name, as every device that opens it sees it, or `null` if
  * nobody has named it.
  *
