@@ -14,6 +14,7 @@ vi.mock('@/lib/music-api', async (importOriginal) => {
   return { ...actual, getLibrary: (...a: unknown[]) => libMock(...a), addItems: (...a: unknown[]) => addMock(...a) };
 });
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ active: { id: 'ws1' } }), onWorkspaceChange: () => () => {}, getActiveWorkspaceId: () => 'ws1' }));
+vi.mock('@/lib/api-client', async (orig) => ({ ...(await orig<typeof import('@/lib/api-client')>()), apiBase: () => 'https://api.test' }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 const { AddSongsDialog } = await import('./AddSongsDialog');
@@ -47,7 +48,7 @@ async function mountPages(pages: Pages, existing: Iterable<string> = []) {
   root = createRoot(el);
   await act(async () => {
     root!.render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { gcTime: 0 } } })}>
         <AddSongsDialog listId="l1" existingIds={new Set(existing)} onClose={() => {}} />
       </QueryClientProvider>,
     );
@@ -70,6 +71,24 @@ async function search(text: string) {
   await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
   await settle();
 }
+
+describe('AddSongsDialog rows', () => {
+  it('shows each song\'s cover beside the tick box, asked for without the raw fallback', async () => {
+    await mountPages({ '': { '': { items: ['f0', 'f1'], next: null } } });
+    const cover = row('f0').querySelector('[data-list-cover="single"]');
+    expect(cover).not.toBeNull();
+    const img = cover!.querySelector('img')!;
+    expect(img.getAttribute('src')).toContain('https://api.test/api/files/f0/thumb');
+    expect(img.getAttribute('src')).toContain('noraw=1');
+  });
+  it('turns a cover the server refuses into the note', async () => {
+    await mountPages({ '': { '': { items: ['f0'], next: null } } });
+    const img = row('f0').querySelector('img')!;
+    await act(async () => { img.dispatchEvent(new Event('error')); });
+    expect(row('f0').querySelector('img')).toBeNull();
+    expect(row('f0').querySelector('[data-cover="empty"]')).not.toBeNull();
+  });
+});
 
 describe('AddSongsDialog: Select all', () => {
   it('ticks only the songs not in the playlist and counts them on the button', async () => {

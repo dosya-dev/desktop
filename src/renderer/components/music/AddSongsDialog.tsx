@@ -22,6 +22,7 @@ import { useAddMusicItems, useMusicLibrary } from "@/lib/use-music";
 import { BTN_OUTLINE, BTN_PRIMARY, FIELD, MusicEmpty, RowSkeletons } from "./ui";
 import { songTitleOf } from "./queue-tracks";
 import { songTime } from "./format";
+import { ListCover } from "./ListCover";
 import { readRemainingSongs, selectAllModel } from "./select-all";
 
 export interface AddSongsDialogProps {
@@ -216,6 +217,7 @@ export function AddSongsDialog({ listId, onPicked, existingIds, onClose }: AddSo
                       >
                         {(on || inList) && <Check className="size-3.5" aria-hidden="true" />}
                       </span>
+                      <ListCover fileIds={[s.file_id]} size="row" kind="album" />
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className="truncate font-medium" dir="auto">{songTitleOf(s)}</span>
                         {s.artist && <span className="truncate text-xs text-[var(--color-text-secondary)]" dir="auto">{s.artist}</span>}
