@@ -8,6 +8,7 @@ import { MicVocal } from "lucide-react";
 import { CARD_GRID } from "@/components/music/ListCard";
 import { ListCover } from "@/components/music/ListCover";
 import { CardSkeletons, LoadMore, MusicEmpty, PAGE } from "@/components/music/ui";
+import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
 import { useT } from "@/lib/i18n";
 import type { TagArtist } from "@/lib/music-api";
 import { useMusicLibraryPaged } from "@/lib/use-music";
@@ -15,6 +16,7 @@ import { useMusicLibraryPaged } from "@/lib/use-music";
 export function ArtistsPage() {
   const t = useT();
   const artists = useMusicLibraryPaged({ view: "artists" });
+  const libraryEmpty = useMusicLibraryEmpty();
   // Songs with no artist tag have no artist (the server skips them); they are still on Songs.
   const items = (artists.items as TagArtist[]).filter((a) => a.key);
 
@@ -28,6 +30,8 @@ export function ArtistsPage() {
       </header>
       {artists.isLoading ? (
         <CardSkeletons round />
+      ) : items.length === 0 && libraryEmpty ? (
+        <MusicEmptyLibrary />
       ) : items.length === 0 ? (
         <MusicEmpty icon={MicVocal} title={t("music.empty.noArtistsYet")} description={t("music.description.noArtistsYet")} />
       ) : (

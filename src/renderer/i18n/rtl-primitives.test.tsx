@@ -35,6 +35,9 @@ vi.mock("@/lib/auth-context", () => ({
 }));
 vi.mock("@/lib/workspace-context", () => ({
   useWorkspace: () => ({ workspaces: [{ id: "w1", name: "Main" }], active: { id: "w1", name: "Main" }, setActive: vi.fn() }),
+  // Sidebar -> NowPlayingBars -> the music player store, which listens for workspace switches.
+  onWorkspaceChange: () => () => {},
+  getActiveWorkspaceId: () => "w1",
 }));
 vi.mock("@/lib/sync-store", () => ({
   useSyncPaused: () => false,

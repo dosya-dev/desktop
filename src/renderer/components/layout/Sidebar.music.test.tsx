@@ -1,13 +1,14 @@
 // apps/desktop/src/renderer/components/layout/Sidebar.music.test.tsx
 //
-// The Music section of the sidebar: after Shared, hidden until Music is on in
-// the active workspace (useMusicState() === "on"), with six children (Listen
-// now, Playlists, Albums, Artists, Songs, On this Mac) behind a chevron whose
-// open state is remembered in dosya_sidebar_music_open, like Files.
+// Music in the sidebar: one row in the Files group, right after Album, shown
+// only while Music is on in the active workspace (useMusicState() === "on").
+// It lands on Listen now and stays lit on every /music page; the pages under
+// it are reached through MusicLayout's tab bar. No top-level Music section,
+// and in the collapsed rail it is in the Files flyout, with no flyout of its own.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const get = vi.fn();
@@ -16,7 +17,7 @@ vi.mock("@/lib/api-client", async (orig) => ({
   api: { get: (p: string) => get(p), put: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
   apiBase: () => "https://api.test",
 }));
-const WS1 = { id: "ws_1", name: "Studio", slug: "studio", icon_initials: "S", icon_color: "#0e7490", icon_image_url: null, owner_id: "u1" };
+const WS1 = { id: "ws_1", name: "Studio", slug: "studio", icon_initials: "S", icon_color: "#0e7490", icon_image_url: null, owner_id: "u1", album_enabled: 1, e2ee_mode: 0 };
 vi.mock("@/lib/workspace-context", () => ({
   useWorkspace: () => ({ workspaces: [WS1], active: WS1, setActive: () => {}, isLoading: false, isError: false, refetch: () => {} }),
   onWorkspaceChange: () => () => {},
@@ -37,11 +38,13 @@ vi.mock("@/lib/use-music-enabled", () => ({
   useMusicState: () => music.state,
   useMusicEnabled: () => music.state === "on",
 }));
-vi.mock("@/lib/use-narrow-window", () => ({ useNarrowWindow: () => false }));
+const narrow = vi.hoisted(() => ({ value: false }));
+vi.mock("@/lib/use-narrow-window", () => ({ useNarrowWindow: () => narrow.value }));
 vi.mock("@/lib/support-chat/store", () => ({ useSupportChat: (sel: (s: { unread: number }) => unknown) => sel({ unread: 0 }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const { Sidebar } = await import("./Sidebar");
+const { useMusicPlayer } = await import("@/stores/music-player");
 
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,11 +56,14 @@ beforeAll(() => {
 });
 
 let root: Root | null = null;
+let sidebarRenders = 0;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
   localStorage.clear();
+  localStorage.setItem("dosya_sidebar_files_open", "1");
   music.state = "off";
+  narrow.value = false;
   get.mockReset();
   get.mockImplementation(async (p: string) => {
     if (p.startsWith("/api/dashboard")) return { ok: true, stats: { total_bytes: 0, storage_cap_bytes: 1 } };
@@ -72,6 +78,10 @@ afterEach(() => {
 
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
 
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>;
+}
+
 async function mount(at = "/dashboard") {
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -81,7 +91,10 @@ async function mount(at = "/dashboard") {
     root!.render(
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={[at]}>
-          <Sidebar />
+          <Profiler id="sidebar" onRender={() => { sidebarRenders += 1; }}>
+            <Sidebar />
+          </Profiler>
+          <Where />
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -95,73 +108,147 @@ async function unmount() {
 }
 
 const q = (sel: string) => container!.querySelector<HTMLElement>(sel);
-const musicRow = () => q('[data-testid="nav-music"]');
-const toggle = () => q('[data-testid="nav-music-toggle"]') as HTMLButtonElement | null;
-const childIds = () =>
-  [...container!.querySelectorAll<HTMLElement>('nav [data-testid^="nav-music-"]')]
-    .map((b) => b.dataset.testid!)
-    .filter((id) => id !== "nav-music-toggle");
+const musicRow = () => q('[data-testid="nav-files-music"]') as HTMLButtonElement | null;
+const filesRowLabels = () =>
+  [...container!.querySelectorAll<HTMLButtonElement>('nav button[data-testid^="nav-files-"]')]
+    .filter((b) => b.dataset.testid !== "nav-files-toggle")
+    .map((b) => b.querySelector("span.truncate")?.textContent?.trim());
 
-describe("Sidebar Music section", () => {
-  it("music section hidden until enabled, then lists six children", async () => {
-    localStorage.setItem("dosya_sidebar_music_open", "1");
+describe("Sidebar Music row", () => {
+  it("is absent until Music is on, then sits in Files right after Album", async () => {
     for (const state of ["off", "loading"] as const) {
       music.state = state;
       await mount();
       expect(musicRow(), state).toBeNull();
-      expect(childIds(), state).toEqual([]);
       await unmount();
     }
 
     music.state = "on";
     await mount();
     expect(musicRow()).not.toBeNull();
-    expect(childIds()).toEqual([
-      "nav-music-listen",
-      "nav-music-playlists",
-      "nav-music-albums",
-      "nav-music-artists",
-      "nav-music-songs",
-      "nav-music-offline",
-    ]);
-    const labels = childIds().map((id) => q(`[data-testid="${id}"]`)!.textContent?.trim());
-    expect(labels).toEqual(["Listen now", "Playlists", "Albums", "Artists", "Songs", "On this Mac"]);
+    expect(musicRow()!.textContent?.trim()).toBe("Music");
+    // Inside the Files tree, not a section of its own.
+    expect(musicRow()!.closest(".border-s")).not.toBeNull();
+    const labels = filesRowLabels();
+    expect(labels).toContain("Album");
+    expect(labels[labels.indexOf("Album") + 1]).toBe("Music");
+  });
 
-    // Music sits right after Shared in the main group.
-    const order = [...container!.querySelectorAll<HTMLElement>('nav [data-testid="nav-shared"], nav [data-testid="nav-music"], nav [data-testid="nav-vault"]')]
+  it("has no top-level Music section, chevron or flyout", async () => {
+    music.state = "on";
+    await mount();
+    expect(q('[data-testid="nav-music"]')).toBeNull();
+    expect(q('[data-testid="nav-music-toggle"]')).toBeNull();
+    expect(container!.querySelectorAll('[data-testid^="nav-music-"]')).toHaveLength(0);
+    // Shared is followed straight by Vault in the main group now.
+    const order = [...container!.querySelectorAll<HTMLElement>('nav [data-testid="nav-shared"], nav [data-testid="nav-vault"]')]
       .map((el) => el.dataset.testid);
-    expect(order).toEqual(["nav-shared", "nav-music", "nav-vault"]);
+    expect(order).toEqual(["nav-shared", "nav-vault"]);
   });
 
-  it("open state persists in dosya_sidebar_music_open", async () => {
+  it("goes to Listen now", async () => {
     music.state = "on";
     await mount();
-    // Shut on first run.
-    expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
-    expect(childIds()).toEqual([]);
-
-    await act(async () => { toggle()!.click(); });
-    expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
-    expect(localStorage.getItem("dosya_sidebar_music_open")).toBe("1");
-    expect(childIds()).toHaveLength(6);
-
-    // A fresh sidebar (a reload) opens the way it was left.
-    await unmount();
-    await mount();
-    expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
-    expect(childIds()).toHaveLength(6);
-
-    await act(async () => { toggle()!.click(); });
-    expect(localStorage.getItem("dosya_sidebar_music_open")).toBe("0");
-    expect(childIds()).toEqual([]);
+    await act(async () => { musicRow()!.click(); });
+    expect(q('[data-testid="where"]')!.textContent).toBe("/music/listen");
   });
 
-  it("lights the child for the page on screen, and the parent once the tree is shut", async () => {
+  it("is lit on every /music page, and lights Files once the tree is shut", async () => {
     music.state = "on";
-    localStorage.setItem("dosya_sidebar_music_open", "1");
-    await mount("/music/lists/l1");
-    expect(q('[data-testid="nav-music-playlists"]')!.hasAttribute("data-active")).toBe(true);
-    await act(async () => { toggle()!.click(); });
-    expect(musicRow()!.parentElement!.hasAttribute("data-active")).toBe(true);
+    for (const at of ["/music/listen", "/music/albums", "/music/lists/l1", "/music/offline"]) {
+      await mount(at);
+      expect(musicRow()!.hasAttribute("data-active"), at).toBe(true);
+      await unmount();
+    }
+    await mount("/music/albums");
+    await act(async () => { (q('[data-testid="nav-files-toggle"]') as HTMLButtonElement).click(); });
+    expect(musicRow()).toBeNull();
+    expect(q('[data-testid="nav-files"]')!.parentElement!.hasAttribute("data-active")).toBe(true);
+  });
+
+  it("is in the Files flyout when the rail is collapsed", async () => {
+    music.state = "on";
+    narrow.value = true;
+    await mount();
+    await act(async () => { (q('[data-testid="nav-files"]') as HTMLButtonElement).click(); });
+    const flyout = q('[data-testid="nav-files-flyout"]');
+    expect(flyout).not.toBeNull();
+    expect(flyout!.querySelector('[data-testid="nav-files-music"]')).not.toBeNull();
+    expect(q('[data-testid="nav-music-flyout"]')).toBeNull();
+  });
+
+  // The now-playing equaliser at the inline end of the Music row, and of the
+  // Files row while the tree is shut.
+  describe("now playing", () => {
+    const track = { fileId: "f1", name: "a.mp3", title: "Song", artist: "A", durationMs: 1000, listId: null } as never;
+    afterEach(() => {
+      useMusicPlayer.setState({ queue: [], index: 0, playing: false, position: 0 });
+      document.documentElement.removeAttribute("dir");
+    });
+    const bars = (el: HTMLElement | null) => el?.querySelector<HTMLElement>('[data-testid="now-playing-bars"]') ?? null;
+
+    it("is absent with nothing loaded, bouncing while playing, still while paused", async () => {
+      music.state = "on";
+      await mount();
+      expect(bars(musicRow())).toBeNull();
+      await act(async () => { useMusicPlayer.setState({ queue: [track], index: 0, playing: true }); });
+      expect(bars(musicRow())!.dataset.state).toBe("playing");
+      expect(musicRow()!.querySelector(".sr-only")!.textContent).toBe("Playing");
+      await act(async () => { useMusicPlayer.setState({ playing: false }); });
+      expect(bars(musicRow())!.dataset.state).toBe("paused");
+      expect(musicRow()!.textContent!.trim()).toBe("Music");
+      // Only one equaliser while the tree is open: Files carries none.
+      expect(bars(q('[data-testid="nav-files"]'))).toBeNull();
+    });
+
+    it("sits after the label at the inline end, with logical classes only, in RTL too", async () => {
+      document.documentElement.setAttribute("dir", "rtl");
+      music.state = "on";
+      useMusicPlayer.setState({ queue: [track], index: 0, playing: true });
+      await mount();
+      const row = musicRow()!;
+      expect(row.lastElementChild).toBe(bars(row));
+      expect(row.querySelector("span.truncate")!.className).toContain("flex-1");
+      const classes = [row, ...row.querySelectorAll("*")].map((el) => el.getAttribute("class") ?? "").join(" ");
+      expect(classes).not.toMatch(/(^|\s)(left|right|ml|mr|pl|pr)-/);
+    });
+
+    it("moves to the Files row while the tree is shut, and only while Music shows", async () => {
+      music.state = "on";
+      useMusicPlayer.setState({ queue: [track], index: 0, playing: true });
+      await mount();
+      await act(async () => { (q('[data-testid="nav-files-toggle"]') as HTMLButtonElement).click(); });
+      const files = q('[data-testid="nav-files"]')!;
+      expect(bars(files)!.dataset.state).toBe("playing");
+      expect(files.lastElementChild).toBe(bars(files));
+      await unmount();
+
+      music.state = "off";
+      localStorage.setItem("dosya_sidebar_files_open", "0");
+      await mount();
+      expect(bars(q('[data-testid="nav-files"]'))).toBeNull();
+    });
+
+    it("rides in the Files flyout when the rail is collapsed, not on the rail icon", async () => {
+      music.state = "on";
+      narrow.value = true;
+      useMusicPlayer.setState({ queue: [track], index: 0, playing: true });
+      await mount();
+      expect(bars(q('[data-testid="nav-files"]'))).toBeNull();
+      await act(async () => { (q('[data-testid="nav-files"]') as HTMLButtonElement).click(); });
+      const flyoutMusic = q('[data-testid="nav-files-flyout"] [data-testid="nav-files-music"]');
+      expect(bars(flyoutMusic)!.dataset.state).toBe("playing");
+    });
+
+    it("does not re-render the sidebar on playback time updates", async () => {
+      music.state = "on";
+      useMusicPlayer.setState({ queue: [track], index: 0, playing: true });
+      await mount();
+      const before = sidebarRenders;
+      await act(async () => {
+        for (let i = 1; i <= 50; i++) useMusicPlayer.setState({ position: i, duration: 100 });
+      });
+      expect(sidebarRenders).toBe(before);
+    });
   });
 });

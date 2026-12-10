@@ -23,6 +23,9 @@ const WS2 = { ...WS1, id: "ws_2", name: "Work", slug: "work", icon_initials: "W"
 const wsState = vi.hoisted(() => ({ active: null as unknown as { id: string; name: string } }));
 vi.mock("@/lib/workspace-context", () => ({
   useWorkspace: () => ({ workspaces: [WS1, WS2], active: wsState.active, setActive: () => {}, isLoading: false, isError: false, refetch: () => {} }),
+  // Sidebar -> NowPlayingBars -> the music player store, which listens for workspace switches.
+  onWorkspaceChange: () => () => {},
+  getActiveWorkspaceId: () => "ws_1",
 }));
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { id: "u1", name: "Alex Walker", email: "alex@example.com", avatar_url: null }, logout: () => {} }),

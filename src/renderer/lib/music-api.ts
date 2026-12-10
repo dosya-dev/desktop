@@ -171,6 +171,9 @@ export class StaleOrderError extends Error {
   }
 }
 
+/** The most songs one list holds (the API's MUSIC_LIMITS.maxItems in lib/music/gate.ts); past it a POST is 409 list_full. */
+export const MUSIC_LIST_MAX_ITEMS = 5000;
+
 /** The list is at its song limit (409 list_full). */
 export class ListFullError extends Error {
   readonly max: number | null;

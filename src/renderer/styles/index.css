@@ -243,7 +243,7 @@
 .dark {
   /* The aliases again, as in :root. A custom property is resolved where it is
      declared and then inherited as a value, so an element that turns dark below
-     a light <html> (the Music player bar, the mini player window) would keep
+     a light <html> would keep
      the light page's --color-* values under its own dark tokens: light fill,
      dark ink. Declared here they resolve against this element's tokens; on a
      dark <html> they give exactly what :root gives. */
@@ -724,6 +724,26 @@ body {
 :root[data-reduce-effects] .dosya-pin__frame.is-loading::before {
   animation: none !important;
 }
+
+/* ── Now playing (components/music/NowPlayingBars.tsx) ─────────────
+   Three thin bars beside Music in the sidebar. At rest each stands at its own
+   low height - that is the paused look, and the playing look under reduced
+   motion or reduced effects. Bouncing is a scaleY from the bottom edge, at
+   three different speeds so the bars never line up. */
+.now-playing-bar { transform-origin: bottom; transform: scaleY(var(--np-rest)); }
+.now-playing-bar:nth-child(1) { --np-rest: 0.45; --np-dur: 0.9s; --np-delay: -0.3s; }
+.now-playing-bar:nth-child(2) { --np-rest: 0.8; --np-dur: 1.2s; --np-delay: -0.75s; }
+.now-playing-bar:nth-child(3) { --np-rest: 0.6; --np-dur: 1.05s; --np-delay: -0.5s; }
+@keyframes now-playing-bounce {
+  0%, 100% { transform: scaleY(0.3); }
+  50%      { transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .now-playing[data-state="playing"] .now-playing-bar {
+    animation: now-playing-bounce var(--np-dur) ease-in-out var(--np-delay) infinite;
+  }
+}
+:root[data-reduce-effects] .now-playing-bar { animation: none !important; }
 
 /* ── Accessibility: reduced motion ──────────────────────────────── */
 

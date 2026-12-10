@@ -51,7 +51,7 @@ export function ListChips({ list }: { list: MusicList }) {
   }
   if (!list.is_shared && list.access === "owner") return null;
   return (
-    <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[11px] font-semibold text-blue-800 dark:text-blue-200" data-tag="shared">
+    <span className="rounded-full bg-[var(--color-primary)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--color-primary-text)]" data-tag="shared">
       {t("music.label.shared")}
       {list.member_count > 0 ? ` · ${formatters().formatNumber(list.member_count)}` : ""}
     </span>

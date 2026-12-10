@@ -1,6 +1,6 @@
 /**
- * How much music is kept on this Mac, for the sidebar's "On this Mac" row.
- * Null while the `musicUsage` bridge is missing or answering, so the row
+ * How much music is kept on this Mac, for the "On this Mac" tab in MusicLayout.
+ * Null while the `musicUsage` bridge is missing or answering, so the tab
  * shows no size rather than a wrong one. Asked again whenever something is
  * kept, removed or cleared (lib/music-keep.ts).
  */

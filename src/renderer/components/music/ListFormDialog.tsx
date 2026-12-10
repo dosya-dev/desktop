@@ -445,17 +445,17 @@ function AlbumForm({ list, onClose, onCreated }: ListFormDialogProps) {
                         {en.name}{en.file ? ` · ${t("music.label.uploadsWhenCreated")}` : ""}
                       </span>
                     </span>
-                    <button type="button" aria-label={t("music.action.moveUp")} title={t("music.action.moveUp")} disabled={i === 0} onClick={() => move(i, i - 1)} className="rounded p-1 text-[var(--color-text-muted)] hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-40">
+                    <button type="button" aria-label={t("music.action.moveUp")} title={t("music.action.moveUp")} disabled={i === 0} onClick={() => move(i, i - 1)} className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-40">
                       <ArrowUp className="size-4" aria-hidden="true" />
                     </button>
-                    <button type="button" aria-label={t("music.action.moveDown")} title={t("music.action.moveDown")} disabled={i === entries.length - 1} onClick={() => move(i, i + 1)} className="rounded p-1 text-[var(--color-text-muted)] hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-40">
+                    <button type="button" aria-label={t("music.action.moveDown")} title={t("music.action.moveDown")} disabled={i === entries.length - 1} onClick={() => move(i, i + 1)} className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-40">
                       <ArrowDown className="size-4" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       aria-label={t("music.accessibility.removeSongFromAlbum", { title: en.title })}
                       onClick={() => setEntries((prev) => prev.filter((x) => x.key !== en.key))}
-                      className="rounded p-1 text-[var(--color-text-muted)] hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+                      className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
                     >
                       <Trash2 className="size-4" aria-hidden="true" />
                     </button>

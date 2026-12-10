@@ -36,7 +36,7 @@ export function UpNextPanel() {
                 type="button"
                 data-up-next={track.fileId}
                 onClick={() => useMusicPlayer.getState().playAt(index + 1 + i)}
-                className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-start hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+                className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-start hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
               >
                 {/* Named by its own text after a hidden verb (WCAG 2.5.3, label in name). */}
                 <span className="sr-only">{t("common.accessibility.play")} </span>

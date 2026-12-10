@@ -1,6 +1,6 @@
 /**
  * The mini player window (src/main/mini-player-window.ts loads the bundle at
- * `#/mini`; the Desktop app · Mini player board): dark, a big cover, the
+ * `#/mini`; the Desktop app · Mini player board): the app theme, a big cover, the
  * title and artist with the favourite heart, the seek bar with times,
  * previous / play / next, and a button back to the full window.
  *
@@ -20,7 +20,7 @@ import { fileThumbUrl } from "@/lib/file-url";
 import type { PlayerCommand, PlayerStateMsg } from "../../../main/player-messages";
 
 const ICON_BTN =
-  "titlebar-no-drag inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]";
+  "titlebar-no-drag inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]";
 
 interface MiniBridge {
   onPlayerState?: (cb: (s: PlayerStateMsg) => void) => () => void;
@@ -54,8 +54,8 @@ export function MiniPlayer() {
       data-mini-player
       role="region"
       aria-label={t("music.label.miniPlayer")}
-      // `dark` in either theme, as on the board.
-      className="dark flex h-screen select-none flex-col bg-[var(--color-bg)] px-6 pb-6 text-[var(--color-text)]"
+      // The app's own surface and ink, so the window follows the theme and the mode.
+      className="flex h-screen select-none flex-col bg-[var(--color-bg)] px-6 pb-6 text-[var(--color-text)]"
     >
       {/* The window has no title bar: this strip moves it (the traffic lights sit at its start). */}
       <div className="titlebar-drag flex h-11 shrink-0 items-center justify-end">
@@ -65,7 +65,7 @@ export function MiniPlayer() {
           aria-label={t("music.accessibility.backToFullWindow")}
           title={t("music.accessibility.backToFullWindow")}
           data-testid="mini-back-to-full"
-          className="titlebar-no-drag inline-flex size-8 items-center justify-center rounded-lg bg-white/10 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+          className="titlebar-no-drag inline-flex size-8 items-center justify-center rounded-lg bg-[var(--color-bg-secondary)] transition-colors hover:bg-[var(--color-bg-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
         >
           <Maximize2 className="size-[15px] rtl:-scale-x-100" aria-hidden="true" />
         </button>
@@ -90,7 +90,7 @@ export function MiniPlayer() {
             data-testid="mini-favourite"
             className={ICON_BTN}
           >
-            <Heart className={`size-5 ${state.favourite ? "fill-current text-red-500" : ""}`} aria-hidden="true" />
+            <Heart className={`size-5 ${state.favourite ? "fill-current text-[var(--color-danger)]" : ""}`} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -110,7 +110,7 @@ export function MiniPlayer() {
           aria-label={t("common.accessibility.seek")}
           aria-valuetext={t("music.accessibility.positionOfDuration", { position: mmss(position), duration: mmss(duration) })}
           data-testid="mini-seek"
-          className="titlebar-no-drag h-1 w-full cursor-pointer accent-green-500 disabled:cursor-default"
+          className="titlebar-no-drag h-1 w-full cursor-pointer accent-[var(--color-primary)] disabled:cursor-default"
         />
         <div className="flex justify-between text-[11px] tabular-nums text-[var(--color-text-muted)]">
           <span data-testid="mini-position">{mmss(position)}</span>
@@ -128,7 +128,7 @@ export function MiniPlayer() {
           disabled={!state}
           aria-label={state?.playing ? t("common.accessibility.pause") : t("common.accessibility.play")}
           data-testid="mini-toggle"
-          className="titlebar-no-drag inline-flex size-14 items-center justify-center rounded-full bg-[var(--color-text)] text-[var(--color-bg)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] motion-reduce:hover:scale-100"
+          className="titlebar-no-drag inline-flex size-14 items-center justify-center rounded-full bg-[var(--color-primary)] text-[var(--color-primary-fg)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] motion-reduce:hover:scale-100"
         >
           {state?.playing ? <Pause className="size-6 fill-current" aria-hidden="true" /> : <Play className="size-6 fill-current rtl:-scale-x-100" aria-hidden="true" />}
         </button>

@@ -98,7 +98,7 @@ export function SongTable({ items, currentFileId, numbering, showAddedBy = false
                   onDragEnd: () => { setDragFrom(null); setDragOver(null); },
                 }
               : {})}
-            className={`grid ${cols} cursor-default items-center gap-3 rounded-lg px-3 py-1.5 text-sm outline-none transition-colors hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
+            className={`grid ${cols} cursor-default items-center gap-3 rounded-lg px-3 py-1.5 text-sm outline-none transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
               current ? "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)]" : ""
             } ${dragOver === index && dragFrom !== index ? "ring-2 ring-[var(--color-primary)]" : ""}`}
           >

@@ -14,13 +14,13 @@ import { SongTable } from "./SongTable";
 export const BTN_PRIMARY =
   "inline-flex h-9 items-center gap-2 rounded-full bg-[var(--color-primary)] px-4 text-sm font-semibold text-[var(--color-primary-fg)] transition-colors hover:bg-[var(--color-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50";
 export const BTN_OUTLINE =
-  "inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50";
+  "inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50";
 
 /** A text field, select or textarea in a Music dialog. */
 export const FIELD =
   "w-full rounded-lg border bg-[var(--color-bg)] px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] disabled:opacity-50";
 export const BTN_DANGER =
-  "inline-flex h-9 items-center gap-2 rounded-full border border-[var(--color-danger)] px-4 text-sm font-semibold text-[var(--color-danger)] transition-colors hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-danger)] disabled:opacity-50";
+  "inline-flex h-9 items-center gap-2 rounded-full border border-[var(--color-danger)] px-4 text-sm font-semibold text-[var(--color-danger)] transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-danger)] disabled:opacity-50";
 
 /** The padding every Music page sits in. */
 export const PAGE = "flex flex-col gap-6 pb-10";

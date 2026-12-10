@@ -54,7 +54,7 @@ export function ListPage() {
 
 // size-6: 24px, the WCAG 2.2 minimum target (2.5.8); p-1 around a 14px icon was 22px.
 const ICON_BTN =
-  "inline-flex size-6 items-center justify-center rounded text-[var(--color-text-muted)] hover:bg-black/5 hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-30";
+  "inline-flex size-6 items-center justify-center rounded text-[var(--color-text-muted)] hover:bg-[var(--color-bg-secondary)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-30";
 
 function ListDetail({ listId, ws }: { listId: string; ws: string }) {
   const t = useT();

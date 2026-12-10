@@ -51,6 +51,8 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
+  // The intro has its own tests (MusicIntro.test.tsx): here it has been seen.
+  localStorage.setItem("dosya.music.introSeen:ws_1", "1");
   get.mockReset();
   playQueue.mockReset();
   clear.mockReset();

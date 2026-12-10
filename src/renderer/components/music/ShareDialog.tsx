@@ -145,7 +145,7 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
                         data-invite={m.user_id}
                         aria-label={t("music.accessibility.addPersonName", { name: m.name })}
                         onClick={() => invite(m.user_id)}
-                        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+                        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
                       >
                         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-bg-tertiary)] text-xs font-semibold">{initialsOf(m.name)}</span>
                         <span className="min-w-0">
@@ -233,9 +233,9 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
               aria-describedby={everyoneBlocked ? "music-share-full" : undefined}
               disabled={!ready || everyoneBlocked}
               onClick={() => setEveryone((v) => !v)}
-              className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50 ${everyone ? "bg-[var(--color-primary)]" : "bg-[var(--color-bg-tertiary)]"}`}
+              className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50 ${everyone ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"}`}
             >
-              <span className={`absolute top-[3px] size-[18px] rounded-full bg-white shadow transition-[inset-inline-start] ${everyone ? "start-[21px]" : "start-[3px]"}`} />
+              <span className={`absolute top-[3px] size-[18px] rounded-full bg-[var(--color-bg)] shadow transition-[inset-inline-start] ${everyone ? "start-[21px]" : "start-[3px]"}`} />
             </button>
           </span>
         </div>

@@ -20,7 +20,7 @@ import { useMusicPlayer, type QueueTrack } from "@/stores/music-player";
 import { ListCover } from "./ListCover";
 
 const ICON_BTN =
-  "inline-flex size-9 shrink-0 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]";
+  "inline-flex size-9 shrink-0 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]";
 
 type MiniBridge = { openMiniPlayer?: () => void };
 
@@ -48,8 +48,8 @@ function PlayerBarInner({ track }: { track: QueueTrack }) {
       data-player-bar
       role="region"
       aria-label={t("music.label.player")}
-      // `dark` scopes the dark tokens to the bar: it is dark in either theme, as on the board.
-      className="dark grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-5 border-t bg-[var(--color-bg)] px-5 py-3 text-[var(--color-text)]"
+      // The app's own surface and ink, so the bar follows the theme and the mode.
+      className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-5 border-t bg-[var(--color-bg)] px-5 py-3 text-[var(--color-text)]"
       style={{ borderColor: "var(--color-border)" }}
     >
       <div className="flex min-w-0 items-center gap-3">
@@ -72,7 +72,7 @@ function PlayerBarInner({ track }: { track: QueueTrack }) {
             onClick={() => player().toggle()}
             aria-label={playing ? t("common.accessibility.pause") : t("common.accessibility.play")}
             data-testid="player-toggle"
-            className="inline-flex size-10 items-center justify-center rounded-full bg-[var(--color-text)] text-[var(--color-bg)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] motion-reduce:hover:scale-100"
+            className="inline-flex size-10 items-center justify-center rounded-full bg-[var(--color-primary)] text-[var(--color-primary-fg)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] motion-reduce:hover:scale-100"
           >
             {playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="size-4 fill-current rtl:-scale-x-100" aria-hidden="true" />}
           </button>
@@ -86,7 +86,7 @@ function PlayerBarInner({ track }: { track: QueueTrack }) {
       <div className="flex min-w-0 items-center justify-end gap-3">
         <span
           title={t("music.tooltip.playingOnThisMac")}
-          className="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-full bg-white/10 px-2.5 text-xs text-green-300"
+          className="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--color-primary)] px-2.5 text-xs font-medium text-[var(--color-primary-fg)]"
           data-testid="player-device"
         >
           <Laptop className="size-3.5" aria-hidden="true" />
@@ -109,7 +109,7 @@ function PlayerBarInner({ track }: { track: QueueTrack }) {
             value={effectiveVolume}
             onChange={(e) => player().setVolume(Number(e.target.value))}
             aria-label={t("common.accessibility.volume")}
-            className="h-1 w-20 cursor-pointer accent-[var(--color-text)]"
+            className="h-1 w-20 cursor-pointer accent-[var(--color-primary)]"
           />
         </span>
         {typeof openMini === "function" && (
@@ -119,7 +119,7 @@ function PlayerBarInner({ track }: { track: QueueTrack }) {
             aria-label={t("music.accessibility.openMiniPlayer")}
             title={t("music.accessibility.openMiniPlayer")}
             data-testid="open-mini-player"
-            className="inline-flex size-8 items-center justify-center rounded-lg bg-white/10 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+            className="inline-flex size-8 items-center justify-center rounded-lg bg-[var(--color-bg-secondary)] transition-colors hover:bg-[var(--color-bg-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
           >
             <PictureInPicture2 className="size-[15px]" aria-hidden="true" />
           </button>
@@ -149,7 +149,7 @@ function BarProgress() {
         aria-label={t("common.accessibility.seek")}
         aria-valuetext={t("music.accessibility.positionOfDuration", { position: mmss(shown), duration: mmss(duration) })}
         data-testid="player-seek"
-        className="h-1 flex-1 cursor-pointer accent-green-500 disabled:cursor-default"
+        className="h-1 flex-1 cursor-pointer accent-[var(--color-primary)] disabled:cursor-default"
       />
       <span className="w-10">{duration > 0 ? mmss(duration) : "--:--"}</span>
     </div>

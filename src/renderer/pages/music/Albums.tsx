@@ -6,6 +6,7 @@
 import { Disc3, Plus } from "lucide-react";
 import { CARD_GRID, ListCard, TagAlbumCard } from "@/components/music/ListCard";
 import { BTN_PRIMARY, CardSkeletons, LoadMore, MusicEmpty, PAGE } from "@/components/music/ui";
+import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
 import { useT } from "@/lib/i18n";
 import type { MusicList, TagAlbum } from "@/lib/music-api";
 import { useMusicLibraryPaged, useMusicLists } from "@/lib/use-music";
@@ -17,6 +18,7 @@ export function AlbumsPage() {
   const tags = useMusicLibraryPaged({ view: "albums" });
   const lists: MusicList[] = mine.data ?? [];
   const tagAlbums = tags.items as TagAlbum[];
+  const libraryEmpty = useMusicLibraryEmpty();
 
   return (
     <div className={`${PAGE} !gap-8`} data-music-page="albums">
@@ -27,28 +29,33 @@ export function AlbumsPage() {
         </button>
       </header>
 
-      <section className="flex flex-col gap-4" aria-labelledby="your-albums" data-section="your-albums">
-        <h2 id="your-albums" className="text-lg font-semibold">{t("music.heading.yourAlbums")}</h2>
-        {mine.isLoading ? (
-          <CardSkeletons />
-        ) : lists.length === 0 ? (
-          <MusicEmpty icon={Disc3} title={t("music.empty.noAlbumsYet")} description={t("music.description.noAlbumsYet")} />
-        ) : (
-          <div className={CARD_GRID} data-testid="album-grid">{lists.map((l) => <ListCard key={l.id} list={l} />)}</div>
-        )}
-      </section>
+      {/* No songs and no albums: one pointer back to the intro, not two empty sections. */}
+      {libraryEmpty && !mine.isLoading && lists.length === 0 ? <MusicEmptyLibrary /> : (
+        <>
+          <section className="flex flex-col gap-4" aria-labelledby="your-albums" data-section="your-albums">
+            <h2 id="your-albums" className="text-lg font-semibold">{t("music.heading.yourAlbums")}</h2>
+            {mine.isLoading ? (
+              <CardSkeletons />
+            ) : lists.length === 0 ? (
+              <MusicEmpty icon={Disc3} title={t("music.empty.noAlbumsYet")} description={t("music.description.noAlbumsYet")} />
+            ) : (
+              <div className={CARD_GRID} data-testid="album-grid">{lists.map((l) => <ListCard key={l.id} list={l} />)}</div>
+            )}
+          </section>
 
-      <section className="flex flex-col gap-4" aria-labelledby="tag-albums" data-section="tag-albums">
-        <h2 id="tag-albums" className="text-lg font-semibold">{t("music.heading.fromYourSongTags")}</h2>
-        {tags.isLoading ? (
-          <CardSkeletons />
-        ) : tagAlbums.length === 0 ? (
-          <p className="text-sm text-[var(--color-text-secondary)]">{t("music.description.noAlbumsInYourSongTags")}</p>
-        ) : (
-          <div className={CARD_GRID} data-testid="tag-album-grid">{tagAlbums.map((a) => <TagAlbumCard key={a.key} album={a} />)}</div>
-        )}
-        <LoadMore hasMore={tags.hasMore} failed={tags.loadMoreFailed} loading={tags.loadingMore} onClick={tags.loadMore} testId="more-tag-albums" />
-      </section>
+          <section className="flex flex-col gap-4" aria-labelledby="tag-albums" data-section="tag-albums">
+            <h2 id="tag-albums" className="text-lg font-semibold">{t("music.heading.fromYourSongTags")}</h2>
+            {tags.isLoading ? (
+              <CardSkeletons />
+            ) : tagAlbums.length === 0 ? (
+              <p className="text-sm text-[var(--color-text-secondary)]">{t("music.description.noAlbumsInYourSongTags")}</p>
+            ) : (
+              <div className={CARD_GRID} data-testid="tag-album-grid">{tagAlbums.map((a) => <TagAlbumCard key={a.key} album={a} />)}</div>
+            )}
+            <LoadMore hasMore={tags.hasMore} failed={tags.loadMoreFailed} loading={tags.loadingMore} onClick={tags.loadMore} testId="more-tag-albums" />
+          </section>
+        </>
+      )}
     </div>
   );
 }

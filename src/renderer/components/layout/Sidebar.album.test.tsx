@@ -16,6 +16,9 @@ const BASE = { id: "ws_1", name: "Family photos", slug: "family", icon_initials:
 const wsState = vi.hoisted(() => ({ active: null as unknown as Record<string, unknown> }));
 vi.mock("@/lib/workspace-context", () => ({
   useWorkspace: () => ({ workspaces: [wsState.active], active: wsState.active, setActive: () => {}, isLoading: false, isError: false, refetch: () => {} }),
+  // Sidebar -> NowPlayingBars -> the music player store, which listens for workspace switches.
+  onWorkspaceChange: () => () => {},
+  getActiveWorkspaceId: () => "ws_1",
 }));
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { id: "u1", name: "Alex", email: "a@example.com", avatar_url: null }, logout: () => {} }),

@@ -156,9 +156,9 @@ export function KeepSwitch({ listId, ws, items, ready }: { listId: string; ws: s
           disabled={!available || on === null}
           onClick={toggle}
           data-testid="keep-switch"
-          className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50 ${on ? "bg-[var(--color-primary)]" : "bg-[var(--color-bg-tertiary)]"}`}
+          className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50 ${on ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"}`}
         >
-          <span className={`absolute top-[3px] size-[18px] rounded-full bg-white shadow transition-[inset-inline-start] ${on ? "start-[21px]" : "start-[3px]"}`} />
+          <span className={`absolute top-[3px] size-[18px] rounded-full bg-[var(--color-bg)] shadow transition-[inset-inline-start] ${on ? "start-[21px]" : "start-[3px]"}`} />
         </button>
       </span>
       {showLine && (

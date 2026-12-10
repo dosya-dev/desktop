@@ -7,6 +7,7 @@ import { useState } from "react";
 import { ListMusic, Plus } from "lucide-react";
 import { CARD_GRID, ListCard, isOnlyMine } from "@/components/music/ListCard";
 import { BTN_PRIMARY, CardSkeletons, MusicEmpty, PAGE } from "@/components/music/ui";
+import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
 import { useT } from "@/lib/i18n";
 import type { MusicList } from "@/lib/music-api";
 import { useMusicLists } from "@/lib/use-music";
@@ -30,6 +31,7 @@ function filterLists(lists: MusicList[], tab: PlaylistsTab): MusicList[] {
 export function PlaylistsPage() {
   const t = useT();
   const lists = useMusicLists("playlist");
+  const libraryEmpty = useMusicLibraryEmpty();
   const [tab, setTab] = useState<PlaylistsTab>("all");
   const all = lists.data ?? [];
   const shown = filterLists(all, tab);
@@ -58,7 +60,7 @@ export function PlaylistsPage() {
             data-tab={x.id}
             onClick={() => setTab(x.id)}
             className={`h-8 shrink-0 rounded-full px-3.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] ${
-              tab === x.id ? "bg-[var(--color-text)] text-[var(--color-bg)]" : "text-[var(--color-text-secondary)] hover:bg-black/5"
+              tab === x.id ? "bg-[var(--color-text)] text-[var(--color-bg)]" : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)]"
             }`}
           >
             {t(x.labelKey)}
@@ -68,6 +70,8 @@ export function PlaylistsPage() {
 
       {lists.isLoading ? (
         <CardSkeletons />
+      ) : all.length === 0 && libraryEmpty ? (
+        <MusicEmptyLibrary />
       ) : shown.length === 0 ? (
         <MusicEmpty icon={ListMusic} title={t("music.empty.noPlaylistsYet")} description={tab === "all" ? t("music.description.noPlaylistsYet") : undefined} />
       ) : (

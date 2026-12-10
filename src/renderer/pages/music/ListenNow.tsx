@@ -5,11 +5,15 @@
  * rows); Albums in your workspace (the albums members made, then the albums
  * the song tags describe, six across); and Recently played (the songs played
  * lately, in two columns; a click plays them from that song).
+ *
+ * A library with no songs shows none of those empty sections: the compact
+ * "No songs yet" with Get started back to the intro (components/music/MusicIntro).
  */
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Plus, Search } from "lucide-react";
 import { CARD_GRID, ListCard, TagAlbumCard } from "@/components/music/ListCard";
+import { libraryIsEmpty, MusicEmptyLibrary } from "@/components/music/MusicIntro";
 import { ListCover } from "@/components/music/ListCover";
 import { songTime } from "@/components/music/format";
 import { songTitleOf, songToTrack } from "@/components/music/queue-tracks";
@@ -77,6 +81,10 @@ export function ListenNowPage() {
   };
   // The songs on screen play in order, from the one clicked.
   const playFrom = (index: number) => useMusicPlayer.getState().playQueue(songs.map(songToTrack), index);
+
+  if (libraryIsEmpty(home.data)) {
+    return <div className={PAGE} data-music-page="listen"><MusicEmptyLibrary /></div>;
+  }
 
   return (
     <div className={PAGE} data-music-page="listen">
@@ -153,7 +161,7 @@ export function ListenNowPage() {
                     data-recent-song={s.file_id}
                     aria-current={current ? "true" : undefined}
                     onClick={() => playFrom(i)}
-                    className={`flex h-12 w-full items-center gap-3 rounded-lg border-b px-2 text-start transition-colors hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] ${
+                    className={`flex h-12 w-full items-center gap-3 rounded-lg border-b px-2 text-start transition-colors hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] ${
                       current ? "text-[var(--color-primary-text)]" : ""
                     }`}
                     style={{ borderColor: "var(--color-border)" }}

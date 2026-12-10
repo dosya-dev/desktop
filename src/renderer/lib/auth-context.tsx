@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { setSentryUser } from "./sentry";
 import { t } from "./i18n";
 import { applyTheme, writeCache, readCache, initSystemListener } from "./theme";
+import { startAccountLocaleSync, type LocaleSyncUser } from "./account-locale-sync";
 import { isThemeId, isMode, DEFAULT_THEME, DEFAULT_MODE } from "./themes";
 import type { User } from "@dosya-dev/shared";
 
@@ -74,6 +75,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [maintenance, setMaintenance] = useState<MaintenanceInfo | null>(null);
   const clearMaintenance = useCallback(() => setMaintenance(null), []);
+
+  // Tell the server which language the app shows, so notifications are
+  // written in it. The shared User type predates the field, so it is read loosely.
+  useEffect(() => {
+    if (!user) return;
+    return startAccountLocaleSync(user as unknown as LocaleSyncUser);
+  }, [user]);
 
   /**
    * `fresh` marks a call that completes an actual sign-in rather than a boot or

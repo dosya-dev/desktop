@@ -12,6 +12,7 @@ import { Music, Search } from "lucide-react";
 import { SongTable } from "@/components/music/SongTable";
 import { songToItem, songToTrack } from "@/components/music/queue-tracks";
 import { LoadMore, MusicEmpty, PAGE, RowSkeletons } from "@/components/music/ui";
+import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
 import { useT } from "@/lib/i18n";
 import { getLibrary, type LibrarySong } from "@/lib/music-api";
 import { LIBRARY_MAX_PAGE, MUSIC_QUERY_ROOT, MUSIC_STALE_MS } from "@/lib/use-music";
@@ -25,6 +26,7 @@ export function SongsPage() {
   const q = (params.get("q") ?? "").trim();
   const [search, setSearch] = useState(q);
   const currentFileId = useMusicPlayer((s) => s.queue[s.index]?.fileId ?? null);
+  const libraryEmpty = useMusicLibraryEmpty();
 
   // Typing settles for 300 ms before it becomes the query (and the URL).
   useEffect(() => {
@@ -91,6 +93,8 @@ export function SongsPage() {
         <LoadMore hasMore={false} failed loading={false} onClick={() => void query.refetch()} testId="songs-retry" />
       ) : query.isLoading ? (
         <RowSkeletons count={8} />
+      ) : items.length === 0 && libraryEmpty ? (
+        <MusicEmptyLibrary />
       ) : items.length === 0 ? (
         <MusicEmpty icon={Music} title={t("music.empty.noSongsFound")} />
       ) : (
