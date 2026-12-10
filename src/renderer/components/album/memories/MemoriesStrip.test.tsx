@@ -91,21 +91,42 @@ describe("MemoriesStrip", () => {
     expect(buttons[0].querySelector("[data-preview]")?.getAttribute("data-preview")).toBe("c1");
   });
 
-  it("renders nothing with no cards, with Memories off, or after an error (429 too)", async () => {
+  it("a failed read shows a compact 'We couldn't load memories' with Try again, which asks again", async () => {
+    answer = new ApiError("Server error", 500, {});
+    await mount();
+    const err = document.querySelector('[data-testid="memories-error"]')!;
+    expect(err).not.toBeNull();
+    expect(err.textContent).toContain("We couldn't load memories");
+    expect(strip()).toBeNull();
+    answer = { ok: true, memories_off: false, cards: CARDS };
+    const before = apiMock.mock.calls.filter((c) => (c[0] as string).startsWith("/api/albums/memories?")).length;
+    await act(async () => { err.querySelector<HTMLButtonElement>("[data-error-retry]")!.click(); });
+    await flush();
+    expect(apiMock.mock.calls.filter((c) => (c[0] as string).startsWith("/api/albums/memories?")).length).toBe(before + 1);
+    expect(document.querySelector('[data-testid="memories-error"]')).toBeNull();
+    expect(strip()).not.toBeNull();
+  });
+
+  it("no cards today is one small 'No memories today' card; Memories off renders nothing; a 429 is an error card, not silence", async () => {
     answer = { ok: true, memories_off: false, cards: [] };
     await mount();
     expect(strip()).toBeNull();
+    const empty = document.querySelector('[data-testid="memories-empty"]')!;
+    expect(empty.getAttribute("data-empty-state")).toBe("inline");
+    expect(empty.textContent).toContain("No memories today");
+    expect(empty.querySelector("[data-empty-badge]")).toBeNull();
     act(() => root!.unmount()); root = null;
 
     answer = { ok: true, memories_off: true, cards: [] };
     await mount();
     expect(strip()).toBeNull();
+    expect(document.querySelector('[data-testid="memories-empty"]')).toBeNull();
     act(() => root!.unmount()); root = null;
 
     answer = new ApiError("Too many requests", 429, {});
     await mount();
     expect(strip()).toBeNull();
-    expect(container!.textContent).toBe("");
+    expect(document.querySelector('[data-testid="memories-error"]')).not.toBeNull();
   });
 
   it("renders nothing while the cards load", async () => {

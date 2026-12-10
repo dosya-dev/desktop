@@ -37,6 +37,17 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); box.remove(); document.body.innerHTML = ""; vi.clearAllMocks(); });
 
 describe("AddToAlbumDialog", () => {
+  it("a failed album list shows the error state (the targets are not just missing), and Try again asks again", async () => {
+    api.listAlbums.mockRejectedValueOnce(new Error("boom"));
+    await mount();
+    expect($('[data-testid="add-to-album-error"]')).not.toBeNull();
+    expect(document.querySelectorAll("[data-add-target]")).toHaveLength(0);
+    await act(async () => { $('[data-testid="add-to-album-error"] [data-error-retry]')!.click(); });
+    await flush();
+    expect(api.listAlbums).toHaveBeenCalledTimes(2);
+    expect($('[data-testid="add-to-album-error"]')).toBeNull();
+    expect(document.querySelectorAll("[data-add-target]")).toHaveLength(3);
+  });
   it("offers owner, editor and contributor albums, never viewer", async () => {
     await mount();
     expect([...document.querySelectorAll("[data-add-target]")].map((x) => x.getAttribute("data-add-target"))).toEqual(["o", "e", "c"]);

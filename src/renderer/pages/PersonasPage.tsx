@@ -23,6 +23,8 @@ import { PersonasGrid } from "@/components/personas/Grid";
 import { PersonaView } from "@/components/personas/PersonaView";
 import { PersonasProgressCard } from "@/components/personas/ProgressCard";
 import { BORDER, OUTLINE_BUTTON, SMALL } from "@/components/personas/ui";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import { personasReaderSupported, usePersonasEngine } from "@/lib/personas-device/engine-host";
 import type { ReadyStatus } from "@/lib/personas-progress";
@@ -61,11 +63,14 @@ function WorkspacePersonas({ wsId, personaId }: { wsId: string; personaId: strin
   }
   if (!status) {
     return (
-      <div className="flex flex-col items-center gap-3 py-24 text-center">
-        <ScanFace size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-        <p className="text-sm text-[var(--color-text-secondary)]">{t("personas.error.couldNotLoadPersonas")}</p>
-        <button type="button" className={OUTLINE_BUTTON} style={BORDER} onClick={refresh}>{t("common.action.tryAgain")}</button>
-      </div>
+      <ErrorState
+        testId="personas-error"
+        icon={ScanFace}
+        cards="rows"
+        title={t("personas.error.weCouldntLoadPersonas")}
+        description={t("personas.error.yourPeopleAndTheirNamesAreSafe")}
+        onRetry={refresh}
+      />
     );
   }
   if (status.state !== "ready") return <FirstRun key={wsId} wsId={wsId} state={status.state} engine={engine} />;
@@ -98,10 +103,13 @@ function PersonasOn({ engine, status }: { engine: PersonasEngine; status: ReadyS
         <PersonasProgressCard status={status} supported={supported} onPause={(p) => engine.setPaused(p)} />
       </div>
       {personas.length === 0 && !reading && (
-        <div className="flex flex-col items-center gap-3 py-16 text-center">
-          <ScanFace size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-          <p className="text-sm font-medium">{t("personas.heading.noPeopleYet")}</p>
-        </div>
+        <EmptyState
+          testId="personas-empty"
+          icon={ScanFace}
+          cards="photos"
+          title={t("personas.heading.noPeopleYet")}
+          body={t("personas.empty.whenWeFindTheSameFaceInAFewPhotos")}
+        />
       )}
       {(personas.length > 0 || reading) && <PersonasGrid engine={engine} personas={personas} reading={reading} />}
     </div>

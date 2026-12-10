@@ -8,6 +8,7 @@ import { ListMusic, Plus } from "lucide-react";
 import { CARD_GRID, ListCard, isOnlyMine } from "@/components/music/ListCard";
 import { BTN_PRIMARY, CardSkeletons, MusicEmpty, PAGE } from "@/components/music/ui";
 import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { MusicList } from "@/lib/music-api";
 import { useMusicLists } from "@/lib/use-music";
@@ -70,10 +71,17 @@ export function PlaylistsPage() {
 
       {lists.isLoading ? (
         <CardSkeletons />
+      ) : lists.isError && !lists.data ? (
+        <ErrorState testId="playlists-error" icon={ListMusic} cards="rows" title={t("music.error.couldNotLoadYourPlaylists")} description={t("music.error.yourPlaylistsAreStillHere")} error={lists.error} onRetry={() => { void lists.refetch(); }} retrying={lists.isFetching} />
       ) : all.length === 0 && libraryEmpty ? (
         <MusicEmptyLibrary />
       ) : shown.length === 0 ? (
-        <MusicEmpty icon={ListMusic} title={t("music.empty.noPlaylistsYet")} description={tab === "all" ? t("music.description.noPlaylistsYet") : undefined} />
+        <MusicEmpty
+          icon={ListMusic}
+          title={t("music.empty.noPlaylistsYet")}
+          description={tab === "all" ? t("music.description.noPlaylistsYet") : undefined}
+          primary={tab === "all" ? { label: t("music.action.newPlaylist"), icon: Plus, onClick: () => useMusicUi.getState().openNewPlaylist() } : undefined}
+        />
       ) : (
         <div className={CARD_GRID} data-testid="playlist-grid">
           {shown.map((l) => <ListCard key={l.id} list={l} />)}

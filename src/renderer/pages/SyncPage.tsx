@@ -33,6 +33,8 @@ import {
   ShieldCheck,
   HardDriveDownload,
   Bug,
+  History,
+  Folder,
 } from "lucide-react";
 import { useSyncStore, type SyncPairRuntimeStatus, type SyncLogEntry, type ActiveTransfer } from "@/lib/sync-store";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -43,6 +45,8 @@ import { toast } from "sonner";
 import { Bdi, externalDir, ipcErrorText, useAutoDir } from "@/lib/bidi-ui";
 import { openReport } from "../lib/report-problem-store";
 import { ConflictList } from "../components/sync/ConflictList";
+import { ErrorState } from "../components/ErrorState";
+import { EmptyState } from "../components/EmptyState";
 import { Menu } from "@/components/ui/Menu";
 import { useDialog } from "@/lib/use-dialog";
 import { intlLocale } from "@/lib/locale-state";
@@ -114,6 +118,31 @@ function NumberedStep({ text }: { text: string }) {
   return <li className="flex gap-2"><span className="font-semibold text-[var(--color-text)] shrink-0">{m[1]}</span> {m[2]}</li>;
 }
 
+/** The sync engine did not answer: never an empty list, never "No issues". */
+function SyncUnreachable({ onRetry, onOpenOverview, testId }: { onRetry: () => void; onOpenOverview?: () => void; testId: string }) {
+  const t = useT();
+  return (
+    <ErrorState
+      testId={testId}
+      icon={RefreshCw}
+      title={t("sync.error.cantReachSyncRightNow")}
+      description={t("sync.error.soWeCantSayWhetherAnythingNeedsYourAttention")}
+      onRetry={onRetry}
+      secondary={onOpenOverview && { label: t("sync.action.openOverview"), onClick: onOpenOverview, testId: `${testId}-overview` }}
+    />
+  );
+}
+
+function SyncTabSkeleton() {
+  return (
+    <div className="space-y-2" aria-busy="true">
+      {[1, 2, 3].map((i) => (
+        <div key={i} className="h-12 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />
+      ))}
+    </div>
+  );
+}
+
 export function SyncPage() {
   const ownDir = useAutoDir();
   const t = useT();
@@ -136,6 +165,7 @@ export function SyncPage() {
     const cleanup = init();
     return cleanup;
   }, [init]);
+  const retryLoad = () => { void refresh().catch(() => {}); };
 
   // Sandboxed builds: reopening the picker is the only way to get a fresh
   // macOS grant. The new bookmark is saved with whatever folder the user
@@ -507,34 +537,15 @@ export function SyncPage() {
               ))}
             </div>
           ) : loadFailed ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }}>
-              <p className="text-sm font-medium">{t("sync.error.couldnTReadSyncStatus")}</p>
-              <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                {t("sync.error.theAppCouldnTReachItsSyncEngineTry")}
-              </p>
-              <button
-                onClick={() => { void refresh().catch(() => {}); }}
-                className="mt-4 rounded-lg border px-4 py-2 text-sm font-medium"
-                style={{ borderColor: "var(--color-border)" }}
-              >
-                {t("common.action.tryAgain")}
-              </button>
-            </div>
+            <SyncUnreachable onRetry={retryLoad} testId="sync-overview-error" />
           ) : pairs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }}>
-              <img src={syncIconSrc()} alt="" width={48} height={48} className="mb-3 opacity-50" />
-              <p className="text-sm font-medium">{t("sync.empty.noSyncFoldersYet")}</p>
-              <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                {t("sync.description.addAFolderToStartSyncingFilesBetweenYour")}
-              </p>
-              <button
-                onClick={() => setShowAdd(true)}
-                className="mt-4 flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)]"
-                style={{ background: "var(--color-primary)" }}
-              >
-                <Plus size={14} /> {t("sync.action.addSyncFolder")}
-              </button>
-            </div>
+            <EmptyState
+              testId="sync-overview-empty"
+              icon={FolderSync}
+              title={t("sync.empty.noSyncFoldersYet")}
+              body={t("sync.description.addAFolderToStartSyncingFilesBetweenYour")}
+              primary={{ label: t("sync.action.addSyncFolder"), icon: Plus, onClick: () => setShowAdd(true) }}
+            />
           ) : (
             <div className="overflow-auto">
               <table className="w-full text-start text-sm">
@@ -575,13 +586,20 @@ export function SyncPage() {
         const noticePairs = pairs.filter((p) => p.notices?.length > 0);
         const hasIssues = wsConflictCount > 0 || errorPairs.length > 0 || permissionPairs.length > 0 || noticePairs.length > 0;
 
+        // Never "No issues" when we could not ask: an unreachable engine is
+        // the opposite of a healthy one.
+        if (isLoading) return <SyncTabSkeleton />;
+        if (loadFailed) return <SyncUnreachable onRetry={retryLoad} onOpenOverview={() => setTab("overview")} testId="sync-issues-error" />;
+
         return (
           <div className="space-y-3">
             {!hasIssues ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }}>
-                <CheckCircle2 size={32} className="mb-2 text-[var(--color-primary-text)]" />
-                <p className="text-sm text-[var(--color-text-muted)]">{t("sync.label.noIssues")}</p>
-              </div>
+              <EmptyState
+                testId="sync-issues-empty"
+                icon={CheckCircle2}
+                title={t("sync.empty.nothingNeedsYourAttention")}
+                body={t("sync.empty.whenAFileConflictsOrAFolderCantSync")}
+              />
             ) : (
               <>
                 {/* Dropped sandbox grants: a reselect, never a retry. */}
@@ -685,7 +703,11 @@ export function SyncPage() {
         );
       })()}
 
-      {tab === "activity" && <SyncActivityLog logs={status?.recentLogs ?? EMPTY_LOGS} pairs={allPairs} />}
+      {tab === "activity" && (
+        isLoading ? <SyncTabSkeleton />
+        : loadFailed ? <SyncUnreachable onRetry={retryLoad} onOpenOverview={() => setTab("overview")} testId="sync-activity-error" />
+        : <SyncActivityLog logs={status?.recentLogs ?? EMPTY_LOGS} pairs={allPairs} />
+      )}
 
       {tab === "settings" && <SyncSettings />}
 
@@ -1291,11 +1313,13 @@ const SyncActivityLog = memo(function SyncActivityLog({ logs, pairs }: { logs: S
     return (
       <div>
         {liveHeader}
-        <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }}>
-          <Clock size={32} className="mb-2 text-[var(--color-text-muted)]" />
-          <p className="text-sm text-[var(--color-text-muted)]">{t("sync.empty.noSyncActivityYet")}</p>
-          <p className="mt-1 text-xs text-[var(--color-text-muted)]">{t("sync.description.activityWillAppearHereWhenSyncingStarts")}</p>
-        </div>
+        <EmptyState
+          testId="sync-activity-empty"
+          icon={History}
+          cards="rows"
+          title={t("sync.empty.noSyncActivityYet")}
+          body={t("sync.description.activityWillAppearHereWhenSyncingStarts")}
+        />
       </div>
     );
   }
@@ -1542,7 +1566,7 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
   });
   const region = wsData?.workspace?.default_region || "auto";
 
-  const { data: foldersData } = useQuery({
+  const { data: foldersData, isLoading: foldersLoading, isError: foldersFailed, error: foldersError, refetch: refetchFolders, isFetching: foldersFetching } = useQuery({
     queryKey: ["sync-folder-tree", workspaceId],
     queryFn: () => window.electronAPI.getSyncFolderTree(workspaceId),
     enabled: !!workspaceId,
@@ -1714,7 +1738,12 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
                       depth={0}
                     />
                   ))}
-                  {folders.length === 0 && (
+                  {foldersLoading ? (
+                    <div className="flex justify-center py-3" aria-busy="true"><Loader2 size={14} className="animate-spin text-[var(--color-text-muted)]" /></div>
+                  ) : foldersFailed ? (
+                    // "A new one will be created" would be a lie: the folders may exist.
+                    <ErrorState compact inline icon={Folder} testId="sync-folder-tree-error" error={foldersError} onRetry={() => { void refetchFolders(); }} retrying={foldersFetching} />
+                  ) : folders.length === 0 && (
                     <p className="py-3 text-center text-xs text-[var(--color-text-muted)]">{t("sync.description.noFoldersYetANewOneWillBeCreated")}</p>
                   )}
                 </div>

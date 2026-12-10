@@ -15,6 +15,7 @@
 import { useEffect, useState } from "react";
 import { Heart, Maximize2, Music, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { mmss } from "@dosya-dev/audio-player";
+import { EmptyState } from "@/components/EmptyState";
 import { useT } from "@/lib/i18n";
 import { fileThumbUrl } from "@/lib/file-url";
 import type { PlayerCommand, PlayerStateMsg } from "../../../main/player-messages";
@@ -71,8 +72,20 @@ export function MiniPlayer() {
         </button>
       </div>
 
+      {/* Before the first state arrives (or after the queue clears), say so instead of a blank cover. */}
+      {!state ? (
+        <EmptyState
+          size="compact"
+          icon={Music}
+          cards="rows"
+          title={t("music.empty.nothingPlaying")}
+          body={t("music.description.playASongInDosyaAndItShowsUpHere")}
+          className="!px-0"
+          testId="mini-empty"
+        />
+      ) : (<>
       <div className="mx-auto aspect-square w-full max-w-[288px] shrink-0 overflow-hidden rounded-2xl bg-[var(--color-bg-tertiary)] shadow-2xl">
-        <Cover key={state?.coverFileId ?? "none"} fileId={state?.coverFileId ?? null} />
+        <Cover key={state.coverFileId ?? "none"} fileId={state.coverFileId ?? null} />
       </div>
 
       <div className="mt-5 flex min-w-0 items-center gap-3">
@@ -94,6 +107,7 @@ export function MiniPlayer() {
           </button>
         )}
       </div>
+      </>)}
 
       <div className="mt-4 flex flex-col gap-1">
         <input

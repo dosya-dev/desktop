@@ -1,4 +1,6 @@
 import { useState, useId } from "react";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -97,7 +99,7 @@ export function TeamPage() {
   const canManageRoles = can("manage_roles");
   const canInvite = can("invite_members");
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["team", active?.id],
     queryFn: () =>
       api.get<TeamResponse>(`/api/team?workspace_id=${active?.id}`),
@@ -264,19 +266,33 @@ export function TeamPage() {
                       render as "No members yet", which is false. */}
                   {isError && (
                     <tr>
-                      <td colSpan={4} className="px-4 py-10 text-center text-sm text-[var(--color-danger)]">
-                        {error instanceof ApiError
-                          ? richText(t, "team.error.teamMembersCouldNotBeLoadedYourRoleMaySentenceCase", {}, {
-                              message: <span dir={ownDir} className="mt-1 block text-xs text-[var(--color-text-muted)]">{error.message}</span>,
-                            })
-                          : t("team.error.teamMembersCouldNotBeLoadedYourRoleMayPeriodSentenceCase")}
+                      <td colSpan={4} className="p-3">
+                        {/* A 403 is the role; asking again cannot change it. */}
+                        <ErrorState
+                          compact
+                          inline
+                          icon={Users}
+                          testId="team-members-error"
+                          title={t("team.error.couldNotLoadMembers")}
+                          description={isNotFoundError(error) ? t("team.error.yourRoleMayNotAllowViewingThem") : undefined}
+                          error={error}
+                          onRetry={isNotFoundError(error) ? undefined : () => { void refetch(); }}
+                          retrying={isFetching}
+                        />
                       </td>
                     </tr>
                   )}
                   {!isError && members.length === 0 && (
                     <tr>
-                      <td colSpan={4} className="px-4 py-10 text-center text-sm text-[var(--color-text-muted)]">
-                        {t("team.label.noMembersYetInviteTeammatesByEmailToGive")}
+                      <td colSpan={4} className="p-3">
+                        <EmptyState
+                          size="inline"
+                          testId="team-members-empty"
+                          icon={Users}
+                          title={t("team.empty.noMembersYet")}
+                          body={t("team.empty.inviteTeammatesByEmailToGiveThemAccess")}
+                          primary={canInvite ? { label: t("common.action.invite"), icon: UserPlus, onClick: () => setShowInvite(true) } : undefined}
+                        />
                       </td>
                     </tr>
                   )}
@@ -438,7 +454,7 @@ export function TeamPage() {
               ))}
             </div>
           ) : (
-            <p className="text-xs text-[var(--color-text-muted)]">{t("common.label.noRecentActivity")}</p>
+            <EmptyState size="inline" testId="team-activity-empty" icon={Clock} title={t("common.label.noRecentActivity")} />
           )}
         </div>
 

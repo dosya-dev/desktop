@@ -43,7 +43,8 @@
 // That is the server's contract and the reason traversal is unreachable here;
 // do not "helpfully" switch to names.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Folder, Lock, Ban, Search, Download, Loader2, Save } from "lucide-react";
+import { ChevronDown, ChevronRight, FileArchive, Folder, Lock, Ban, Search, Download, Loader2, Save } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
 import { autoDir, Bdi, namedLine, useAutoDir } from "@/lib/bidi-ui";
 import { api, apiBase, ApiError } from "@/lib/api-client";
@@ -142,7 +143,6 @@ export function ArchiveViewer({
   /** Scope for the Save actions' destination picker. Without it, no Save is offered. */
   workspaceId?: string;
 }) {
-  const ownDir = useAutoDir();
   const t = useT();
   const [index, setIndex] = useState<ArchiveIndex | null>(null);
   // `message` is the server's text; null means no response came back, shown
@@ -156,6 +156,8 @@ export function ArchiveViewer({
   // tracks only what the viewer has explicitly opened.
   const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set());
   const [filter, setFilter] = useState("");
+  // Bumped by Try again: re-runs the index fetch below.
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   // A new file - or a new VERSION of the same file - starts with a clean
   // index/error/selection. A different version is a different set of entries,
@@ -190,7 +192,7 @@ export function ArchiveViewer({
     return () => {
       cancelled = true;
     };
-  }, [file.id, version]);
+  }, [file.id, version, reloadNonce]);
 
   const tree = useMemo(() => (index ? buildArchiveTree(index.entries) : []), [index]);
 
@@ -210,6 +212,8 @@ export function ArchiveViewer({
   const [pending, setPending] = useState<{ kind: "entry"; node: TreeNode } | { kind: "folder"; plan: SavePlan } | null>(null);
   const [pickerFolder, setPickerFolder] = useState<string | null>(null);
   const [pickerFolders, setPickerFolders] = useState<PickerFolder[] | null>(null);
+  const [pickerFailed, setPickerFailed] = useState<unknown>(null);
+  const [pickerNonce, setPickerNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const cancelRef = useRef(false);
   const canSave = !!workspaceId;
@@ -220,12 +224,14 @@ export function ArchiveViewer({
     if (!pending || !workspaceId) return;
     let cancelled = false;
     setPickerFolders(null);
+    setPickerFailed(null);
     api
       .get<{ ok: boolean; folders: PickerFolder[] }>(`/api/folders/tree?workspace_id=${workspaceId}`)
       .then((res) => { if (!cancelled) setPickerFolders(res.folders ?? []); })
-      .catch(() => { if (!cancelled) setPickerFolders([]); });
+      // An empty list here read as "No folders yet": say it failed instead.
+      .catch((err: unknown) => { if (!cancelled) { setPickerFolders([]); setPickerFailed(err ?? new Error("load failed")); } });
     return () => { cancelled = true; };
-  }, [pending, workspaceId]);
+  }, [pending, workspaceId, pickerNonce]);
 
   // `name` is the TREE's cleaned segment (archive-tree.ts neutralises control
   // and bidi characters for display). Sent as the override so the file that
@@ -323,19 +329,22 @@ export function ArchiveViewer({
     const heading = error.status === 422 ? t("common.error.thisFileIsnTAValidZip", { kind })
       : error.status === 413 ? t("common.error.thisArchiveIsTooLargeToList")
       : t("common.error.thisArchiveCouldNotBeOpened");
+    // A request problem may pass; a verdict on the archive itself (or a file
+    // that is gone or not yours) will not, so only the first offers Try again.
+    const retryable = error.status !== 422 && error.status !== 413 && error.status !== 404 && error.status !== 403;
+    const download = { label: t("common.action.downloadTheFile"), icon: Download, onClick: () => onDownload(-1, file.name) };
     return (
-      <div className="flex-1 flex items-center justify-center p-8">
-        <div className="bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl p-8 text-center max-w-80">
-          <p className="text-[13px] font-semibold">{heading}</p>
-          <p dir={error.message ? ownDir : undefined} className="text-[11px] text-[var(--color-text-muted)] mt-1.5 leading-relaxed">{error.message ?? t("common.error.networkErrorPleaseTryAgain")}</p>
-          <button
-            type="button"
-            onClick={() => onDownload(-1, file.name)}
-            className="inline-flex items-center gap-1.5 mt-4 h-8 px-3.5 rounded-lg border border-[var(--color-border)] text-xs font-medium hover:bg-[var(--color-bg-tertiary)]"
-          >
-            <Download className="size-3.5 text-[var(--color-text-muted)]" /> {t("common.action.downloadTheFile")}
-          </button>
-        </div>
+      <div className="flex-1 flex items-center justify-center overflow-y-auto">
+        <EmptyState
+          error
+          testId="archive-error"
+          icon={FileArchive}
+          cards="files"
+          title={heading}
+          body={error.message ?? t("common.error.networkErrorPleaseTryAgain")}
+          primary={retryable ? { label: t("common.action.tryAgain"), onClick: () => { setError(null); setReloadNonce((n) => n + 1); }, attrs: { "data-error-retry": true } } : download}
+          secondary={retryable ? download : undefined}
+        />
       </div>
     );
   }
@@ -411,9 +420,7 @@ export function ArchiveViewer({
               characters - see archive-tree.ts) reports a non-zero count and
               still has no row to draw, which used to render a blank list. */}
           {index && tree.length === 0 && (
-            <p className="text-[11px] text-[var(--color-text-muted)] px-2 py-6 text-center leading-relaxed">
-              {t("common.description.thereIsNothingInsideThisArchive")}
-            </p>
+            <EmptyState size="inline" className="m-1.5" testId="archive-empty" icon={FileArchive} title={t("common.description.thereIsNothingInsideThisArchive")} />
           )}
 
           {index &&
@@ -467,6 +474,10 @@ export function ArchiveViewer({
           folders={pickerFolders ?? []}
           selectedId={pickerFolder}
           isPending={pickerFolders === null}
+          loading={pickerFolders === null}
+          failed={pickerFailed !== null}
+          error={pickerFailed}
+          onRetry={() => setPickerNonce((n) => n + 1)}
           onSelect={setPickerFolder}
           onConfirm={() => { void onPicked(); }}
           onClose={() => setPending(null)}

@@ -64,6 +64,21 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); box.remove(); document.body.innerHTML = ""; vi.clearAllMocks(); });
 
 describe("AlbumLinkDialog", () => {
+  it("a failed link read is not 'no links': no create form, the error state, and Try again asks again", async () => {
+    let fail = true;
+    links = [link()];
+    apiMock.mockImplementation(async (_path: string, method: string) => {
+      if (method === "GET") { if (fail) throw new ApiError("Internal error", 500); return { ok: true, links }; }
+      return { ok: true };
+    });
+    await mount();
+    expect($('[data-testid="album-links-error"]')).not.toBeNull();
+    expect(field("expires")).toBeNull();
+    fail = false;
+    await click('[data-testid="album-links-error"] [data-error-retry]');
+    expect($('[data-testid="album-links-error"]')).toBeNull();
+    expect($('[data-action="new-link"]')).not.toBeNull();
+  });
   it("opens on the form when the album has no link, Remove photo metadata ticked and Show places disabled", async () => {
     await mount();
     expect($("[data-link-form=create]")).not.toBeNull();

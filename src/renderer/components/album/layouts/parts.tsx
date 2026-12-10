@@ -5,7 +5,9 @@ import { useEffect, useMemo, useRef } from "react";
 import { Images, Loader2 } from "lucide-react";
 import { PhotoTile, VideoCard, type ItemHandlers } from "@/components/files/LibraryGrid";
 import type { ThumbSize } from "@/lib/file-url";
-import { KIND_COPY, isVideoItem, type LibraryItem } from "@/lib/library-request";
+import { isVideoItem, type LibraryItem } from "@/lib/library-request";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { AlbumBodyProps } from "./types";
 
@@ -44,25 +46,31 @@ export function AlbumTile({ file, opts, natural = false, thumbSize = 256 }: { fi
   return isVideoItem(file) ? <VideoCard {...common} /> : <PhotoTile {...common} thumbSize={natural ? 512 : thumbSize} natural={natural} />;
 }
 
-export function BodyError({ message, onRetry }: { message: string; onRetry: () => void }) {
+/**
+ * A body's failed load: the shared error state, with the album's photo cards.
+ * `title` names what failed (a search), else "We couldn't load these photos"
+ * over the reason in `message`.
+ */
+export function BodyError({ message, title, onRetry }: { message?: string; title?: string; onRetry: () => void }) {
   const t = useT();
   return (
-    <div data-album-body-error role="alert" className="flex flex-col items-center gap-3 py-20 text-center">
-      <p dir="auto" className="m-0 max-w-80 text-sm text-[var(--color-text-secondary)]">{message}</p>
-      <button type="button" onClick={onRetry} className="rounded-lg border px-3 py-1.5 text-xs hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>
-        {t("common.action.tryAgain")}
-      </button>
+    <div data-album-body-error>
+      <ErrorState icon={Images} cards="photos" title={title ?? t("album.error.weCouldNotLoadThesePhotos")} description={message} onRetry={onRetry} />
     </div>
   );
 }
 
+/** An album with nothing in it yet. */
 export function BodyEmpty() {
   const t = useT();
   return (
-    <div data-album-empty className="flex flex-col items-center gap-3 py-20 text-center">
-      <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-      <p className="m-0 text-sm font-medium">{t(KIND_COPY.photos.emptyTitle)}</p>
-    </div>
+    <EmptyState
+      data-album-empty=""
+      icon={Images}
+      cards="photos"
+      title={t("album.empty.nothingInThisAlbumYet")}
+      body={t("album.empty.photosAddedToThisAlbumShowUpHere")}
+    />
   );
 }
 

@@ -11,13 +11,14 @@
  */
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, Search } from "lucide-react";
+import { Disc3, History, Music, Plus, Search } from "lucide-react";
 import { CARD_GRID, ListCard, TagAlbumCard } from "@/components/music/ListCard";
 import { libraryIsEmpty, MusicEmptyLibrary } from "@/components/music/MusicIntro";
 import { ListCover } from "@/components/music/ListCover";
 import { songTime } from "@/components/music/format";
 import { songTitleOf, songToTrack } from "@/components/music/queue-tracks";
-import { BTN_PRIMARY, CardSkeletons, PAGE, Skeleton } from "@/components/music/ui";
+import { BTN_PRIMARY, CardSkeletons, MusicEmpty, PAGE, Skeleton } from "@/components/music/ui";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { LibrarySong, MusicList, TagAlbum } from "@/lib/music-api";
 import { useMusicHome, useMusicLibrary, useMusicLists } from "@/lib/use-music";
@@ -73,6 +74,13 @@ export function ListenNowPage() {
   const madeAlbums = albums.data ?? [];
   const tagAlbums = ((tags.data?.items ?? []) as TagAlbum[]).slice(0, Math.max(0, ALBUMS_SHOWN - madeAlbums.length));
   const albumsLoading = albums.isLoading || tags.isLoading;
+  // Either read failing is a failed section, never "No albums yet".
+  const albumsFailed = (albums.isError && !albums.data) || (tags.isError && !tags.data);
+  const retryAlbums = () => {
+    if (albums.isError) void albums.refetch();
+    if (tags.isError) void tags.refetch();
+  };
+  const homeFailed = home.isError && !home.data;
 
   const onSearch = (e: FormEvent) => {
     e.preventDefault();
@@ -116,10 +124,10 @@ export function ListenNowPage() {
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3" aria-busy="true">
             {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-[60px] !rounded-[10px]" />)}
           </div>
+        ) : homeFailed ? (
+          <ErrorState compact inline icon={History} cards="rows" title={t("music.error.couldNotLoadWhatYouPlayed")} testId="listen-home-error" error={home.error} onRetry={() => { void home.refetch(); }} retrying={home.isFetching} />
         ) : jump.length === 0 ? (
-          <p className="text-sm text-[var(--color-text-secondary)]">
-            <span className="font-medium text-[var(--color-text)]">{t("music.empty.nothingPlayedYet")}</span> {t("music.description.playSomethingToSeeItHere")}
-          </p>
+          <MusicEmpty size="inline" icon={History} title={t("music.empty.nothingPlayedYet")} description={t("music.description.playSomethingToSeeItHere")} />
         ) : (
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
             {jump.map((l) => <JumpTile key={l.id} list={l} />)}
@@ -131,8 +139,10 @@ export function ListenNowPage() {
         <SectionHead id="workspace-albums" title={t("music.heading.albumsInYourWorkspace")} to="/music/albums" />
         {albumsLoading ? (
           <CardSkeletons />
+        ) : albumsFailed ? (
+          <ErrorState compact inline icon={Disc3} cards="rows" title={t("music.error.couldNotLoadAlbums")} testId="listen-albums-error" error={albums.error ?? tags.error} onRetry={retryAlbums} retrying={albums.isFetching || tags.isFetching} />
         ) : madeAlbums.length + tagAlbums.length === 0 ? (
-          <p className="text-sm text-[var(--color-text-secondary)]">{t("music.description.noAlbumsYet")}</p>
+          <MusicEmpty size="inline" icon={Disc3} title={t("music.empty.noAlbumsYet")} description={t("music.description.noAlbumsYet")} />
         ) : (
           <div className={CARD_GRID}>
             {madeAlbums.slice(0, ALBUMS_SHOWN).map((l) => <ListCard key={l.id} list={l} />)}
@@ -141,14 +151,15 @@ export function ListenNowPage() {
         )}
       </section>
 
-      <section className="flex flex-col gap-2.5" aria-labelledby="recently-played" data-section="recently-played">
+      {/* The same read as Jump back in: its error and Try again stand for both. */}
+      {!homeFailed && <section className="flex flex-col gap-2.5" aria-labelledby="recently-played" data-section="recently-played">
         <SectionHead id="recently-played" title={t("music.heading.recentlyPlayed")} />
         {home.isLoading ? (
           <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2" aria-busy="true">
             {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-12" />)}
           </div>
         ) : songs.length === 0 ? (
-          <p className="text-sm text-[var(--color-text-secondary)]">{t("music.description.playSomethingToSeeItHere")}</p>
+          <MusicEmpty size="inline" icon={Music} title={t("music.empty.noSongsPlayedYet")} description={t("music.description.playSomethingToSeeItHere")} />
         ) : (
           <ul className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
             {songs.map((s, i) => {
@@ -180,7 +191,7 @@ export function ListenNowPage() {
             })}
           </ul>
         )}
-      </section>
+      </section>}
     </div>
   );
 }

@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CheckCheck, X, Loader2 } from "lucide-react";
+import { Bell, Check, CheckCheck, X, Loader2 } from "lucide-react";
 import { NotificationIcon } from "@/components/notifications/NotificationIcon";
 import {
   mergeInboxPages, groupByDay, parseActions, isUnread, mapActionPath,
@@ -98,11 +100,12 @@ export function NotificationsPage() {
         <div className="flex justify-center py-16"><Loader2 className="animate-spin" size={18} /></div>
       )}
 
-      {!q.isLoading && items.length === 0 && (
-        <div data-testid="inbox-empty" className="py-16 text-center">
-          <Bell size={22} className="mx-auto mb-2 text-[var(--color-text-secondary)]" />
-          <p className="text-sm text-[var(--color-text-secondary)]">{t("notifications.description.youReAllCaughtUp")}</p>
-        </div>
+      {q.isError && !q.data && (
+        <ErrorState testId="inbox-error" icon={Bell} cards="rows" title={t("notifications.error.couldNotLoadNotifications")} description={t("notifications.error.nothingIsLostTryAgainInAMoment")} error={q.error} onRetry={() => { void q.refetch(); }} retrying={q.isFetching} />
+      )}
+
+      {!q.isLoading && !(q.isError && !q.data) && items.length === 0 && (
+        <EmptyState testId="inbox-empty" icon={Check} cards="rows" title={t("notifications.empty.youAreAllCaughtUp")} body={t("notifications.empty.sharesCommentsAndInvitesShowUpHere")} />
       )}
 
       {groups.map((g) => (

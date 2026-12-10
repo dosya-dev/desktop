@@ -4,6 +4,8 @@ import { spaceName, type KnownWorkspace } from "@/lib/vault/store";
 import { useT } from "@/lib/i18n";
 import { useNarrowWindow } from "@/lib/use-narrow-window";
 import { useAutoDir } from "@/lib/bidi-ui";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 
 const COLLAPSED_KEY = "dosya_vault_spaces_collapsed";
 
@@ -17,13 +19,16 @@ const COLLAPSED_KEY = "dosya_vault_spaces_collapsed";
  * collapsing early.
  */
 export function VaultSpaces({
-  mySpaces, sharedSpaces, activeId, onSelect, onNewSpace,
+  mySpaces, sharedSpaces, activeId, onSelect, onNewSpace, failed = false, onRetry,
 }: {
   mySpaces: KnownWorkspace[];
   sharedSpaces: KnownWorkspace[];
   activeId: string | null;
   onSelect: (id: string) => void;
   onNewSpace: () => void;
+  /** The Space list check failed: a retry, never "No Spaces yet". */
+  failed?: boolean;
+  onRetry?: () => void;
 }) {
   const t = useT();
   const [userCollapsed, setUserCollapsed] = useState(() => {
@@ -75,8 +80,10 @@ export function VaultSpaces({
               <Plus size={12} />
             </button>,
           )}
-          {mySpaces.length === 0
-            ? (!collapsed && <p className="ps-4 text-[11px] text-[var(--color-text-muted)]">{t("vault.empty.noSpacesYet")}</p>)
+          {mySpaces.length === 0 && failed
+            ? (!collapsed && <ErrorState compact inline className="flex-wrap" icon={FolderLock} testId="vault-spaces-error" title={t("vault.error.weCouldntLoadYourSpaces")} onRetry={onRetry} />)
+            : mySpaces.length === 0
+            ? (!collapsed && <EmptyState size="inline" icon={FolderLock} testId="vault-spaces-empty" title={t("vault.empty.noSpacesYet")} body={t("vault.empty.aSpaceKeepsEncryptedFilesTogether")} />)
             : <div className="space-y-0.5">{mySpaces.map((ws) => <SpaceRow key={ws.id} ws={ws} active={ws.id === activeId} collapsed={collapsed} onClick={() => onSelect(ws.id)} />)}</div>}
         </div>
 

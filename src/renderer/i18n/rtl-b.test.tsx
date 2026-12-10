@@ -42,7 +42,14 @@ vi.mock("@/lib/sync-store", () => ({
   useSyncPairCardsKey: () => "",
   useSyncPaused: () => false,
   useWorkspaceSyncSummaryKey: () => "",
-  useSyncStore: Object.assign(() => ({}), { getState: () => ({ status: null, pairs: [] }), subscribe: () => () => {} }),
+  // An engine that answered with no folders: selectors read this state.
+  useSyncStore: Object.assign(
+    (sel?: (s: Record<string, unknown>) => unknown) => {
+      const state = { status: null, pairs: [], isLoading: false, loadFailed: false, refresh: async () => {} };
+      return sel ? sel(state) : state;
+    },
+    { getState: () => ({ status: null, pairs: [] }), subscribe: () => () => {} },
+  ),
 }));
 vi.mock("@/lib/root-pairs", () => ({ usePairFolderLabel: () => () => "" }));
 
@@ -270,7 +277,7 @@ const SCREENS: Screen[] = [
   { name: "files grid", node: () => <FileBrowserPage />, url: "/files?folder=d9", setup: () => localStorage.setItem("dosya_files_view", "card"), hash: "38db444a9255" },
   { name: "search", node: () => <SearchPage />, url: "/search?q=re", after: waitForContent, hash: "8ebb5a9555b7" },
   { name: "shared links", node: () => <SharedLinksPage />, hash: "c020bf649c77" },
-  { name: "dashboard", node: () => <DashboardPage />, hash: "9aad8b870af4" },
+  { name: "dashboard", node: () => <DashboardPage />, hash: "78a3fa0e9fd8" },
   { name: "workspace dashboard", node: () => <WorkspaceDashboardPage />, hash: "9537ec5db1d1" },
   { name: "upload page", node: () => <UploadPage />, hash: "14ae210c3ea5" },
   {
@@ -286,7 +293,7 @@ const SCREENS: Screen[] = [
   },
   { name: "duplicates", node: () => <DuplicatesPage />, hash: "8454e6e9d78c" },
   { name: "file requests", node: () => <FileRequestsPage />, hash: "d4b97d844f24" },
-  { name: "file request details", node: () => <FileRequestsPage />, after: () => clickNth(1), hash: "7fb7083ace63" },
+  { name: "file request details", node: () => <FileRequestsPage />, after: () => clickNth(1), hash: "c005e2b3ca9d" },
   { name: "file request create", node: () => <FileRequestsPage />, after: () => clickNth(0), hash: "3a1fe3c625cb" },
   { name: "upload folder picker", node: () => <UploadPage />, after: () => clickNth(2), hash: "0549ca4ba34d" },
   // The day heading and the row's age ("{days}d") are read against the clock,

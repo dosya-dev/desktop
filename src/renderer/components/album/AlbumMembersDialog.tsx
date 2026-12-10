@@ -18,6 +18,8 @@ import { Modal } from "@/components/files/Modal";
 import { useSetAlbumMembers } from "@/lib/use-albums";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { AlbumMember, AlbumRole } from "@/lib/album-api";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { MessageKey } from "../../../i18n/keys";
 import { BTN_OUTLINE, BTN_PRIMARY } from "./buttons";
@@ -50,7 +52,10 @@ export function useWorkspaceRoster(enabled: boolean) {
     retry: false,
     staleTime: 60_000,
   });
-  return { members: q.data ?? [], unavailable: q.isError, isLoading: q.isLoading && enabled, loaded: q.isSuccess };
+  return {
+    members: q.data ?? [], unavailable: q.isError, isLoading: q.isLoading && enabled, loaded: q.isSuccess,
+    error: q.error, retry: () => { void q.refetch(); }, retrying: q.isFetching,
+  };
 }
 
 export function initialsOf(name: string | null | undefined): string {
@@ -146,11 +151,16 @@ export function AlbumMembersDialog({ albumId, ownerId, members, onClose }: {
           </span>
         </div>
 
-        {roster.unavailable ? (
-          <p className="m-0 text-sm text-[var(--color-text-secondary)]">{t("album.description.memberListUnavailable")}</p>
+        {/* A role that may not list members (403) is by design; any other failure can be asked again. */}
+        {roster.unavailable && isNotFoundError(roster.error) ? (
+          <EmptyState size="inline" icon={Users} title={t("album.empty.membersAreHidden")} body={t("album.description.memberListUnavailable")} />
+        ) : roster.unavailable ? (
+          <ErrorState compact inline testId="album-roster-error" icon={Users} cards="rows" title={t("album.error.weCouldNotLoadTheMemberList")} error={roster.error} onRetry={roster.retry} retrying={roster.retrying} />
         ) : roster.isLoading ? (
           <div className="flex justify-center py-6"><Loader2 size={20} className="animate-spin text-[var(--color-text-muted)]" aria-hidden="true" /></div>
-        ) : people.length > 0 && (
+        ) : people.length === 0 ? (
+          <EmptyState size="inline" data-album-members-empty="" icon={Users} title={t("album.empty.noOneElseHereYet")} body={t("album.empty.peopleYouInviteToThisWorkspaceShowUpHere")} />
+        ) : (
           <div className="flex flex-col gap-1">
             <p className="m-0 text-xs font-medium text-[var(--color-text-secondary)]">{t("common.label.members")}</p>
             <ul className="m-0 -mx-1 flex max-h-72 list-none flex-col overflow-y-auto p-0">

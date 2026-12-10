@@ -281,6 +281,10 @@ export function PersonasSection({ wsId }: { wsId: string }) {
           folders={pickable}
           selectedId={picked}
           isPending={tree.isLoading}
+          loading={tree.isLoading}
+          failed={tree.isError}
+          error={tree.error}
+          onRetry={() => { void tree.refetch(); }}
           onSelect={setPicked}
           onConfirm={addFolder}
           onClose={() => setPickerOpen(false)}

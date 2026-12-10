@@ -1,4 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo, type DragEvent, type ChangeEvent } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,6 +14,8 @@ import {
   RefreshCw,
   FilePlus,
   FolderUp,
+  FolderOpen,
+  Loader2,
 } from "lucide-react";
 import { api, ApiError, apiRequest } from "@/lib/api-client";
 import { uploadFileInParts } from "@/lib/upload-in-parts";
@@ -133,7 +137,7 @@ export function UploadPage() {
   const abortControllers = useRef(new Map<string, AbortController>());
 
   // Fetch folder tree
-  const { data: foldersData } = useQuery({
+  const { data: foldersData, isLoading: foldersLoading, isError: foldersFailed, error: foldersError, refetch: refetchFolders, isFetching: foldersFetching } = useQuery({
     queryKey: ["folders-tree", active?.id],
     queryFn: () =>
       api.get<{ ok: boolean; folders: PickerFolder[] }>(
@@ -769,6 +773,22 @@ export function UploadPage() {
                     depth={0}
                   />
                 ))}
+              {/* Only "Root" in a failed or unfinished list would read as a workspace with no folders. */}
+              {foldersLoading ? (
+                <div className="flex justify-center py-3" aria-busy="true"><Loader2 size={14} className="animate-spin text-[var(--color-text-muted)]" /></div>
+              ) : foldersFailed && !foldersData ? (
+                <ErrorState compact testId="upload-folder-picker-error" icon={FolderOpen} cards="files" error={foldersError} onRetry={() => { void refetchFolders(); }} retrying={foldersFetching} />
+              ) : folders.length === 0 ? (
+                <EmptyState
+                  size="compact"
+                  testId="upload-folder-picker-empty"
+                  icon={FolderOpen}
+                  cards="files"
+                  title={t("common.empty.noFoldersYet")}
+                  body={t("upload.empty.folderPickerBody")}
+                  primary={{ label: t("common.action.newFolder"), icon: Plus, onClick: () => { setShowFolderPicker(false); setShowCreateFolder(true); } }}
+                />
+              ) : null}
             </div>
             <div className="flex justify-end gap-2 border-t px-5 py-3" style={{ borderColor: "var(--color-border)" }}>
               <button

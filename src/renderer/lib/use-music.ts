@@ -91,6 +91,10 @@ export function useMusicLibraryPaged(params: Omit<LibraryParams, 'cursor' | 'lim
     items, total,
     isLoading: query.isLoading,
     isError: query.isError && !query.data,
+    error: query.error,
+    /** Asks again after a failed first page. */
+    retry: () => { void query.refetch(); },
+    retrying: query.isFetching,
     hasMore: !!query.hasNextPage,
     loadingMore: query.isFetchingNextPage,
     loadMoreFailed: query.isFetchNextPageError && !query.isFetching,
@@ -116,6 +120,9 @@ export function useMusicLibraryAll(params: Omit<LibraryParams, 'cursor' | 'limit
     items, total,
     done: query.isSuccess && !hasNextPage,
     isError: query.isError && !query.isFetching,
+    error: query.error,
+    /** Reads again from the first page after a failure; the effect above carries on to the end. */
+    retry: () => { void query.refetch(); },
   };
 }
 
@@ -183,5 +190,5 @@ export function useMusicRoster(enabled = true) {
     retry: false,
     staleTime: 60_000,
   });
-  return { members: q.data ?? [], unavailable: q.isError, loaded: q.isSuccess };
+  return { members: q.data ?? [], unavailable: q.isError, loaded: q.isSuccess, error: q.error, retry: () => { void q.refetch(); }, retrying: q.isFetching };
 }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
+import { useNavigate } from 'react-router-dom';
 import maplibregl from 'maplibre-gl';
 // Loaded with this lazy page, not globally from styles/index.css.
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -82,6 +84,8 @@ export function MapPage() {
   const [pins, setPins] = useState<MapPin[]>([]);
   const [counts, setCounts] = useState({ gps: 0, approximate: 0, pending: 0 });
   const [loading, setLoading] = useState(true);
+  // The pins request failed: an empty map would claim "no geotagged photos".
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [viewerFile, setViewerFile] = useState<FilePin | null>(null);
   const [showApprox, setShowApprox] = useState(true);
   const [filters, setFilters] = useState<MapFilters>({});
@@ -114,8 +118,13 @@ export function MapPage() {
       if (data.ok) {
         setPins(data.pins ?? []);
         setCounts(data.counts ?? { gps: 0, approximate: 0, pending: 0 });
+        setLoadError(null);
+      } else {
+        setLoadError(new Error("map pins refused"));
       }
-    } catch { /* leave empty state */ }
+    } catch (err) {
+      setLoadError(err);
+    }
     setLoading(false);
   }, [wsId, filters]);
 
@@ -428,25 +437,30 @@ export function MapPage() {
         </div>
       )}
 
-      {!loading && visiblePins.length === 0 && (
+      {!loading && loadError !== null && pins.length === 0 && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+          <div className="pointer-events-auto w-[340px] max-w-[calc(100%-2rem)] rounded-3xl border bg-[var(--color-bg)] shadow-xl" style={{ borderColor: "var(--color-border)" }}>
+            <ErrorState compact testId="map-error" icon={MapPinIcon} cards="photos" title={t("map.error.couldNotLoadYourPlaces")} error={loadError} onRetry={() => { void loadPins(); }} />
+          </div>
+        </div>
+      )}
+
+      {!loading && loadError === null && visiblePins.length === 0 && (
         pins.length === 0 && counts.pending === 0 ? (
           // Genuinely no located items anywhere - distinct from the two cases
           // below, which just hide what's already there (approximate filter)
           // or are still finding out (scan in progress).
           <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-            <div className="pointer-events-auto flex flex-col items-center text-center" data-testid="map-empty">
-              <MapPinIcon className="mb-3 size-10 text-[var(--color-text-muted)]" />
-              <p className="text-sm font-medium">{t("map.empty.noGeotaggedPhotosYet")}</p>
-              <p className="mt-1 max-w-xs text-xs text-[var(--color-text-muted)]">
-                {t("map.description.photosTakenOnAPhoneUsuallyCarryGPSCoordinates")}
-              </p>
-              <Link
-                to="/files"
-                className="mt-3 rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--color-primary-fg)]"
-                style={{ background: "var(--color-primary)" }}
-              >
-                {t("map.action.goToFiles")}
-              </Link>
+            <div className="pointer-events-auto w-[340px] max-w-[calc(100%-2rem)] rounded-3xl border bg-[var(--color-bg)] shadow-xl" style={{ borderColor: "var(--color-border)" }}>
+              <EmptyState
+                size="compact"
+                testId="map-empty"
+                icon={MapPinIcon}
+                cards="photos"
+                title={t("map.empty.noGeotaggedPhotosYet")}
+                body={t("map.description.photosTakenOnAPhoneUsuallyCarryGPSCoordinates")}
+                primary={{ label: t("map.action.goToFiles"), onClick: () => navigate("/files") }}
+              />
             </div>
           </div>
         ) : (

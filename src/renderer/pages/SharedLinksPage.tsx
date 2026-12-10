@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -101,7 +103,7 @@ export function SharedLinksPage() {
   const [blockLink, setBlockLink] = useState<ShareLink | null>(null);
   const revokeDialog = useDialog(() => setRevokeTarget(null));
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["shares", active?.id],
     queryFn: () =>
       api.get<SharesResponse>(`/api/shares?workspace_id=${active?.id}`),
@@ -216,6 +218,28 @@ export function SharedLinksPage() {
               <div key={i} className="h-12 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />
             ))}
           </div>
+        ) : isError && !data ? (
+          <ErrorState testId="shares-error" icon={Link2} cards="rows" title={t("shared-links.error.couldNotLoadLinks")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
+        ) : links.length === 0 ? (
+          search || statusFilter !== "all" ? (
+            <EmptyState
+              testId="shares-empty"
+              data-filtered=""
+              icon={Search}
+              cards="rows"
+              title={t("shared-links.empty.noLinksMatch")}
+              body={t("shared-links.empty.tryAnotherNameOrStatus")}
+              primary={{ label: t("shared-links.action.clearFilters"), onClick: () => { setSearch(""); setStatusFilter("all"); } }}
+            />
+          ) : (
+            <EmptyState
+              testId="shares-empty"
+              icon={Link2}
+              cards="rows"
+              title={tab === "mine" ? t("shared-links.empty.youHaveNotSharedAnythingYet") : t("shared-links.empty.noSharedFilesHereYet")}
+              body={tab === "mine" ? t("shared-links.empty.shareAFileFromFilesAndItsLinkShowsUpHere") : t("shared-links.empty.whenSomeoneSharesALinkWithYouItShowsUpHere")}
+            />
+          )
         ) : (
           <div className="overflow-auto">
             {/* `table-fixed` is what keeps a long filename from breaking this
@@ -320,13 +344,6 @@ export function SharedLinksPage() {
                     </td>
                   </tr>
                 ))}
-                {links.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-16 text-center text-sm text-[var(--color-text-muted)]">
-                      {t("shared-links.empty.noShareLinksFound")}
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
           </div>

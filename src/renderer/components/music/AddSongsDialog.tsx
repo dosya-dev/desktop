@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, Minus, Music, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import { getLibrary, ListFullError, type LibrarySong } from "@/lib/music-api";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -166,8 +167,10 @@ export function AddSongsDialog({ listId, onPicked, existingIds, onClose }: AddSo
         <div className="-mx-1 min-h-48 flex-1 overflow-y-auto px-1">
           {lib.isLoading ? (
             <RowSkeletons />
+          ) : lib.isError && !lib.data ? (
+            <ErrorState compact icon={Music} cards="rows" title={t("music.error.couldNotLoadYourSongs")} testId="add-songs-error" error={lib.error} onRetry={() => { void lib.refetch(); }} retrying={lib.isFetching} />
           ) : songs.length === 0 ? (
-            <MusicEmpty icon={Music} title={t("music.empty.noSongsFound")} />
+            <MusicEmpty size="compact" icon={q ? Search : Music} title={t("music.empty.noSongsFound")} description={q ? t("music.description.tryAnotherTitleArtistOrAlbum") : t("music.description.alreadyHaveSongsInFiles")} />
           ) : (
             <>
             <button

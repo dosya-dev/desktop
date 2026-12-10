@@ -27,6 +27,8 @@ import type { PersonasEngine } from "@dosya-dev/personas-engine";
 import { FileViewer, type ViewerFile } from "@/components/files/FileViewer";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
 import { Modal } from "@/components/files/Modal";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { useAutoDir } from "@/lib/bidi-ui";
 import { useDir, useT } from "@/lib/i18n";
 import { intlLocale } from "@/lib/locale-state";
@@ -113,6 +115,9 @@ export function PersonaView({ wsId, personaId, engine, status }: {
   // Bumped after an action, so the page reads the engine again even when no status change follows.
   const [version, setVersion] = useState(0);
   const [rows, setRows] = useState<ReadonlyMap<string, PhotoRow> | null>(null);
+  // The photo listing could not be read and there is nothing earlier to show: not "no photos".
+  const [rowsFailed, setRowsFailed] = useState(false);
+  const [rowsAttempt, setRowsAttempt] = useState(0);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- status and version are change signals
   const page = useMemo(() => readPage(engine, personaId, count), [engine, personaId, count, status, version]);
@@ -122,11 +127,12 @@ export function PersonaView({ wsId, personaId, engine, status }: {
   useEffect(() => {
     let cancelled = false;
     personasPhotoRows(wsId).then(
-      (r) => { if (!cancelled) setRows((prev) => (prev === r ? prev : r)); },
-      () => { if (!cancelled) setRows((prev) => prev ?? new Map()); },
+      (r) => { if (!cancelled) { setRows((prev) => (prev === r ? prev : r)); setRowsFailed(false); } },
+      // A listing already on screen stays; only a first read that fails is an error.
+      () => { if (!cancelled) setRowsFailed(true); },
     );
     return () => { cancelled = true; };
-  }, [wsId, status]);
+  }, [wsId, status, rowsAttempt]);
 
   const photos = useMemo<Photo[]>(() => {
     if (page.state !== "ready" || !rows) return [];
@@ -314,12 +320,24 @@ export function PersonaView({ wsId, personaId, engine, status }: {
         </div>
       )}
 
-      {!rows && (
+      {!rows && rowsFailed && (
+        <ErrorState testId="persona-photos-error" icon={ImageIcon} cards="photos" title={t("personas.error.weCouldntLoadThisPersonsPhotos")} onRetry={() => { setRowsFailed(false); setRowsAttempt((n) => n + 1); }} />
+      )}
+      {!rows && !rowsFailed && (
         <div className="flex justify-center py-16" role="status" aria-label={t("common.status.loading")}>
           <Loader2 size={20} className="animate-spin text-[var(--color-text-muted)]" aria-hidden="true" />
         </div>
       )}
-      {rows && photos.length === 0 && <p className="mt-8 text-sm text-[var(--color-text-secondary)]">{t("personas.description.noPhotosToShow")}</p>}
+      {rows && photos.length === 0 && (
+        <EmptyState
+          size="inline"
+          className="mt-8"
+          testId="persona-photos-empty"
+          icon={ImageIcon}
+          title={t("personas.empty.noPhotosOfThisPersonYet")}
+          body={t("personas.empty.hiddenLockedAndVaultPhotosAreLeftOut")}
+        />
+      )}
 
       <div ref={setGridHost}>
       {gridWin.windowed ? (

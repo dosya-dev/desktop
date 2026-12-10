@@ -62,7 +62,7 @@ export function RemoveFromAlbumDialog({ workspaceId, albumId, homeFolderId, file
   const [busy, setBusy] = useState(false);
   const count = fileIds.length;
 
-  const { data: tree } = useQuery({
+  const { data: tree, isLoading: treeLoading, isError: treeFailed, error: treeError, refetch: refetchTree } = useQuery({
     queryKey: ["folders-tree", workspaceId],
     queryFn: () => api.get<{ ok: boolean; folders: PickerFolder[] }>(`/api/folders/tree?workspace_id=${workspaceId}`),
     enabled: step === "pick",
@@ -104,6 +104,10 @@ export function RemoveFromAlbumDialog({ workspaceId, albumId, homeFolderId, file
         selectedId={target}
         excludeId={homeFolderId ?? undefined}
         isPending={busy}
+        loading={treeLoading}
+        failed={treeFailed}
+        error={treeError}
+        onRetry={() => { void refetchTree(); }}
         onSelect={setTarget}
         onConfirm={() => void moveTo(target)}
         onClose={() => { if (!busy) setStep("choose"); }}

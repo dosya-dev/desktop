@@ -3,14 +3,18 @@
  * keep the two in step.
  *
  * The Memories strip at the top of Album > Photos: a horizontal row of
- * rounded cards (cover, title, date line). It shows only when there is at
- * least one card; while loading, after an error (a 429 too), with Memories
- * turned off or with nothing for today it renders nothing, so the Photos tab
- * looks as it did. A card opens the memory as a story.
+ * rounded cards (cover, title, date line). While loading or with Memories
+ * turned off it renders nothing, so the Photos tab looks as it did. A day
+ * with nothing to show is one small card ("No memories today"), and a failed
+ * read (a 429 too) is the same card with the red mark and Try again: hiding
+ * it would look the same as a day with no memories. A card opens the memory
+ * as a story.
  */
 import { useEffect, useRef, useState } from "react";
-import { Images } from "lucide-react";
+import { Images, Sparkles } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
+import { ErrorState } from "@/components/ErrorState";
 import { useMemories } from "@/lib/use-memories";
 import type { MemoryCard } from "@/lib/album-api";
 import { useLocale, useT } from "@/lib/i18n";
@@ -20,7 +24,7 @@ import { MemoryStory } from "./MemoryStory";
 export function MemoriesStrip({ wsId }: { wsId: string }) {
   const t = useT();
   const { locale } = useLocale();
-  const { data } = useMemories(wsId);
+  const { data, isError, refetch, isFetching } = useMemories(wsId);
   const [open, setOpen] = useState<MemoryCard | null>(null);
   // The card that opened the story gets focus back when the story closes.
   const opener = useRef<HTMLElement | null>(null);
@@ -33,6 +37,29 @@ export function MemoriesStrip({ wsId }: { wsId: string }) {
 
   return (
     <>
+      {isError && !data && (
+        <ErrorState
+          compact
+          inline
+          testId="memories-error"
+          icon={Sparkles}
+          title={t("album.memories.loadFailed")}
+          description={t("album.error.yourPhotosAreStillHereTryAgain")}
+          onRetry={() => { void refetch(); }}
+          retrying={isFetching}
+          className="max-w-xl"
+        />
+      )}
+      {data && !data.memories_off && cards.length === 0 && (
+        <EmptyState
+          size="inline"
+          testId="memories-empty"
+          icon={Sparkles}
+          title={t("album.empty.noMemoriesToday")}
+          body={t("album.empty.photosFromThisDayInPastYearsLandHere")}
+          className="max-w-xl"
+        />
+      )}
       {cards.length > 0 && (
         <section aria-labelledby="album-memories-heading" data-testid="memories-strip" className="flex flex-col gap-3">
           <h2 id="album-memories-heading" className="m-0 text-base font-semibold">{t("album.memories.title")}</h2>

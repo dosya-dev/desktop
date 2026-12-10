@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, History, MessageCircle, MoreVertical, Star, Volume2, VolumeX, X } from "lucide-react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
+import { ChevronLeft, History, Loader2, MessageCircle, MoreVertical, Star, Volume2, VolumeX, X } from "lucide-react";
 import { useSupportChat } from "@/lib/support-chat/store";
 import { useLocale, useT } from "@/lib/i18n";
 import { Thread } from "./Thread";
@@ -235,6 +237,7 @@ function ConversationList({ onClose }: { onClose: () => void }) {
   const t = useT();
   const { locale } = useLocale();
   const history = useSupportChat((s) => s.history);
+  const historyState = useSupportChat((s) => s.historyState);
   const loadHistory = useSupportChat((s) => s.loadHistory);
   const viewConversation = useSupportChat((s) => s.viewConversation);
   const fmt = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
@@ -255,8 +258,12 @@ function ConversationList({ onClose }: { onClose: () => void }) {
           <X size={16} />
         </button>
       </div>
-      {history.length === 0 ? (
-        <p className="p-4 text-center text-sm text-[var(--color-text-muted)]">{t("support-chat.label.noConversationsYet")}</p>
+      {history.length === 0 && (historyState === "loading" || historyState === "idle") ? (
+        <div className="flex justify-center p-4" aria-busy="true"><Loader2 size={16} className="animate-spin text-[var(--color-text-muted)]" /></div>
+      ) : history.length === 0 && historyState === "failed" ? (
+        <ErrorState compact testId="support-history-error" icon={History} cards="rows" title={t("support-chat.error.couldNotLoadYourConversations")} description={t("support-chat.error.theyAreStillSavedTryAgainInAMoment")} onRetry={() => { void loadHistory(); }} />
+      ) : history.length === 0 ? (
+        <EmptyState size="compact" testId="support-history-empty" icon={MessageCircle} cards="rows" title={t("support-chat.label.noConversationsYet")} body={t("support-chat.empty.chatsYouStartShowUpHere")} />
       ) : (
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {history.map((c) => (

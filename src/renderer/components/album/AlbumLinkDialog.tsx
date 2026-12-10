@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
 import { linkErrorText, type AlbumLink, type AlbumLinkOptions } from "@/lib/album-api";
 import { useAlbumLinks, useCreateAlbumLink, useRevokeAlbumLink, useUpdateAlbumLink } from "@/lib/use-album-links";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import { BTN_DANGER, BTN_OUTLINE, BTN_PRIMARY } from "./buttons";
 
@@ -35,8 +36,10 @@ export function AlbumLinkDialog({ albumId, onClose }: { albumId: string; onClose
   const [error, setError] = useState<string | null>(null);
 
   const fail = (err: unknown) => setError(linkErrorText(t, err));
+  // The links could not be read: that is not "no links" (a form here would make a second one).
+  const listFailed = links.isError && !links.data;
   // No link yet: the form is the dialog.
-  const showForm = view.kind !== "list" || ((links.isSuccess || links.isError) && open.length === 0);
+  const showForm = view.kind !== "list" || (links.isSuccess && open.length === 0);
   const busy = create.isPending || update.isPending;
 
   const onSubmit = (opts: AlbumLinkOptions) => {
@@ -57,7 +60,14 @@ export function AlbumLinkDialog({ albumId, onClose }: { albumId: string; onClose
 
           {links.isLoading && <Loader2 size={18} className="mx-auto animate-spin text-[var(--color-text-muted)]" aria-label={t("common.status.loading")} />}
 
-          {showForm ? (
+          {listFailed && !showForm ? (
+            <>
+              <ErrorState compact testId="album-links-error" icon={Link2} cards="rows" title={t("album.error.weCouldNotLoadThisAlbumsLinks")} error={links.error} onRetry={() => { void links.refetch(); }} retrying={links.isFetching} />
+              <div className="flex justify-end">
+                <button type="button" onClick={onClose} className={BTN_OUTLINE}>{t("common.close")}</button>
+              </div>
+            </>
+          ) : showForm ? (
             <LinkOptionsForm
               key={view.kind === "edit" ? view.link.id : "new"}
               link={view.kind === "edit" ? view.link : null}

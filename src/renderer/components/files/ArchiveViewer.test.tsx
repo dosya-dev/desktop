@@ -20,6 +20,7 @@ vi.mock("@/lib/api-client", () => ({
     status: number;
     constructor(message: string, status: number) { super(message); this.status = status; }
   },
+  NetworkError: class NetworkError extends Error {},
 }));
 
 const toastFns = { loading: vi.fn(), success: vi.fn(), error: vi.fn(), dismiss: vi.fn() };
@@ -119,6 +120,42 @@ async function pickDest() {
   await clickText("Dest");
   await clickText("Save here");
 }
+
+describe("ArchiveViewer load failures", () => {
+  it("a request failure offers Try again, which reads the index again", async () => {
+    get.mockRejectedValueOnce(new Error("offline"));
+    await render(zipFile());
+    expect(container!.textContent).toContain("This archive could not be opened");
+    get.mockImplementation(async (path: string) => (path.startsWith("/api/folders/tree") ? TREE : INDEX));
+    await click("[data-error-retry]");
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(container!.querySelector('[data-testid="archive-entry-7"]')).not.toBeNull();
+  });
+
+  it("a verdict on the archive itself (422) offers no Try again", async () => {
+    const { ApiError } = await import("@/lib/api-client");
+    get.mockRejectedValue(new ApiError("Not a zip", 422));
+    await render(zipFile());
+    expect(container!.querySelector("[data-error-retry]")).toBeNull();
+  });
+
+  it("a failed folder tree in the Save picker shows the error, not 'No folders yet', and Try again refetches", async () => {
+    let treeFails = true;
+    get.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/folders/tree")) { if (treeFails) throw new Error("offline"); return TREE; }
+      return INDEX;
+    });
+    await render(zipFile());
+    await click('[data-testid="archive-entry-7"]');
+    await click('[data-testid="archive-save-entry"]');
+    expect(container!.querySelector('[data-testid="folder-picker-error"]')).not.toBeNull();
+    expect(container!.textContent).not.toContain("No folders yet");
+    treeFails = false;
+    await click('[data-testid="folder-picker-error"] [data-error-retry]');
+    expect(container!.querySelector('[data-testid="folder-picker-error"]')).toBeNull();
+    expect(container!.textContent).toContain("Dest");
+  });
+});
 
 describe("ArchiveViewer", () => {
   it("opens a disk image and labels it as one", async () => {

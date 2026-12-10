@@ -6,6 +6,7 @@
 import { useCallback, useState } from "react";
 import { Images, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Modal } from "@/components/files/Modal";
 import { LibraryGrid } from "@/components/files/LibraryGrid";
 import { useLibrary } from "@/lib/use-library";
@@ -54,11 +55,9 @@ export function AddPhotosDialog({ albumId, albumTitle, onClose }: { albumId: str
       <div data-add-photos-dialog className="flex max-h-[80vh] flex-col gap-4">
         <h2 id="add-photos-title" className="m-0 text-lg font-semibold">{t("album.action.addPhotos")}</h2>
         <div className="-mx-1 min-h-[200px] flex-1 overflow-y-auto px-1">
-          {!lib.isLoading && lib.months.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 py-16 text-center">
-              <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-              <p className="m-0 text-sm font-medium">{t(KIND_COPY.photos.emptyTitle)}</p>
-            </div>
+          {/* The grid shows its own error with Try again; only a load that worked can be empty. */}
+          {!lib.isLoading && !lib.error && lib.months.length === 0 ? (
+            <EmptyState size="compact" icon={Images} cards="photos" title={t(KIND_COPY.photos.emptyTitle)} body={t(KIND_COPY.photos.emptyDescription)} className="mx-auto max-w-sm" />
           ) : (
             <LibraryGrid
               kind="photos"

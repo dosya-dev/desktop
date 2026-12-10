@@ -198,7 +198,7 @@ describe("LinkActivityPanel", () => {
   it("says when nobody has commented", async () => {
     comments = { sl_1: [] };
     await mount();
-    expect($("[data-no-comments]")?.textContent).toBe("No comments yet");
+    expect($("[data-no-comments]")?.textContent).toContain("No comments yet");
   });
 
   it("switches between links, revoked ones included", async () => {

@@ -27,6 +27,8 @@ import { menuPoint } from "@/components/ui/Menu";
 import { AlbumFileMenu, type AlbumMenuAt } from "@/components/album/AlbumFileMenu";
 import { AlbumHeader } from "@/components/album/AlbumHeader";
 import { AddPhotosDialog } from "@/components/album/AddPhotosDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { AlbumMembersDialog, useWorkspaceRoster } from "@/components/album/AlbumMembersDialog";
 import { ChangeKindDialog } from "@/components/album/ChangeKindDialog";
 import { DeleteAlbumDialog } from "@/components/album/DeleteAlbumDialog";
@@ -149,12 +151,20 @@ function AlbumDetail({ albumId, wsId }: { albumId: string; wsId: string }) {
     onChanged: refreshAll,
   });
 
-  if (detail.isError) {
+  // Gone or not ours (404/403): say so, no retry. Anything else is a failed read that can be asked again.
+  if (detail.isError && !detail.data && !isNotFoundError(detail.error)) {
+    return <ErrorState testId="album-error" icon={Images} cards="photos" title={t("album.error.weCouldNotLoadThisAlbum")} error={detail.error} onRetry={() => { void detail.refetch(); }} retrying={detail.isFetching} />;
+  }
+  if (detail.isError && !detail.data) {
     return (
-      <div data-album-not-found className="flex flex-col items-center gap-3 py-24 text-center">
-        <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-        <p className="m-0 text-sm font-medium">{t("album.empty.albumNotFound")}</p>
-      </div>
+      <EmptyState
+        data-album-not-found=""
+        icon={Images}
+        cards="photos"
+        title={t("album.empty.albumNotFound")}
+        body={t("album.empty.itMayHaveBeenDeletedOrYouNoLongerHaveAccess")}
+        primary={{ label: t("album.action.backToAlbums"), onClick: () => navigate("/album") }}
+      />
     );
   }
   if (!album || !access || !home) {

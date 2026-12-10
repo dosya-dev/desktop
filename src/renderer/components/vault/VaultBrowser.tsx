@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ShieldCheck, LogOut, Folder, File, Upload, Download, ChevronRight, Users, Loader2 } from "lucide-react";
+import { ShieldCheck, LogOut, Folder, FolderLock, File, Upload, Download, ChevronRight, Users, Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { useVault, spaceName, vaultErrorDir, type EncryptedEntry } from "@/lib/vault/store";
 import { useT } from "@/lib/i18n";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -27,6 +29,8 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
   const loadingFolder = useVault((s) => s.loadingFolder);
   const uploading = useVault((s) => s.uploading);
   const error = useVault((s) => s.error);
+  const folderFailed = useVault((s) => s.folderFailed);
+  const spacesFailed = useVault((s) => s.spacesFailed);
   const lock = useVault((s) => s.lock);
   const createWorkspace = useVault((s) => s.createWorkspace);
   const openWorkspace = useVault((s) => s.openWorkspace);
@@ -116,7 +120,8 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
 
   return (
     <div className="flex h-full overflow-hidden" data-testid="vault-browser">
-      <VaultSpaces mySpaces={mySpaces} sharedSpaces={sharedSpaces} activeId={activeWorkspaceId} onSelect={selectSpace} onNewSpace={() => setNewOpen(true)} />
+      <VaultSpaces mySpaces={mySpaces} sharedSpaces={sharedSpaces} activeId={activeWorkspaceId} onSelect={selectSpace} onNewSpace={() => setNewOpen(true)}
+        failed={spacesFailed} onRetry={() => { void refreshMyWorkspaces(); }} />
 
       <div className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4">
@@ -130,7 +135,22 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
             <VaultButton variant="outline" size="sm" onClick={() => lock()} data-testid="vault-lock"><LogOut size={14} className="rtl:-scale-x-100" /> {t("common.action.lock")}</VaultButton>
           </div>
 
-          {error && <Notice tone="danger" dir={vaultErrorDir(error)}>{error}</Notice>}
+          {error && (
+            <Notice tone="danger" dir={vaultErrorDir(error)}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{error}</span>
+                {/* A failed Space check can be asked again; a failed upload or
+                    rename is retried by redoing it, and a failed folder
+                    listing has its own error in the grid below. */}
+                {spacesFailed && !folderFailed && (
+                  <VaultButton variant="outline" size="sm" disabled={busy} data-testid="vault-error-retry"
+                    onClick={() => { void refreshMyWorkspaces(); }}>
+                    {t("common.action.tryAgain")}
+                  </VaultButton>
+                )}
+              </div>
+            </Notice>
+          )}
 
           {activeWorkspace ? (
             <div className="relative min-h-64 rounded-xl border border-dashed border-[var(--color-border)] p-4"
@@ -173,11 +193,20 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4" data-testid="vault-busy">
                   {Array.from({ length: 8 }).map((_, i) => <div key={i} className="aspect-[3/2] w-full animate-pulse rounded-xl bg-[var(--color-bg-secondary)]" />)}
                 </div>
+              ) : entries.length === 0 && !uploading && folderFailed ? (
+                // Never "No files yet" for a folder we could not read. (The
+                // banner can be gone by now: the members refresh after an
+                // open clears the store's error.)
+                <ErrorState testId="vault-folder-error" icon={FolderLock} title={t("vault.error.weCouldntOpenThisFolder")} description={t("vault.error.yourEncryptedFilesAreSafe")}
+                  onRetry={() => { void refreshFolder(currentFolderId); }} retrying={busy} />
               ) : entries.length === 0 && !uploading ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center" data-testid="vault-empty-folder">
-                  <Folder size={40} className="mb-3 text-[var(--color-text-muted)]/40" />
-                  <p className="text-sm text-[var(--color-text-secondary)]">{t("vault.description.noFilesYetUploadToGetStarted")}</p>
-                </div>
+                <EmptyState
+                  testId="vault-empty-folder"
+                  icon={FolderLock}
+                  title={t("vault.empty.noFilesHereYet")}
+                  body={t("vault.empty.dropFilesHereOrUploadThemWeEncryptEachOne")}
+                  primary={{ label: t("common.action.uploadFiles"), icon: Upload, onClick: () => fileInputRef.current?.click(), disabled: busy, testId: "vault-empty-upload" }}
+                />
               ) : (
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
                   {uploading && <UploadingCard name={uploading.name} index={uploading.index} total={uploading.total} />}
@@ -188,10 +217,13 @@ export function VaultBrowser({ renderMembers }: { renderMembers?: (props: { work
               )}
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--color-border)] py-16 text-center" data-testid="vault-empty-space">
-              <ShieldCheck size={40} className="mb-3 text-[var(--color-text-muted)]/40" />
-              <p className="text-sm text-[var(--color-text-secondary)]">{t("vault.description.selectOrCreateASpaceToGetStarted")}</p>
-            </div>
+            <EmptyState
+              testId="vault-empty-space"
+              icon={ShieldCheck}
+              title={t("vault.empty.chooseASpace")}
+              body={t("vault.description.selectOrCreateASpaceToGetStarted")}
+              primary={{ label: t("vault.action.newSpace"), icon: Plus, onClick: () => setNewOpen(true), testId: "vault-empty-new-space" }}
+            />
           )}
         </div>
       </div>

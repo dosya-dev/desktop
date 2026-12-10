@@ -67,7 +67,7 @@ export function TripBody(props: AlbumBodyProps) {
       </div>
     );
   }
-  if (query.error || !query.data) return <BodyError message={t("files.error.somethingWentWrong")} onRetry={() => void query.refetch()} />;
+  if (query.error || !query.data) return <BodyError message={t("album.error.yourPhotosAreStillHereTryAgain")} onRetry={() => void query.refetch()} />;
   if (files.length === 0) return <BodyEmpty />;
 
   const opts = { handlers, selected, favourites, activeId, selectable };

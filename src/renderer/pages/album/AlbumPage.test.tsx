@@ -22,7 +22,7 @@ vi.mock("@/lib/use-library", async (orig) => ({
   ...(await orig<object>()),
   useLibrary: (v: unknown) => { lib.views.push(v); return libraryResult(); },
 }));
-vi.mock("@/lib/api-client", () => ({ api: h.api, apiBase: () => "https://api.test", ApiError: h.ApiError }));
+vi.mock("@/lib/api-client", () => ({ api: h.api, apiBase: () => "https://api.test", ApiError: h.ApiError, NetworkError: class NetworkError extends Error {} }));
 vi.mock("@/components/files/FileDetailPanel", () => ({ FileDetailPanel: () => null }));
 vi.mock("@/components/safety/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/files/LibraryGrid", () => ({
@@ -179,6 +179,22 @@ describe("AlbumPage header", () => {
     state.detailFails = true;
     await open();
     expect($("[data-album-not-found]")?.textContent).toContain("This album isn't available");
+  });
+
+  it("a failed read that is not a 404 shows the error state, and Try again asks again", async () => {
+    state.detailFails = true;
+    const real = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/albums/al1?") && state.detailFails) throw new ApiError(500, { error: "boom" });
+      return real(url);
+    });
+    await open();
+    expect($("[data-album-not-found]")).toBeNull();
+    expect($('[data-testid="album-error"]')).not.toBeNull();
+    state.detailFails = false;
+    await click($("[data-error-retry]"));
+    expect($('[data-testid="album-error"]')).toBeNull();
+    expect(document.body.textContent).toContain("Summer");
   });
 
   it("rename: Enter saves only the title", async () => {

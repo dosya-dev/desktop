@@ -11,6 +11,7 @@ import { CARD_GRID, TagAlbumCard } from "@/components/music/ListCard";
 import { ListCover } from "@/components/music/ListCover";
 import { inAlbumOrder } from "@/components/music/queue-tracks";
 import { MusicEmpty, PAGE, RowSkeletons, Skeleton, SongGroup } from "@/components/music/ui";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { LibrarySong, TagAlbum } from "@/lib/music-api";
 import { useMusicLibraryAll } from "@/lib/use-music";
@@ -29,8 +30,12 @@ function Artist({ artistKey }: { artistKey: string }) {
   const albumRows = albums.items as TagAlbum[];
   const ordered = useMemo(() => inAlbumOrder(songs.items as LibrarySong[]), [songs.items]);
 
+  // Gone or not ours: say so, no retry. Anything else is a failed read that can be asked again.
+  if (songs.isError && !isNotFoundError(songs.error)) {
+    return <ErrorState testId="artist-error" icon={MicVocal} cards="rows" title={t("music.error.couldNotLoadThisArtist")} error={songs.error} onRetry={songs.retry} />;
+  }
   if (songs.isError || (songs.done && ordered.length === 0)) {
-    return <MusicEmpty icon={MicVocal} title={t("music.empty.artistNotFound")} />;
+    return <MusicEmpty icon={MicVocal} title={t("music.empty.artistNotFound")} description={t("music.description.artistNotFound")} />;
   }
   if (!songs.done) {
     return (

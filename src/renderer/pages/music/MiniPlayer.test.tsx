@@ -106,8 +106,12 @@ describe("MiniPlayer", () => {
     expect(q("mini-favourite")!.getAttribute("aria-label")).toBe("Remove from favourites");
   });
 
-  it("controls are disabled until the first state arrives", () => {
+  it("controls are disabled and it says Nothing playing until the first state arrives", () => {
     expect((q("mini-toggle") as HTMLButtonElement).disabled).toBe(true);
     expect((q("mini-seek") as HTMLInputElement).disabled).toBe(true);
+    expect(q("mini-empty")!.textContent).toContain("Nothing playing");
+    expect(q("mini-empty")!.querySelector("[data-empty-art]")!.getAttribute("aria-hidden")).toBe("true");
+    relay(STATE);
+    expect(q("mini-empty")).toBeNull();
   });
 });

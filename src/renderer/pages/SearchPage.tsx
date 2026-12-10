@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -136,7 +138,7 @@ export function SearchPage() {
     return () => clearTimeout(timer);
   }, [input, queryParam, setSearchParams]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ["search", active?.id, queryParam],
     queryFn: () =>
       api.get<SearchResponse>(
@@ -350,17 +352,19 @@ export function SearchPage() {
       {/* Results */}
       <div className="flex-1 overflow-y-auto">
         {!queryParam ? (
-          <div className="flex flex-col items-center justify-center py-20 text-center">
-            <Search size={40} className="mb-3 text-[var(--color-text-muted)]" />
-            <p className="text-sm text-[var(--color-text-muted)]">
-              {t("search.description.searchAcrossFilesFoldersSharesAndFileRequests")}
-            </p>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+          <EmptyState
+            testId="search-empty-start"
+            icon={Search}
+            cards="files"
+            title={t("search.empty.findAnythingInThisWorkspace")}
+            body={t("search.description.searchAcrossFilesFoldersSharesAndFileRequests")}
+          >
+            <p className="m-0 text-xs text-[var(--color-text-muted)]">
               {navigator.platform.includes("Mac")
                 ? t("search.label.pressKAnywhereToOpenSearch")
                 : t("search.label.pressCtrlKAnywhereToOpenSearch")}
             </p>
-          </div>
+          </EmptyState>
         ) : isLoading ? (
           <div className="space-y-3">
             {Array.from({ length: 6 }).map((_, i) => (
@@ -370,14 +374,18 @@ export function SearchPage() {
               />
             ))}
           </div>
+        ) : isError && !data ? (
+          // A failed search is not "no results": the file may well exist.
+          <ErrorState testId="search-error" icon={Search} cards="files" title={t("search.error.couldNotSearch")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
         ) : totalResults === 0 ? (
           contentHits > 0 || contentPending ? null : (
-            <div className="flex flex-col items-center justify-center py-20 text-center">
-              <Search size={32} className="mb-2 text-[var(--color-text-muted)]" />
-              <p className="text-sm text-[var(--color-text-muted)]">
-                {t("search.description.noResultsForQueryParam", { queryParam })}
-              </p>
-            </div>
+            <EmptyState
+              testId="search-empty-results"
+              icon={Search}
+              cards="files"
+              title={t("search.description.noResultsForQueryParam", { queryParam })}
+              body={t("search.empty.noResultsBody")}
+            />
           )
         ) : (
           <div className="space-y-6">

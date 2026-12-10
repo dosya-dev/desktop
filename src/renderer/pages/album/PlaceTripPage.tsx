@@ -7,7 +7,8 @@
 // Ported in spirit from apps/web/src/pages/album/place-trip.tsx.
 import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Archive, ArrowLeft, ImagePlus, Images, MapPin } from "lucide-react";
+import { Archive, ArrowLeft, ImagePlus, Images, MapPin, type LucideIcon } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
 import { FileViewer } from "@/components/files/FileViewer";
 import { CtxItem } from "@/components/files/FileContextMenu";
@@ -87,11 +88,8 @@ function Trip({ wsId, tripId }: { wsId: string; tripId: string }) {
   // 404 is "this trip has changed" - unless Album itself is off here.
   const off = isAlbumNotEnabled(trip.error);
   const gone = !off && trip.error instanceof ApiError && trip.error.status === 404;
-  const stateBlock = (icon: React.ReactNode, text: string) => (
-    <div data-album-empty className="flex flex-col items-center gap-3 py-20 text-center">
-      {icon}
-      <p className="m-0 text-sm font-medium">{text}</p>
-    </div>
+  const stateBlock = (icon: LucideIcon, text: string) => (
+    <EmptyState data-album-empty="" icon={icon} cards="photos" title={text} />
   );
 
   let body;
@@ -105,11 +103,11 @@ function Trip({ wsId, tripId }: { wsId: string; tripId: string }) {
       </div>
     );
   } else if (off) {
-    body = stateBlock(<Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />, t("album.empty.albumIsNotAvailableInThisWorkspace"));
+    body = stateBlock(Images, t("album.empty.albumIsNotAvailableInThisWorkspace"));
   } else if (gone || (trip.data && sections.length === 0)) {
-    body = stateBlock(<MapPin size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />, t("album.empty.thisTripIsNoLongerHere"));
+    body = stateBlock(MapPin, t("album.empty.thisTripIsNoLongerHere"));
   } else if (trip.error || !trip.data) {
-    body = <BodyError message={t("files.error.somethingWentWrong")} onRetry={() => void trip.refetch()} />;
+    body = <BodyError title={t("album.error.weCouldNotLoadThisTrip")} message={t("album.error.yourPhotosAreStillHereTryAgain")} onRetry={() => void trip.refetch()} />;
   } else {
     const info = trip.data.trip;
     body = (

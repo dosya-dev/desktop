@@ -141,7 +141,7 @@ describe("PlaceSearchPage", () => {
   it("any other failure offers Try again", async () => {
     api.get.mockRejectedValueOnce(new ApiError("Too many requests", 429, {})).mockResolvedValueOnce(page({ items: [item("a")] }));
     await mount();
-    expect($("[data-album-body-error]")?.textContent).toContain("We couldn't search right now.");
+    expect($("[data-album-body-error]")?.textContent).toContain("We couldn't search right now");
     await click($("[data-album-body-error] button"));
     expect($('[data-search-tile="a"]')).not.toBeNull();
   });

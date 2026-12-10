@@ -1,10 +1,12 @@
 // Ported from apps/web/src/components/file-detail-panel.tsx, merged with the
 // desktop app's existing comments tab - keep in sync with the web copy.
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   X, Download, Copy, Trash2, Eye, Share2, Lock, RotateCcw, Loader2,
-  MessageCircle, Send, CornerDownRight, Pencil, Flag, Ban,
+  MessageCircle, Send, CornerDownRight, Pencil, Flag, Ban, History, Link2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { autoDir, Bdi, Part, useAutoDir } from "@/lib/bidi-ui";
@@ -118,6 +120,14 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
   const [unlocking, setUnlocking] = useState(false);
   const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
   const [revokingLink, setRevokingLink] = useState<string | null>(null);
+  // A failed read of the history or the links: shown as an error with Try
+  // again, not as a file that has neither (catch -> [] hid both sections).
+  const [versionsError, setVersionsError] = useState<unknown>(null);
+  const [shareLinksError, setShareLinksError] = useState<unknown>(null);
+  // Set once a read answered, so an empty history or no links shows its own
+  // card instead of the section vanishing (and never before the answer).
+  const [versionsLoaded, setVersionsLoaded] = useState(false);
+  const [shareLinksLoaded, setShareLinksLoaded] = useState(false);
 
   // A full_lock file's history needs the unlock token too (the API refuses
   // it without `?ut=`, as it does /download and /thumb).
@@ -127,23 +137,31 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
         `/api/files/${fileId}/versions${ut ? `?ut=${encodeURIComponent(ut)}` : ""}`,
       );
       // A lone version is noise in the panel, unless the user asked for the history.
+      setVersionsError(null);
+      setVersionsLoaded(true);
       if (data.ok && data.versions && data.versions.length > (showVersions ? 0 : 1)) {
         setVersions(data.versions);
         setCurrentVersion(data.current_version);
       } else {
         setVersions([]);
       }
-    } catch {
+    } catch (err) {
       setVersions([]);
+      setVersionsError(err ?? new Error("load failed"));
     }
   }, [showVersions]);
 
   const loadShareLinks = useCallback(async (fileId: string) => {
     try {
       const data = await api.get<{ ok: boolean; links?: ShareLink[] }>(`/api/files/${fileId}/share`);
+      setShareLinksError(null);
+      setShareLinksLoaded(true);
       if (data.ok && data.links) setShareLinks(data.links.filter((l) => !l.is_revoked));
       else setShareLinks([]);
-    } catch { setShareLinks([]); }
+    } catch (err) {
+      setShareLinks([]);
+      setShareLinksError(err ?? new Error("load failed"));
+    }
   }, []);
 
   const revokeShareLink = async (linkId: string) => {
@@ -159,6 +177,10 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
   useEffect(() => {
     setVersions([]);
     setShareLinks([]);
+    setVersionsError(null);
+    setShareLinksError(null);
+    setVersionsLoaded(false);
+    setShareLinksLoaded(false);
     setUnlockToken(null);
     setLockPassword("");
     setLockError("");
@@ -325,6 +347,18 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
               <div className="flex-1 overflow-y-auto">
                 <div className="space-y-4 p-4">
                   {/* Version history */}
+                  {versionsError !== null && (
+                    <div data-testid="versions-error">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.versions")}</span>
+                      <ErrorState compact inline icon={History} cards="files" title={t("files.error.couldNotLoadVersions")} description={t("files.error.versionsSafeBody")} onRetry={() => { void loadVersions(file.id, unlockToken); }} />
+                    </div>
+                  )}
+                  {versionsError === null && versionsLoaded && versions.length === 0 && (
+                    <div data-testid="versions-empty">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("common.label.versions")}</span>
+                      <EmptyState size="inline" icon={History} title={t("files.empty.noEarlierVersionsYet")} body={t("files.empty.noEarlierVersionsBody")} />
+                    </div>
+                  )}
                   {versions.length > 0 && (
                     <div>
                       <div className="mb-2 flex items-center justify-between">
@@ -385,6 +419,18 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                   </div>
 
                   {/* Share links */}
+                  {shareLinksError !== null && (
+                    <div data-testid="share-links-error">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("files.label.shareLinks")}</span>
+                      <ErrorState compact inline icon={Link2} cards="files" title={t("files.error.couldNotLoadLinks")} description={t("files.error.linksStillWorkBody")} onRetry={() => { void loadShareLinks(file.id); }} />
+                    </div>
+                  )}
+                  {shareLinksError === null && shareLinksLoaded && shareLinks.length === 0 && (
+                    <div data-testid="share-links-empty">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("files.label.shareLinks")}</span>
+                      <EmptyState size="inline" icon={Link2} title={t("files.empty.noShareLinksYet")} body={t("files.empty.noShareLinksBody")} />
+                    </div>
+                  )}
                   {shareLinks.length > 0 && (
                     <div>
                       <span className="mb-2 block text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{t("files.label.shareLinks")}</span>
@@ -599,7 +645,7 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
   const [reportComment, setReportComment] = useState<Comment | null>(null);
   const [blockComment, setBlockComment] = useState<Comment | null>(null);
 
-  const { data: commentsData, isLoading: commentsLoading } = useQuery(commentsQuery(file.id, workspaceId));
+  const { data: commentsData, isLoading: commentsLoading, isError: commentsFailed, error: commentsError, refetch: refetchComments, isFetching: commentsFetching } = useQuery(commentsQuery(file.id, workspaceId));
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["comments", file.id] });
   // Widened from ApiError: a local policy refusal is a plain Error carrying the
@@ -731,12 +777,11 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
               <div key={i} className="h-14 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />
             ))}
           </div>
+        ) : commentsFailed && !commentsData ? (
+          // Not "No comments yet": there may be a whole thread we failed to read.
+          <ErrorState compact testId="comments-error" icon={MessageCircle} cards="rows" error={commentsError} onRetry={() => { void refetchComments(); }} retrying={commentsFetching} />
         ) : comments.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-10 text-center">
-            <MessageCircle size={28} className="mb-2 text-[var(--color-text-muted)]" />
-            <p className="text-sm text-[var(--color-text-muted)]">{t("files.empty.noCommentsYet")}</p>
-            <p className="text-xs text-[var(--color-text-muted)]">{t("files.label.beTheFirstToComment")}</p>
-          </div>
+          <EmptyState size="compact" className="px-0" testId="comments-empty" icon={MessageCircle} cards="rows" title={t("files.empty.noCommentsYet")} body={t("files.label.beTheFirstToComment")} />
         ) : (
           <div className="space-y-3">
             {topLevel.map((c) => (

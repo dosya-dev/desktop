@@ -18,6 +18,7 @@ vi.mock("@/lib/api-client", () => ({
   apiBase: () => "https://api.test",
   apiRequest: vi.fn(),
   ApiError: class ApiError extends Error {},
+  NetworkError: class NetworkError extends Error {},
 }));
 vi.mock("@/components/files/audio/usePeaks", () => ({
   usePeaks: () => ({ peaks: new Float32Array(900).fill(0.5), state: "ready" }),

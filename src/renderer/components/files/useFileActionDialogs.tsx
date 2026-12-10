@@ -94,7 +94,7 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
     onError: (e) => fail(e, t("common.error.renameFailed")),
   });
 
-  const { data: tree } = useQuery({
+  const { data: tree, isLoading: treeLoading, isError: treeFailed, error: treeError, refetch: refetchTree } = useQuery({
     queryKey: ["folders-tree", wsId],
     queryFn: () => api.get<{ ok: boolean; folders: { id: string; name: string; parent_id: string | null; file_count: number }[] }>(`/api/folders/tree?workspace_id=${wsId}`),
     enabled: !!wsId && !!picker,
@@ -221,6 +221,10 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
           title={t(picker.mode === "copy" ? "files.tooltip.copyCopyTargetName" : "files.tooltip.moveMoveTargetName", picker.mode === "copy" ? { copyTargetName: picker.file.name } : { moveTargetName: picker.file.name })}
           actionLabel={picker.mode === "copy" ? t("files.action.copyHere") : t("files.action.moveHere")}
           folders={tree?.folders ?? []}
+          loading={treeLoading}
+          failed={treeFailed && !tree}
+          error={treeError}
+          onRetry={() => { void refetchTree(); }}
           selectedId={pickerFolder}
           isPending={pick.isPending}
           onSelect={setPickerFolder}

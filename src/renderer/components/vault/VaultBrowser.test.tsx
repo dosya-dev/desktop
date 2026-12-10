@@ -48,7 +48,7 @@ const spaces: KnownWorkspace[] = [
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   localStorage.clear();
-  useVault.setState({ status: "unlocked", error: null, busy: false, workspaces: spaces, activeWorkspaceId: null, entries: [], members: [], ownerUserId: "user_1" });
+  useVault.setState({ status: "unlocked", error: null, busy: false, workspaces: spaces, activeWorkspaceId: null, entries: [], members: [], ownerUserId: "user_1", folderFailed: false, spacesFailed: false });
   useVault.getState().__setEngine(engine());
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
@@ -184,6 +184,42 @@ describe("VaultBrowser", () => {
     await flush();
     expect(q("vault-uploading")).toBeNull();
     expect(q("vault-entry-e2")).not.toBeNull();
+  });
+
+  it("a failed folder listing shows Try again, not \"No files yet\", and Try again lists again", async () => {
+    let fail = true;
+    const listFolder = vi.fn(async () => {
+      if (fail) throw new Error("network down");
+      return [{ id: "e1", name: "w2.pdf", kind: "file" as const }];
+    });
+    useVault.getState().__setEngine(engine({ listFolder }));
+    await render();
+    await act(async () => { (q("vault-space-s1") as HTMLButtonElement).click(); });
+    await flush();
+    expect(q("vault-folder-error")).not.toBeNull();
+    expect(q("vault-empty-folder")).toBeNull();
+    fail = false;
+    await act(async () => { q("vault-folder-error")!.querySelector<HTMLButtonElement>("[data-error-retry]")!.click(); });
+    await flush();
+    expect(listFolder).toHaveBeenCalledTimes(2);
+    expect(q("vault-folder-error")).toBeNull();
+    expect(q("vault-entry-e1")).not.toBeNull();
+  });
+
+  it("a failed Space check offers Try again in the Space menu instead of \"No Spaces yet\"", async () => {
+    let fail = true;
+    const listMyWorkspaces = vi.fn(async () => { if (fail) throw new Error("network down"); return []; });
+    useVault.setState({ workspaces: [] });
+    useVault.getState().__setEngine(engine({ listMyWorkspaces }));
+    await render();
+    await flush();
+    expect(q("vault-spaces-error")).not.toBeNull();
+    expect(host.textContent).not.toContain("No Spaces yet");
+    fail = false;
+    await act(async () => { q("vault-spaces-error")!.querySelector<HTMLButtonElement>("[data-error-retry]")!.click(); });
+    await flush();
+    expect(listMyWorkspaces.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(q("vault-spaces-error")).toBeNull();
   });
 
   it("still shows skeletons while a Space's first listing loads", async () => {

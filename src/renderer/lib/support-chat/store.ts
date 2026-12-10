@@ -150,6 +150,8 @@ interface SupportChatState {
   personaOnline: boolean;
   /** Past and current conversations, newest first (loaded on demand). */
   history: ConversationListItem[];
+  /** Where the conversation list stands: never asked, asking, answered, or failed (shown as an error, not "no conversations"). */
+  historyState: 'idle' | 'loading' | 'ready' | 'failed';
   /** A history conversation shown read-only, or null for the active one. */
   viewing: string | null;
   historyMessages: ChatMessage[];
@@ -199,6 +201,7 @@ const initial = () => ({
   persona: null as Persona | null,
   personaOnline: false,
   history: [] as ConversationListItem[],
+  historyState: 'idle' as 'idle' | 'loading' | 'ready' | 'failed',
   viewing: null as string | null,
   historyMessages: [] as ChatMessage[],
   lastError: null as ConversationError | null,
@@ -560,9 +563,14 @@ export const useSupportChat = create<SupportChatState>((set, get) => {
     },
 
     loadHistory: async () => {
+      // A reload keeps the rows already shown; only a first load shows a spinner.
+      if (get().historyState !== 'ready') set({ historyState: 'loading' });
       try {
-        set({ history: await fetchConversations() });
-      } catch { /* the list keeps what it had; the sheet shows its empty state */ }
+        set({ history: await fetchConversations(), historyState: 'ready' });
+      } catch {
+        // The list keeps what it had; with nothing to show, the sheet says the load failed.
+        set({ historyState: get().history.length > 0 ? 'ready' : 'failed' });
+      }
     },
 
     viewConversation: async (id) => {

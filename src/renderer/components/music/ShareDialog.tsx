@@ -11,15 +11,16 @@
  * listed. At most 100 entries, the server's cap.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Search, Users } from "lucide-react";
+import { Loader2, Search, UserSearch, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { MusicList, MusicMember, MusicRole } from "@/lib/music-api";
 import { MAX_MUSIC_MEMBERS, useMusicMembers, useMusicRoster, useSetMusicMembers } from "@/lib/use-music";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { MessageKey } from "../../../i18n/keys";
-import { BTN_PRIMARY, FIELD } from "./ui";
+import { BTN_PRIMARY, FIELD, MusicEmpty } from "./ui";
 
 export const SHARE_ROLES: { id: MusicRole; labelKey: MessageKey }[] = [
   { id: "viewer", labelKey: "music.label.canListen" },
@@ -135,7 +136,7 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
             />
             {needle && (
               matches.length === 0 ? (
-                <p className="px-1 py-2 text-sm text-[var(--color-text-secondary)]">{t("music.empty.noPeopleFound")}</p>
+                <MusicEmpty size="inline" icon={UserSearch} title={t("music.empty.noPeopleFound")} description={t("music.description.searchByNameOrEmail")} />
               ) : (
                 <ul className="flex flex-col rounded-lg border p-1" style={{ borderColor: "var(--color-border)" }}>
                   {matches.map((m) => (
@@ -165,6 +166,9 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
 
         {ready ? (
           <>
+            {people.length === 0 && !roster.unavailable && (
+              <MusicEmpty size="inline" icon={Users} title={t("music.empty.notSharedWithAnyoneYet")} description={t("music.description.addPeopleAboveToShare")} testId="share-empty" />
+            )}
             {people.length > 0 && (
               <div className="flex flex-col gap-1">
                 <p className="text-xs font-medium text-[var(--color-text-secondary)]">{t("music.label.peopleWithAccess")}</p>
@@ -186,17 +190,16 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
                 </ul>
               </div>
             )}
-            {roster.unavailable && <p className="text-sm text-[var(--color-text-secondary)]">{t("album.description.memberListUnavailable")}</p>}
+            {/* A role that may not read the roster (403) is by design; any other failure can be asked again. */}
+            {roster.unavailable && (isNotFoundError(roster.error) || !roster.retry
+              ? <p className="text-sm text-[var(--color-text-secondary)]">{t("album.description.memberListUnavailable")}</p>
+              : <ErrorState compact inline icon={Users} cards="rows" title={t("music.error.couldNotLoadPeople")} testId="share-roster-error" error={roster.error} onRetry={roster.retry} retrying={roster.retrying} />)}
           </>
         ) : stored.isError ? (
           // The stored members could not be read: say so, instead of spinning forever.
-          <div className="flex flex-col items-center gap-3 py-4" role="alert" data-testid="share-error">
-            <p className="text-sm text-[var(--color-text-secondary)]">{t("common.error.somethingWentWrong")}</p>
-            <div className="flex gap-2">
-              <button type="button" className={BTN_PRIMARY} onClick={() => void stored.refetch()} disabled={stored.isFetching} data-testid="share-retry">
-                {stored.isFetching && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                {t("common.retry")}
-              </button>
+          <div className="flex flex-col gap-2" data-testid="share-error">
+            <ErrorState compact icon={Users} cards="rows" title={t("music.error.couldNotLoadWhoHasAccess")} error={stored.error} onRetry={() => void stored.refetch()} retrying={stored.isFetching} />
+            <div className="flex justify-end">
               <button type="button" onClick={onClose} className="rounded-lg border px-3 py-1.5 text-sm" style={{ borderColor: "var(--color-border)" }} data-testid="share-close">
                 {t("common.close")}
               </button>

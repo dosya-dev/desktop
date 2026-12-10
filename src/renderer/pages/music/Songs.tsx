@@ -12,6 +12,7 @@ import { Music, Search } from "lucide-react";
 import { SongTable } from "@/components/music/SongTable";
 import { songToItem, songToTrack } from "@/components/music/queue-tracks";
 import { LoadMore, MusicEmpty, PAGE, RowSkeletons } from "@/components/music/ui";
+import { ErrorState } from "@/components/ErrorState";
 import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
 import { useT } from "@/lib/i18n";
 import { getLibrary, type LibrarySong } from "@/lib/music-api";
@@ -90,13 +91,13 @@ export function SongsPage() {
       </header>
 
       {failed ? (
-        <LoadMore hasMore={false} failed loading={false} onClick={() => void query.refetch()} testId="songs-retry" />
+        <ErrorState testId="songs-error" icon={Music} cards="rows" title={t("music.error.couldNotLoadYourSongs")} error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />
       ) : query.isLoading ? (
         <RowSkeletons count={8} />
       ) : items.length === 0 && libraryEmpty ? (
         <MusicEmptyLibrary />
       ) : items.length === 0 ? (
-        <MusicEmpty icon={Music} title={t("music.empty.noSongsFound")} />
+        <MusicEmpty icon={q ? Search : Music} title={t("music.empty.noSongsFound")} description={q ? t("music.description.tryAnotherTitleArtistOrAlbum") : undefined} />
       ) : (
         <>
           <SongTable items={items} currentFileId={currentFileId} numbering="index" onPlay={playFrom} />

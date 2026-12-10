@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, GitCompare } from "lucide-react";
 import { toast } from "sonner";
 import { ipcErrorText, useAutoDir } from "@/lib/bidi-ui";
 import type { SyncConflict } from "@/lib/sync-store";
 import { formatBytes, formatRelative } from "@/lib/format";
 import { formatters, useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
+import { ErrorState } from "@/components/ErrorState";
 import type { MessageKey } from "../../../i18n/keys";
 
 /** Cards per page. A folder can pile up thousands of conflicts, and one card
@@ -32,6 +33,10 @@ export function ConflictList({ pairIds, total }: { pairIds: string[]; total: num
   const [items, setItems] = useState<SyncConflict[]>([]);
   const [confirming, setConfirming] = useState<Resolution | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  // The page we asked for did not come back. Shown in place of the cards: a
+  // bulk bar over nothing reads as "no conflicts" when there are `total`.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const totalPages = Math.max(1, Math.ceil(total / CONFLICTS_PER_PAGE));
   // Resolving the last card on the last page shrinks the list under us; stay
   // on the nearest page that still has cards rather than showing an empty one.
@@ -47,12 +52,14 @@ export function ConflictList({ pairIds, total }: { pairIds: string[]; total: num
     let cancelled = false;
     window.electronAPI
       .listSyncConflicts({ pairIds, offset: start, limit: CONFLICTS_PER_PAGE })
-      .then((res: { conflicts: SyncConflict[] }) => { if (!cancelled) setItems(res.conflicts); })
-      .catch(() => { /* keep the last page on screen; the next tick retries */ });
+      .then((res: { conflicts: SyncConflict[] }) => { if (!cancelled) { setItems(res.conflicts); setLoadFailed(false); } })
+      // The next status tick retries on its own; until then say so, with a
+      // button that does not wait for it.
+      .catch(() => { if (!cancelled) setLoadFailed(true); });
     return () => { cancelled = true; };
     // pairKey stands in for pairIds, whose identity changes every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, start, total]);
+  }, [pairKey, start, total, retryNonce]);
 
   const resolveAll = async (resolution: Resolution) => {
     setBulkBusy(true);
@@ -115,7 +122,17 @@ export function ConflictList({ pairIds, total }: { pairIds: string[]; total: num
         </div>
       )}
 
-      {items.map((c) => (
+      {loadFailed ? (
+        <ErrorState
+          compact
+          inline
+          icon={GitCompare}
+          testId="conflicts-error"
+          title={t("sync.error.weCouldntLoadTheConflicts")}
+          description={t("sync.error.nothingChangesUntilYouChooseWhichCopyToKeep")}
+          onRetry={() => setRetryNonce((n) => n + 1)}
+        />
+      ) : items.map((c) => (
         <ConflictCard key={c.id} conflict={c} />
       ))}
 

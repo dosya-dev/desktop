@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useQuery } from "@tanstack/react-query";
 import {
   FileText,
@@ -82,7 +84,7 @@ export function DashboardPage() {
   const { active } = useWorkspace();
   const navigate = useNavigate();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["dashboard", active?.id],
     queryFn: () =>
       api.get<DashboardData>(
@@ -90,6 +92,16 @@ export function DashboardPage() {
       ),
     enabled: !!active,
   });
+
+  // A failed load is not a load still running: no skeleton forever.
+  if (isError && !data) {
+    return (
+      <div className="space-y-6">
+        <h1 className="text-2xl font-semibold">{t("common.label.dashboard")}</h1>
+        <ErrorState testId="dashboard-error" icon={TrendingUp} title={t("dashboard.error.couldNotLoadDashboard")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
+      </div>
+    );
+  }
 
   if (isLoading || !data) {
     return (
@@ -277,9 +289,14 @@ export function DashboardPage() {
                 ))}
               </div>
             ) : (
-              <p className="py-4 text-center text-sm text-[var(--color-text-muted)]">
-                {t("dashboard.empty.noFilesYet")}
-              </p>
+              <EmptyState
+                size="inline"
+                testId="dashboard-recent-empty"
+                icon={FileText}
+                title={t("dashboard.empty.noFilesYet")}
+                body={t("dashboard.empty.filesYouUploadShowUpHere")}
+                primary={{ label: t("common.action.uploadFiles"), onClick: () => navigate("/upload") }}
+              />
             )}
           </Card>
 
@@ -357,9 +374,13 @@ export function DashboardPage() {
                 ))}
               </div>
             ) : (
-              <p className="py-4 text-center text-sm text-[var(--color-text-muted)]">
-                {t("common.label.noRecentActivity")}
-              </p>
+              <EmptyState
+                size="inline"
+                testId="dashboard-activity-empty"
+                icon={TrendingUp}
+                title={t("common.label.noRecentActivity")}
+                body={t("dashboard.empty.uploadsSharesAndEditsShowUpHere")}
+              />
             )}
           </Card>
 
@@ -393,6 +414,11 @@ function SyncCard() {
   );
   // "Root" on a workspace-root pair in the chosen language; other names as stored.
   const folderName = usePairFolderLabel(pairs);
+  // Primitives, so they do not bring back the per-tick re-render above. An
+  // unreachable engine is not "no sync folders configured".
+  const syncLoading = useSyncStore((s) => s.isLoading);
+  const syncLoadFailed = useSyncStore((s) => s.loadFailed);
+  const syncRefresh = useSyncStore((s) => s.refresh);
 
   return (
     <Card
@@ -406,17 +432,29 @@ function SyncCard() {
         </button>
       }
     >
-      {pairs.length === 0 ? (
-        <div className="flex flex-col items-center py-4">
-          <FolderSync size={24} className="mb-2 text-[var(--color-text-muted)]" />
-          <p className="text-xs text-[var(--color-text-muted)]">{t("dashboard.label.noSyncFoldersConfigured")}</p>
-          <button
-            onClick={() => navigate("/sync")}
-            className="mt-2 text-xs font-medium text-[var(--color-primary-text)] hover:underline"
-          >
-            {t("dashboard.action.setUpSync")}
-          </button>
+      {syncLoadFailed ? (
+        <ErrorState
+          compact
+          inline
+          icon={FolderSync}
+          description={t("dashboard.error.yourFilesAreSafe")}
+          testId="dashboard-sync-error"
+          title={t("sync.error.cantReachSyncRightNow")}
+          onRetry={() => { void syncRefresh().catch(() => {}); }}
+        />
+      ) : syncLoading && pairs.length === 0 ? (
+        <div className="space-y-2" aria-busy="true">
+          {[1, 2].map((i) => <div key={i} className="h-6 animate-pulse rounded bg-[var(--color-bg-tertiary)]" />)}
         </div>
+      ) : pairs.length === 0 ? (
+        <EmptyState
+          size="inline"
+          testId="dashboard-sync-empty"
+          icon={FolderSync}
+          title={t("dashboard.empty.noFoldersSyncingYet")}
+          body={t("dashboard.empty.pickAFolderOnThisComputerToKeepInSync")}
+          primary={{ label: t("dashboard.action.setUpSync"), onClick: () => navigate("/sync") }}
+        />
       ) : (
         <div className="space-y-2">
           {pairs.map((p) => {

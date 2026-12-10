@@ -8,7 +8,8 @@
 // the library refetches behind them, so the grid never shows a photo that is
 // no longer in this view. A write that fails keeps tiles and selection.
 import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Archive, ArchiveRestore, ImagePlus, Loader2, Star, X } from "lucide-react";
+import { Archive, ArchiveRestore, ImagePlus, Images, Loader2, Star, X } from "lucide-react";
+import { ErrorState } from "@/components/ErrorState";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { LibraryGrid } from "@/components/files/LibraryGrid";
@@ -125,11 +126,8 @@ function Feed({ wsId, kind, archived, filter, mode, empty, onTotal }: AlbumFeedP
   return (
     <>
       {failed ? (
-        <div data-album-feed-error role="alert" className="flex flex-col items-center gap-3 py-20 text-center">
-          <p className="m-0 text-sm font-medium">{t("files.error.yourLibraryCouldNotBeLoaded")}</p>
-          <button type="button" onClick={lib.refresh} className="rounded-lg border px-3 py-1.5 text-xs hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>
-            {t("common.action.tryAgain")}
-          </button>
+        <div data-album-feed-error>
+          <ErrorState icon={Images} cards="photos" title={t("files.error.yourLibraryCouldNotBeLoaded")} description={t("album.error.yourPhotosAreStillHereTryAgain")} onRetry={lib.refresh} />
         </div>
       ) : idle ? (
         <div data-album-empty>{empty}</div>

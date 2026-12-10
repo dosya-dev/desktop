@@ -18,7 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ListMusic, Loader2, Pencil, Play, Plus, Share2, Shuffle, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Disc3, ListMusic, Loader2, Pencil, Play, Plus, Share2, Shuffle, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
 import { AddSongsDialog } from "@/components/music/AddSongsDialog";
@@ -31,8 +31,9 @@ import { SongTable, moved, songTitle } from "@/components/music/SongTable";
 import { UpNextPanel } from "@/components/music/UpNextPanel";
 import { listDuration } from "@/components/music/format";
 import { itemToTrack } from "@/components/music/queue-tracks";
-import { BTN_DANGER, BTN_OUTLINE, BTN_PRIMARY, MusicEmpty, PAGE, RowSkeletons, Skeleton } from "@/components/music/ui";
+import { BTN_DANGER, BTN_OUTLINE, MusicEmpty, PAGE, RowSkeletons, Skeleton } from "@/components/music/ui";
 import { isAudio } from "@/lib/file-type";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import { ensureMusicHomeFolder, StaleOrderError, type MusicAccess, type MusicItem, type MusicList } from "@/lib/music-api";
 import { addAlbumSongs } from "@/lib/music-album-upload";
@@ -98,8 +99,12 @@ function ListDetail({ listId, ws }: { listId: string; ws: string }) {
   }, [fetched, pendingOrder]);
   const existing = useMemo(() => new Set(items.map((i) => i.file_id)), [items]);
 
-  if (detail.isError || (detail.isSuccess && !list)) {
-    return <MusicEmpty icon={ListMusic} title={t("music.empty.playlistNotFound")} />;
+  // Gone or not ours: say so, no retry. Anything else is a failed read that can be asked again.
+  if (detail.isError && !detail.data && !isNotFoundError(detail.error)) {
+    return <ErrorState testId="list-error" icon={ListMusic} cards="rows" title={t("music.error.couldNotLoadThisList")} error={detail.error} onRetry={() => { void detail.refetch(); }} retrying={detail.isFetching} />;
+  }
+  if ((detail.isError && !detail.data) || (detail.isSuccess && !list)) {
+    return <MusicEmpty icon={ListMusic} title={t("music.empty.playlistNotFound")} description={t("music.description.listNotFound")} />;
   }
   if (!list) {
     return (
@@ -270,14 +275,15 @@ function ListDetail({ listId, ws }: { listId: string; ws: string }) {
         <div className="flex min-w-0 flex-col gap-4">
           {itemsQuery.isLoading ? (
             <RowSkeletons />
+          ) : itemsQuery.isError && !itemsQuery.data ? (
+            <ErrorState testId="list-songs-error" icon={ListMusic} cards="rows" title={t("music.error.couldNotLoadTheSongs")} error={itemsQuery.error} onRetry={() => { void itemsQuery.refetch(); }} retrying={itemsQuery.isFetching} />
           ) : items.length === 0 && hiddenCount === 0 ? (
-            <MusicEmpty icon={ListMusic} title={isAlbum ? t("music.empty.noSongsInThisAlbum") : t("music.empty.noSongsInThisPlaylist")}>
-              {canAdd && (
-                <button type="button" className={BTN_PRIMARY} onClick={() => setAdding(true)}>
-                  <Plus className="size-4" aria-hidden="true" /> {t("music.action.addSongs")}
-                </button>
-              )}
-            </MusicEmpty>
+            <MusicEmpty
+              icon={isAlbum ? Disc3 : ListMusic}
+              title={isAlbum ? t("music.empty.noSongsInThisAlbum") : t("music.empty.noSongsInThisPlaylist")}
+              description={t("music.description.songsStayInFiles")}
+              primary={canAdd ? { label: t("music.action.addSongs"), icon: Plus, onClick: () => setAdding(true), testId: "list-empty-add" } : undefined}
+            />
           ) : (
             <SongTable
               items={items}

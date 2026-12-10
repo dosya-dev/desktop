@@ -6,6 +6,11 @@ vi.mock("../../lib/api-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api-client")>()),
   apiBase: () => "https://api.example",
 }));
+const fetchConversations = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
+vi.mock("../../lib/support-chat/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/support-chat/api")>()),
+  fetchConversations: () => fetchConversations(),
+}));
 vi.mock("../../lib/support-chat/sounds", () => ({
   playSend: vi.fn(), playReceive: vi.fn(), isMuted: vi.fn(() => false), setMuted: vi.fn(),
 }));
@@ -53,6 +58,21 @@ const userMsg = () => ({
 });
 
 describe("ChatView", () => {
+  it("a failed conversation list shows the error with Try again, not \"No conversations yet\"", async () => {
+    fetchConversations.mockReset();
+    fetchConversations.mockRejectedValueOnce(new Error("network down")).mockResolvedValue([]);
+    await mount();
+    await click(document.querySelector("[aria-label='Conversations']"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(document.querySelector('[data-testid="support-history-error"]')).not.toBeNull();
+    expect(text()).not.toContain("No conversations yet");
+    await click(document.querySelector('[data-testid="support-history-error"] [data-error-retry]'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(fetchConversations).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[data-testid="support-history-error"]')).toBeNull();
+    expect(text()).toContain("No conversations yet");
+  });
+
   it("counts as on screen while mounted and shows the composer for an open conversation", async () => {
     await mount();
     expect(useSupportChat.getState().chatOpen).toBe(true);

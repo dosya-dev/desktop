@@ -10,6 +10,7 @@ import { Disc3 } from "lucide-react";
 import { ListCover } from "@/components/music/ListCover";
 import { listDuration } from "@/components/music/format";
 import { MusicEmpty, PAGE, RowSkeletons, Skeleton, SongGroup } from "@/components/music/ui";
+import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { LibrarySong } from "@/lib/music-api";
 import { useMusicLibraryAll } from "@/lib/use-music";
@@ -28,8 +29,12 @@ function TagAlbum({ albumKey }: { albumKey: string }) {
   const q = useMusicLibraryAll({ view: "songs", album: albumKey });
   const songs = useMemo(() => q.items as LibrarySong[], [q.items]);
 
+  // Gone or not ours: say so, no retry. Anything else is a failed read that can be asked again.
+  if (q.isError && !isNotFoundError(q.error)) {
+    return <ErrorState testId="tag-album-error" icon={Disc3} cards="rows" title={t("music.error.couldNotLoadThisAlbum")} error={q.error} onRetry={q.retry} />;
+  }
   if (q.isError || (q.done && songs.length === 0)) {
-    return <MusicEmpty icon={Disc3} title={t("music.empty.albumNotFound")} />;
+    return <MusicEmpty icon={Disc3} title={t("music.empty.albumNotFound")} description={t("music.description.tagAlbumNotFound")} />;
   }
   if (!q.done) {
     return (

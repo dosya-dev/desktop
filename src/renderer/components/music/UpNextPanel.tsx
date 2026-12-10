@@ -4,10 +4,12 @@
  * the player's queue (shuffled order when shuffle is on). A row jumps the
  * player to that song.
  */
+import { ListOrdered } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { useMusicPlayer } from "@/stores/music-player";
 import { ListCover } from "./ListCover";
 import { songTime } from "./format";
+import { MusicEmpty } from "./ui";
 
 /** How many upcoming songs the panel lists. */
 export const UP_NEXT_MAX = 50;
@@ -27,7 +29,7 @@ export function UpNextPanel() {
     >
       <h2 id="music-up-next" className="text-sm font-semibold">{t("music.label.upNext")}</h2>
       {upcoming.length === 0 ? (
-        <p className="text-sm text-[var(--color-text-secondary)]">{t("music.empty.nothingUpNext")}</p>
+        <MusicEmpty size="compact" icon={ListOrdered} title={t("music.empty.nothingUpNext")} description={t("music.description.playASongAndTheRestOfTheListQueuesHere")} />
       ) : (
         <ol className="-mx-2 flex flex-col">
           {upcoming.map((track, i) => (

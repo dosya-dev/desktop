@@ -27,6 +27,7 @@ import { CalendarDays, Globe, MapPin, Search, SearchX, Sparkles, User, X } from 
 import type { PersonasEngine } from "@dosya-dev/personas-engine";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
 import { BodyError, LoadMore } from "@/components/album/layouts/parts";
+import { EmptyState } from "@/components/EmptyState";
 import { SearchGrid, type SearchGroup } from "@/components/album/SearchGrid";
 import { CONTENT_NOT_ASKED, mergeSearchItems, searchAlbum, type AlbumSearchResult, type SearchContent, type SearchItem } from "@/lib/album-api";
 import { parseAlbumQuery, type ParsedAlbumQuery, type PersonLookup } from "@/lib/album-search-query";
@@ -434,7 +435,7 @@ export function PhotoSearch({ wsId, children }: { wsId: string; children: ReactN
       </div>
     );
   } else if (phase.kind === "error") {
-    body = <BodyError message={t("album.search.error")} onRetry={() => void run(active.raw)} />;
+    body = <BodyError title={t("album.error.weCouldNotSearchRightNow")} message={t("album.error.yourPhotosAreStillHereTryAgain")} onRetry={() => void run(active.raw)} />;
   } else {
     const { places, albums, items, content } = phase.r;
     const groups: SearchGroup[] = [{ key: "search", label: null, files: items }];
@@ -472,10 +473,13 @@ export function PhotoSearch({ wsId, children }: { wsId: string; children: ReactN
           </ResultRow>
         )}
         {items.length === 0 && !hasMore ? (
-          <div data-album-search-empty className="flex flex-col items-center gap-3 py-20 text-center">
-            <SearchX size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-            <p className="m-0 text-sm font-medium" dir="auto">{t("album.search.noResults", { query: active.raw })}</p>
-          </div>
+          <EmptyState
+            data-album-search-empty=""
+            icon={SearchX}
+            cards="photos"
+            title={t("album.search.noResults", { query: active.raw })}
+            body={t("album.empty.tryAnotherWordAPlaceOrAPersonsName")}
+          />
         ) : (
           <div>
             <SearchGrid wsId={wsId} groups={groups} onArchived={onArchived} onChanged={() => void run(active.raw)} />

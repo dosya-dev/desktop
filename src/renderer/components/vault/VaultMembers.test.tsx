@@ -31,7 +31,7 @@ const members = [
 
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
-  useVault.setState({ status: "unlocked", error: null, busy: false, members });
+  useVault.setState({ status: "unlocked", error: null, busy: false, members, membersFailed: false });
   useVault.getState().__setEngine(engine({ listMembers: async () => members }));
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
@@ -50,6 +50,23 @@ const render = async () => {
 const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 
 describe("VaultMembers", () => {
+  it("a failed member list shows the error with Try again, not \"No members yet\"", async () => {
+    let fail = true;
+    const listMembers = vi.fn(async () => { if (fail) throw new Error("network down"); return members; });
+    useVault.setState({ members: [] });
+    useVault.getState().__setEngine(engine({ listMembers }));
+    await act(async () => { await useVault.getState().refreshMembers(); });
+    await render();
+    expect(q("vault-members-error")).not.toBeNull();
+    expect(host.textContent).not.toContain("No members yet");
+    fail = false;
+    await act(async () => { q("vault-members-error")!.querySelector<HTMLButtonElement>("[data-error-retry]")!.click(); });
+    await flush();
+    expect(listMembers).toHaveBeenCalledTimes(2);
+    expect(q("vault-members-error")).toBeNull();
+    expect(q("vault-member-user_b")).not.toBeNull();
+  });
+
   it("marks the signed-in user and offers revoke only for others", async () => {
     await render();
     expect(q("vault-member-user_me")?.textContent).toMatch(/you/);

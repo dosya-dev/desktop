@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Check, Copy, ChevronLeft } from "lucide-react";
+import { ErrorState } from "@/components/ErrorState";
+import { Check, Copy, ChevronLeft, Info } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { aboutRows, detailsText, updateButton, updateHint, type AboutInfo, type SyncSummaryInput, type UpdateState } from "@/lib/about-info";
 import { AcknowledgementsList } from "@/components/AcknowledgementsList";
@@ -43,11 +44,21 @@ export function AboutPage() {
   const [finder, setFinder] = useState<{ available: boolean; enabled: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const [showAck, setShowAck] = useState(false);
+  // The app's own details did not come back: say so, with a retry, instead of
+  // a panel of blank rows.
+  const [infoFailed, setInfoFailed] = useState(false);
+  const loadInfo = useCallback(() => {
+    setInfoFailed(false);
+    return window.electronAPI.getAboutInfo().then(
+      (i) => { setInfo(i); },
+      () => { setInfoFailed(true); },
+    );
+  }, []);
 
   useEffect(() => {
     const api = window.electronAPI;
     let live = true;
-    api.getAboutInfo().then((i) => { if (live) setInfo(i); }).catch(() => {});
+    api.getAboutInfo().then((i) => { if (live) setInfo(i); }).catch(() => { if (live) setInfoFailed(true); });
     api.getUpdateStatus().then((u) => { if (live) setUpdate(u); }).catch(() => {});
     api.getSyncStatus().then((s) => { if (live) setSync(s); }).catch(() => {});
     Promise.resolve(api.fileProvider?.status()).then((f) => { if (live && f) setFinder(f); }).catch(() => {});
@@ -133,6 +144,10 @@ export function AboutPage() {
             </p>
           </div>
         </div>
+
+        {infoFailed && !info && (
+          <ErrorState compact inline className="mt-4" icon={Info} testId="about-error" title={t("about.error.couldNotReadAppDetails")} onRetry={() => { void loadInfo(); }} />
+        )}
 
         <dl className="mt-5 divide-y divide-[var(--color-border)] border-t" style={{ borderColor: "var(--color-border)" }}>
           {rows.map(([k, v, ok]) => (

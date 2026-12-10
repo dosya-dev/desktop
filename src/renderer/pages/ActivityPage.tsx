@@ -8,8 +8,9 @@ import { formatRelative } from "@/lib/format";
 import { actionLabel, actionColor, actionSentenceKey } from "@/lib/activity-labels";
 import { formatters, useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
-import { ErrorPanel } from "@/components/ErrorPanel";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
+import { ChevronLeft, ChevronRight, History } from "lucide-react";
 
 interface Activity {
   id: string;
@@ -94,6 +95,11 @@ export function ActivityPage() {
       </div>
 
       {/* Activity List */}
+      {!isLoading && isError ? (
+        <ErrorState testId="activity-error" icon={History} cards="rows" title={t("activity.error.couldnTLoadActivity")} onRetry={() => { void refetch(); }} />
+      ) : !isLoading && activities.length === 0 ? (
+        <EmptyState testId="activity-empty" icon={History} cards="rows" title={t("activity.empty.noActivityYet")} body={t("activity.empty.uploadsSharesAndChangesInThisWorkspaceShowUpHere")} />
+      ) : (
       <div
         className="overflow-hidden rounded-xl border bg-[var(--color-bg)]"
         style={{ borderColor: "var(--color-border)" }}
@@ -113,12 +119,6 @@ export function ActivityPage() {
                 </div>
               </div>
             ))}
-          </div>
-        ) : isError ? (
-          <ErrorPanel message={t("activity.error.couldnTLoadActivity")} onRetry={() => refetch()} />
-        ) : activities.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[var(--color-text-muted)]">
-            {t("activity.label.noActivityYet")}
           </div>
         ) : (
           activities.map((a, i) => {
@@ -204,6 +204,7 @@ export function ActivityPage() {
           })
         )}
       </div>
+      )}
 
       {/* Pagination */}
       {pagination && pagination.total_pages > 1 && (

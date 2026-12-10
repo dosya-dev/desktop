@@ -11,7 +11,9 @@
 // Comment bodies and names are visitor text: rendered as plain text nodes,
 // never as HTML and never linkified.
 import { useEffect, useMemo, useState } from "react";
-import { Ban, Loader2, Trash2 } from "lucide-react";
+import { Ban, Loader2, MessageSquare, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
 import type { AlbumLink, LinkComment } from "@/lib/album-api";
@@ -87,12 +89,9 @@ export function LinkActivityPanel({ albumId, links, onClose, initialLinkId }: {
             {thread.isLoading ? (
               <Loader2 size={18} className="mx-auto my-6 block animate-spin text-[var(--color-text-muted)]" aria-label={t("common.status.loading")} />
             ) : thread.isError ? (
-              <div className="flex flex-col items-center gap-2 py-6 text-sm">
-                <span className="text-[var(--color-text-secondary)]">{t("files.error.somethingWentWrong")}</span>
-                <button type="button" onClick={() => void thread.refetch()} className={BTN_OUTLINE}>{t("common.action.tryAgain")}</button>
-              </div>
+              <ErrorState compact icon={MessageSquare} cards="rows" title={t("album.error.weCouldNotLoadTheComments")} error={thread.error} onRetry={() => void thread.refetch()} retrying={thread.isFetching} />
             ) : comments.length === 0 ? (
-              <p data-no-comments className="m-0 py-6 text-center text-sm text-[var(--color-text-muted)]">{t("album.links.noComments")}</p>
+              <EmptyState size="compact" data-no-comments="" icon={MessageSquare} cards="rows" title={t("album.links.noComments")} body={t("album.empty.whenVisitorsWriteOnThisLinkItShowsUpHere")} />
             ) : (
               <>
               {thread.hasNextPage && (

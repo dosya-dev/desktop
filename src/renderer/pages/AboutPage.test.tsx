@@ -87,6 +87,33 @@ describe("AboutPage", () => {
     expect(text).toContain("Copy Details");
   });
 
+  it("says the details failed to load, with Try again, instead of blank rows", async () => {
+    const getAboutInfo = vi.fn()
+      .mockRejectedValueOnce(new Error("bridge down"))
+      .mockResolvedValue({ version: "3.0.10", distribution: "direct", platform: "Linux 6.8", arch: "x64", electron: "43.4.0", chrome: "142" });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      getAboutInfo,
+      getUpdateStatus: () => Promise.resolve({ state: "idle" }),
+      getSyncStatus: () => Promise.resolve(null),
+      fileProvider: { status: () => Promise.resolve({ available: false, enabled: false, needsApproval: false }) },
+      onUpdateStatusChanged: () => () => {},
+      onSyncStatusChanged: () => () => {},
+    };
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(<AboutPage />); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="about-error"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Version 3.0.10");
+
+    await act(async () => { container!.querySelector<HTMLButtonElement>("[data-error-retry]")!.click(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(getAboutInfo).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="about-error"]')).toBeNull();
+    expect(container.textContent).toContain("Version 3.0.10");
+  });
+
   it("opens the acknowledgements list from its link", async () => {
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       getAboutInfo: () => Promise.resolve({ version: "3.0.10", distribution: "direct", platform: "Linux 6.8", arch: "x64", electron: "43.4.0", chrome: "142" }),

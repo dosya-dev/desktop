@@ -13,6 +13,8 @@ import { useAlbums } from "@/lib/use-albums";
 import { usePermissions } from "@/lib/use-permissions";
 import { ALBUM_LAYOUTS, layoutOf, type AlbumLayout } from "@/lib/album-layout";
 import type { AlbumSummary } from "@/lib/album-api";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useT } from "@/lib/i18n";
 import type { MessageKey } from "../../../i18n/keys";
 
@@ -186,24 +188,16 @@ export function AlbumsTab() {
         <div className="grid grid-cols-4 gap-x-4 gap-y-5" aria-busy="true">
           {Array.from({ length: 4 }, (_, i) => <div key={i} className="aspect-[4/3] rounded-xl bg-[var(--color-bg-secondary)]" />)}
         </div>
-      ) : albums.isError ? (
-        <p data-albums-error role="alert" className="m-0 py-20 text-center text-sm text-[var(--color-text-secondary)]">{t("common.error.somethingWentWrongOnOurSide")}</p>
+      ) : albums.isError && !albums.data ? (
+        <ErrorState testId="albums-error" icon={Images} cards="photos" title={t("album.error.weCouldNotLoadYourAlbums")} error={albums.error} onRetry={() => { void albums.refetch(); }} retrying={albums.isFetching} />
       ) : shown.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 py-20 text-center">
-          <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-          <p className="m-0 text-sm text-[var(--color-text-secondary)]">{kind ? t("album.empty.noAlbumsOfKind", { kind }) : t("album.empty.noAlbumsYet")}</p>
-          {kind && can("create_folders") && (
-            <button
-              type="button"
-              data-empty-new-album
-              onClick={() => setCreating(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3.5 text-[13.5px] font-semibold text-white hover:bg-[var(--color-primary-hover)]"
-            >
-              <Plus size={14} strokeWidth={2.6} aria-hidden="true" />
-              {t("album.action.newAlbum")}
-            </button>
-          )}
-        </div>
+        <EmptyState
+          icon={Images}
+          cards="photos"
+          title={kind ? t("album.empty.noAlbumsOfKind", { kind }) : t("album.empty.noAlbumsYet")}
+          body={t("album.empty.gatherPhotosFromATripAProjectOrADayIntoOneAlbum")}
+          primary={kind && can("create_folders") ? { label: t("album.action.newAlbum"), icon: Plus, onClick: () => setCreating(true), attrs: { "data-empty-new-album": true } } : undefined}
+        />
       ) : (
         <div className="grid grid-cols-4 gap-x-4 gap-y-5" data-album-grid>
           {shown.map((a) => <AlbumCard key={a.id} album={a} />)}

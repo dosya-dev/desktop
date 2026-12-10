@@ -9,9 +9,10 @@
 // has a name. Neutral wording, no pronouns (R55). The list and the merge are
 // this device's engine (journaled for the user's other devices).
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Users } from "lucide-react";
 import type { PersonasEngine } from "@dosya-dev/personas-engine";
 import { Modal } from "@/components/files/Modal";
+import { EmptyState } from "@/components/EmptyState";
 import { useAutoDir } from "@/lib/bidi-ui";
 import { useT } from "@/lib/i18n";
 import type { PersonaCard } from "@/lib/personas";
@@ -93,7 +94,7 @@ export function MergeDialog({ open, engine, target, onClose, onMerged }: {
         </div>
 
         {options.length === 0 && (
-          <p className="text-sm text-[var(--color-text-secondary)]">{t("personas.description.noOtherPersonasToMerge")}</p>
+          <EmptyState size="inline" icon={Users} title={t("personas.description.noOtherPersonasToMerge")} />
         )}
         {options.length > 0 && (
           <fieldset ref={listRef} className="min-w-0">

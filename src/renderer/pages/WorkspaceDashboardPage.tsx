@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { ErrorPanel } from "@/components/ErrorPanel";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
+import { LayoutGrid } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api-client";
 import { WorkspaceBadge } from "@/components/WorkspaceBadge";
@@ -57,7 +59,7 @@ export function WorkspaceDashboardPage() {
 
   if (isLoading) return <WorkspaceDashboardSkeleton />;
   if (isError || !data?.total) {
-    return <ErrorPanel message={t("workspaces.error.couldnTLoadYourWorkspaceDashboard")} onRetry={() => refetch()} />;
+    return <ErrorState testId="workspace-dashboard-error" icon={LayoutGrid} title={t("workspaces.error.couldnTLoadYourWorkspaceDashboard")} onRetry={() => { void refetch(); }} />;
   }
 
   const { total, sources, owned, shared } = data;
@@ -118,7 +120,7 @@ export function WorkspaceDashboardPage() {
           {/* Workspaces you own */}
           <Card title={t("workspaces.tooltip.workspacesYouOwn")}>
             {owned.length === 0 ? (
-              <p className="py-5 text-center text-xs text-[var(--color-text-muted)]">{t("workspaces.label.youDonTOwnAnyWorkspacesYet")}</p>
+              <EmptyState size="inline" testId="workspaces-owned-empty" icon={LayoutGrid} title={t("workspaces.label.youDonTOwnAnyWorkspacesYet")} body={t("workspaces.empty.workspacesYouCreateShowUpHereWithTheirStorage")} />
             ) : (
               <div>
                 {owned.map((ws, i) => {

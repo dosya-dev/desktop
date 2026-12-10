@@ -4,6 +4,7 @@
 // from apps/web/src/pages/album/archive.tsx.
 import { useState } from "react";
 import { Archive } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { AlbumFeed } from "@/components/album/AlbumFeed";
 import { AlbumChips } from "@/components/album/AlbumChips";
 import { plural, type LibraryKind } from "@/lib/library-request";
@@ -39,10 +40,7 @@ export function ArchiveTab() {
         mode="unarchive"
         onTotal={setTotal}
         empty={
-          <div className="flex flex-col items-center gap-3 py-20 text-center">
-            <Archive size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-            <p className="m-0 text-sm text-[var(--color-text-secondary)]">{t("album.empty.nothingArchivedYet")}</p>
-          </div>
+          <EmptyState icon={Archive} cards="photos" title={t("album.empty.nothingArchivedYet")} body={t("album.empty.photosYouArchiveLeaveYourTimelineAndWaitHere")} />
         }
       />
     </div>

@@ -3,6 +3,7 @@ import { useDialog } from "@/lib/use-dialog";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CopyX, Folder, Loader2, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
 import { autoDir, useAutoDir } from "@/lib/bidi-ui";
 import { api, ApiError } from "@/lib/api-client";
@@ -155,20 +156,21 @@ export function DuplicatesPage() {
           {[1, 2, 3].map((i) => <div key={i} className="h-24 animate-pulse rounded-xl bg-[var(--color-bg-tertiary)]" />)}
         </div>
       ) : query.isError ? (
-        <div className="flex flex-col items-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="dup-error">
-          <p className="text-sm">{t("duplicates.error.couldnTCheckForDuplicates")}</p>
-          <button data-testid="dup-retry" onClick={() => query.refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary-text)]">
-            {t("common.retry")}
-          </button>
-        </div>
+        <EmptyState
+          error
+          testId="dup-error"
+          icon={CopyX}
+          title={t("duplicates.error.couldnTCheckForDuplicates")}
+          body={t("duplicates.error.nothingWasDeletedTryAgainInAMoment")}
+          primary={{ label: t("common.action.tryAgain"), onClick: () => { void query.refetch(); }, testId: "dup-retry" }}
+        />
       ) : groups.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="dup-empty">
-          <CopyX size={36} className="mb-3 text-[var(--color-text-muted)]" />
-          <p className="text-sm font-medium">{t("duplicates.empty.noDuplicates")}</p>
-          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-            {t("duplicates.description.nothingInThisWorkspaceIsStoredTwice")}
-          </p>
-        </div>
+        <EmptyState
+          testId="dup-empty"
+          icon={CopyX}
+          title={t("duplicates.empty.noDuplicates")}
+          body={t("duplicates.description.nothingInThisWorkspaceIsStoredTwice")}
+        />
       ) : (
         <div className="space-y-3">
           {groups.map((g) => (

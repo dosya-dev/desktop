@@ -12,6 +12,8 @@ import { useAddAlbumItems, useAlbums, useCreateAlbum } from "@/lib/use-albums";
 import { usePermissions } from "@/lib/use-permissions";
 import type { AlbumAccess } from "@/lib/album-api";
 import { plural } from "@/lib/library-request";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 
 const CAN_ADD: ReadonlySet<AlbumAccess> = new Set<AlbumAccess>(["owner", "editor", "contributor"]);
@@ -55,7 +57,21 @@ export function AddToAlbumDialog({ fileIds, onClose, onDone }: AddToAlbumDialogP
       <div className="flex flex-col gap-4">
         <h2 id="add-to-album-title" className="m-0 text-lg font-semibold">{t("album.action.addToAlbum")}</h2>
 
-        {targets.length > 0 && (
+        {albums.isLoading ? (
+          <div className="flex justify-center py-4" aria-busy="true"><Loader2 size={16} className="animate-spin text-[var(--color-text-muted)]" aria-hidden="true" /></div>
+        ) : albums.isError && !albums.data ? (
+          <ErrorState compact testId="add-to-album-error" icon={Images} cards="photos" title={t("album.error.weCouldNotLoadYourAlbums")} error={albums.error} onRetry={() => { void albums.refetch(); }} retrying={albums.isFetching} />
+        ) : targets.length === 0 ? (
+          <EmptyState
+            size="compact"
+            data-add-to-album-empty=""
+            icon={Images}
+            cards="photos"
+            title={(albums.data ?? []).length === 0 ? t("album.empty.noAlbumsYet") : t("album.empty.noAlbumsYouCanAddTo")}
+            body={canCreate ? t("album.empty.makeYourFirstOneBelowAndThesePhotosGoStraightIn", { count: fileIds.length }) : undefined}
+            className="!p-0"
+          />
+        ) : (
           <ul className="m-0 -mx-1 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
             {targets.map((a) => (
               <li key={a.id}>

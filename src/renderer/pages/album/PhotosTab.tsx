@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Images, Settings2 } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { AlbumFeed } from "@/components/album/AlbumFeed";
 import { AlbumChips } from "@/components/album/AlbumChips";
 import { PhotoSearch } from "@/components/album/PhotoSearch";
@@ -68,11 +69,12 @@ export function PhotosTab() {
         mode="archive"
         onTotal={setTotal}
         empty={
-          <div className="flex flex-col items-center gap-3 py-20 text-center">
-            <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-            <p className="m-0 text-sm font-medium">{t(copy.emptyTitle)}</p>
-            {(chip === "all" || chip === "videos") && <p className="m-0 max-w-80 text-xs text-[var(--color-text-secondary)]">{t(copy.emptyDescription)}</p>}
-          </div>
+          <EmptyState
+            icon={Images}
+            cards="photos"
+            title={t(copy.emptyTitle)}
+            body={chip === "all" || chip === "videos" ? t(copy.emptyDescription) : undefined}
+          />
         }
       />
     </>

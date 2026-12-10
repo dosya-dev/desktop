@@ -4,6 +4,9 @@
 // archive pane uses for Save. It used to live privately inside FileBrowserPage;
 // it moved here unchanged when a second caller needed it.
 import { useMemo, useRef } from "react";
+import { FolderOpen, Loader2 } from "lucide-react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useResourceBudget } from "@/lib/resource-budget";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { FolderIcon } from "@/components/files/FileIcon";
@@ -23,6 +26,10 @@ export function FolderPickerModal({
   onSelect,
   onConfirm,
   onClose,
+  loading = false,
+  failed = false,
+  error,
+  onRetry,
 }: {
   title: string;
   actionLabel: string;
@@ -33,6 +40,12 @@ export function FolderPickerModal({
   onSelect: (id: string | null) => void;
   onConfirm: () => void;
   onClose: () => void;
+  /** The folder list is still on its way: a spinner, never "No folders yet". */
+  loading?: boolean;
+  /** The folder list did not load: an error with Try again, never "No folders yet". */
+  failed?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
 }) {
   const ownDir = useAutoDir();
   const t = useT();
@@ -121,10 +134,21 @@ export function FolderPickerModal({
             })}
           </div>
 
-          {folders.length === 0 && (
-            <p className="py-4 text-center text-sm text-[var(--color-text-muted)]">
-              {t("common.empty.noFoldersYet")}
-            </p>
+          {loading ? (
+            <div className="flex justify-center py-4" aria-busy="true" data-testid="folder-picker-loading">
+              <Loader2 size={16} className="animate-spin text-[var(--color-text-muted)]" />
+            </div>
+          ) : failed ? (
+            <ErrorState compact testId="folder-picker-error" icon={FolderOpen} cards="files" error={error} onRetry={onRetry} />
+          ) : folders.length === 0 && (
+            <EmptyState
+              size="compact"
+              testId="folder-picker-empty"
+              icon={FolderOpen}
+              cards="files"
+              title={t("common.empty.noFoldersYet")}
+              body={t("files.empty.folderPickerBody")}
+            />
           )}
         </div>
 

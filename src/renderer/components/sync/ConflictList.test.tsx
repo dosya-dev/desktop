@@ -127,4 +127,17 @@ describe("ConflictList", () => {
     await click(button("Resolve all"));
     expect(resolveSyncConflicts).toHaveBeenCalledWith(["p1"], "keep-remote");
   });
+
+  it("a failed first page shows the error state, and Try again re-requests it", async () => {
+    listSyncConflicts.mockRejectedValueOnce(new Error("engine gone"));
+    await render(3);
+    expect(cardNames()).toHaveLength(0);
+    expect(container!.querySelector('[data-testid="conflicts-error"]')).not.toBeNull();
+    expect(container!.textContent).toContain("We couldn't load the conflicts");
+    const calls = listSyncConflicts.mock.calls.length;
+    await click(button("Try again"));
+    expect(listSyncConflicts.mock.calls.length).toBe(calls + 1);
+    expect(container!.querySelector('[data-testid="conflicts-error"]')).toBeNull();
+    expect(cardNames()).toHaveLength(3);
+  });
 });

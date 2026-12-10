@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CheckCheck, X, Settings } from "lucide-react";
+import { Bell, Check, CheckCheck, X, Settings } from "lucide-react";
 import {
   groupByDay, parseActions, isUnread, mapActionPath,
   type NotificationItem,
@@ -137,10 +139,11 @@ export function NotificationBell({ align = "end" }: { align?: "start" | "end" } 
             {list.isLoading && (
               <p className="px-3 py-6 text-center text-sm text-[var(--color-text-secondary)]">{t("common.status.loading")}</p>
             )}
-            {!list.isLoading && items.length === 0 && (
-              <p data-testid="inbox-empty" className="px-3 py-6 text-center text-sm text-[var(--color-text-secondary)]">
-                {t("notifications.description.youReAllCaughtUp")}
-              </p>
+            {list.isError && !list.data && (
+              <ErrorState compact testId="inbox-error" icon={Bell} cards="rows" title={t("notifications.error.couldNotLoadNotifications")} description={t("notifications.error.nothingIsLostTryAgainInAMoment")} error={list.error} onRetry={() => { void list.refetch(); }} retrying={list.isFetching} />
+            )}
+            {!list.isLoading && !(list.isError && !list.data) && items.length === 0 && (
+              <EmptyState size="compact" testId="inbox-empty" icon={Check} cards="rows" title={t("notifications.empty.youAreAllCaughtUp")} body={t("notifications.empty.sharesCommentsAndInvitesShowUpHere")} />
             )}
             {groups.map((g) => (
               <div key={g.label}>

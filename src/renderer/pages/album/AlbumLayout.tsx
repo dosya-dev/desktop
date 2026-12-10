@@ -11,6 +11,7 @@
 import { useEffect, useRef } from "react";
 import { Link, Route, Routes, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Images } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { useT } from "@/lib/i18n";
 import { useWorkspace } from "@/lib/workspace-context";
 import { useAlbumStatus } from "@/lib/use-album-enabled";
@@ -66,10 +67,7 @@ export function AlbumLayout() {
   if (status === "loading") return <div className="p-6" aria-busy="true" data-album-loading />;
   if (status === "off") {
     return (
-      <div className="flex flex-col items-center gap-3 py-24 text-center">
-        <Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-        <p className="text-sm text-[var(--color-text-secondary)]">{t("album.empty.albumIsNotAvailableInThisWorkspace")}</p>
-      </div>
+      <EmptyState icon={Images} cards="photos" title={t("album.empty.albumIsNotAvailableInThisWorkspace")} />
     );
   }
   return (

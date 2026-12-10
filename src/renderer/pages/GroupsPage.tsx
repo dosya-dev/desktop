@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import {
   Layers, Plus, Trash2, Pencil, Check, X, FolderOpen, FileIcon, Loader2,
 } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
 import { autoDir, useAutoDir } from "@/lib/bidi-ui";
 import { api, ApiError } from "@/lib/api-client";
@@ -136,20 +137,22 @@ export function GroupsPage() {
           {[1, 2, 3].map((i) => <div key={i} className="h-24 animate-pulse rounded-xl bg-[var(--color-bg-tertiary)]" />)}
         </div>
       ) : isError ? (
-        <div className="flex flex-col items-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="groups-error">
-          <p className="text-sm">{t("groups.error.couldnTLoadYourGroups")}</p>
-          <button data-testid="groups-retry" onClick={() => refetch()} className="mt-2 text-xs font-medium text-[var(--color-primary-text)]">
-            {t("common.retry")}
-          </button>
-        </div>
+        <EmptyState
+          error
+          testId="groups-error"
+          icon={Layers}
+          title={t("groups.error.couldnTLoadYourGroups")}
+          body={t("groups.error.yourGroupsAndTheirFilesAreSafe")}
+          primary={{ label: t("common.action.tryAgain"), onClick: () => { void refetch(); }, testId: "groups-retry" }}
+        />
       ) : list.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="groups-empty">
-          <Layers size={36} className="mb-3 text-[var(--color-text-muted)]" />
-          <p className="text-sm font-medium">{t("groups.empty.noGroupsYet")}</p>
-          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-            {t("groups.description.groupAnythingYouKeepComingBackToAddItems")}
-          </p>
-        </div>
+        <EmptyState
+          testId="groups-empty"
+          icon={Layers}
+          title={t("groups.empty.noGroupsYet")}
+          body={t("groups.description.groupAnythingYouKeepComingBackToAddItems")}
+          primary={{ label: t("groups.action.newGroup"), icon: Plus, onClick: () => setCreating(true) }}
+        />
       ) : (
         <div className="space-y-3">
           {list.map((g) => (

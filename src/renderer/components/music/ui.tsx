@@ -5,6 +5,8 @@
  */
 import { useMemo, type ReactNode } from "react";
 import { Play, Shuffle, type LucideIcon } from "lucide-react";
+import { EmptyState, type EmptyStateAction, type EmptyStateSize } from "@/components/EmptyState";
+import type { EmptyStateCards } from "@/components/EmptyStateArt";
 import { useT } from "@/lib/i18n";
 import type { LibrarySong } from "@/lib/music-api";
 import { useMusicPlayer } from "@/stores/music-player";
@@ -47,16 +49,38 @@ export function RowSkeletons({ count = 6 }: { count?: number }) {
   );
 }
 
-export function MusicEmpty({ icon: Icon, title, description, children }: { icon: LucideIcon; title: string; description?: string; children?: ReactNode }) {
+/**
+ * Music's empty state: the shared EmptyState (components/EmptyState.tsx) with
+ * list-row cards. `full` for a tab with nothing in it, `compact` for a dialog
+ * or panel, `inline` for one section of a page.
+ */
+export function MusicEmpty({
+  icon, title, description, children, size = "full", primary, secondary, testId, cards = "rows",
+}: {
+  icon: LucideIcon;
+  title: string;
+  description?: string;
+  children?: ReactNode;
+  size?: EmptyStateSize;
+  primary?: EmptyStateAction;
+  secondary?: EmptyStateAction;
+  testId?: string;
+  cards?: EmptyStateCards;
+}) {
   return (
-    <div className="flex flex-col items-center gap-3 px-6 py-14 text-center" data-music-empty>
-      <span className="flex size-12 items-center justify-center rounded-2xl bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]">
-        <Icon className="size-6" aria-hidden="true" />
-      </span>
-      <p className="text-base font-semibold">{title}</p>
-      {description && <p className="max-w-md text-sm text-[var(--color-text-secondary)]">{description}</p>}
+    <EmptyState
+      data-music-empty=""
+      size={size}
+      icon={icon}
+      cards={cards}
+      title={title}
+      body={description}
+      primary={primary}
+      secondary={secondary}
+      testId={testId}
+    >
       {children}
-    </div>
+    </EmptyState>
   );
 }
 

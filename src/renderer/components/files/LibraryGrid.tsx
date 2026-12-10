@@ -22,12 +22,14 @@ import {
   type CSSProperties, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useVirtualizer, defaultRangeExtractor } from "@tanstack/react-virtual";
-import { Image as ImageIcon, Lock, Search, Star, Upload, AlertCircle, RefreshCw, Loader2, Play, FileText } from "lucide-react";
+import { Image as ImageIcon, Lock, Search, Star, Upload, Loader2, Play, FileText } from "lucide-react";
 import {
   tileColumns, buildLibraryRows, rowOffsets, rowIndexAtOffset, stickyHeaderIndex, rowIndexOfFile,
   type LibraryRow,
 } from "@/lib/library-window";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { gridThumbSize } from "@/lib/thumb-size";
 import type { ThumbSize } from "@/lib/file-url";
 import { useResourceBudget } from "@/lib/resource-budget";
@@ -481,12 +483,14 @@ export function LibraryGrid(props: LibraryGridProps) {
 
   if (error && months.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <AlertCircle size={40} className="mb-4 text-[var(--color-danger)] opacity-50" />
-        <p className="mb-1 text-sm font-medium">{t("files.error.couldNotLoadYourPhotos", { kind })}</p>
-        <p className="mb-3 max-w-80 text-xs text-[var(--color-text-muted)]">{error}</p>
-        <button className={btn} style={{ borderColor: "var(--color-border)" }} onClick={onRetry}><RefreshCw size={12} /> {t("common.action.tryAgain")}</button>
-      </div>
+      <ErrorState
+        testId="library-error"
+        icon={EmptyIcon}
+        cards={kind === "documents" ? "files" : "photos"}
+        title={t("files.error.couldNotLoadYourPhotos", { kind })}
+        description={error}
+        onRetry={onRetry}
+      />
     );
   }
 
@@ -500,18 +504,14 @@ export function LibraryGrid(props: LibraryGridProps) {
 
   if (months.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        {search ? <Search size={40} className="mb-4 text-[var(--color-text-muted)] opacity-40" /> : <EmptyIcon size={40} className="mb-4 text-[var(--color-text-muted)] opacity-40" />}
-        <p className="mb-1 text-sm font-medium">{search ? t("files.description.noPhotosMatchSearch", { kind, search }) : t(copy.emptyTitle)}</p>
-        <p className="mb-4 max-w-80 text-xs text-[var(--color-text-muted)]">
-          {search ? t("files.description.tryADifferentNameOrClearTheSearchTo", { kind }) : t(copy.emptyDescription)}
-        </p>
-        {!search && (
-          <button className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-1.5 text-xs text-[var(--color-primary-fg)]" onClick={onUploadClick}>
-            <Upload size={12} /> {t("files.action.uploadPhotos", { kind })}
-          </button>
-        )}
-      </div>
+      <EmptyState
+        testId="library-empty"
+        icon={search ? Search : EmptyIcon}
+        cards={kind === "documents" ? "files" : "photos"}
+        title={search ? t("files.description.noPhotosMatchSearch", { kind, search }) : t(copy.emptyTitle)}
+        body={search ? t("files.description.tryADifferentNameOrClearTheSearchTo", { kind }) : t(copy.emptyDescription)}
+        primary={search ? undefined : { label: t("files.action.uploadPhotos", { kind }), icon: Upload, onClick: onUploadClick }}
+      />
     );
   }
 

@@ -8,6 +8,8 @@
 // Ported in spirit from apps/web/src/pages/album/places.tsx.
 import { Link } from "react-router-dom";
 import { MapPin } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 import { FilePreviewImage } from "@/components/files/FilePreviewImage";
 import { TripMiniMap } from "@/components/album/TripMiniMap";
 import { usePlaceTrips } from "@/lib/use-albums";
@@ -86,20 +88,18 @@ export function PlacesTab() {
     );
   } else if (trips.error) {
     body = (
-      <div role="alert" className="flex flex-col items-center gap-3 py-20 text-center">
-        <p className="m-0 text-sm font-medium">{t("files.error.somethingWentWrong")}</p>
-        <button type="button" onClick={() => void trips.refetch()} className="rounded-lg border px-3 py-1.5 text-xs hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>
-          {t("common.action.tryAgain")}
-        </button>
-      </div>
+      <ErrorState
+        icon={MapPin}
+        cards="photos"
+        title={t("album.error.weCouldNotLoadYourTrips")}
+        description={t("album.error.yourPhotosAreStillHereTryAgain")}
+        onRetry={() => void trips.refetch()}
+        retrying={trips.isFetching}
+      />
     );
   } else if (list.length === 0) {
     body = (
-      <div data-album-empty className="flex flex-col items-center gap-2 py-20 text-center">
-        <MapPin size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />
-        <p className="m-0 text-sm font-medium">{t("album.empty.noTripsYet")}</p>
-        <p className="m-0 max-w-80 text-[13px] text-[var(--color-text-secondary)]">{t("album.empty.photosWithALocationShowUpHere")}</p>
-      </div>
+      <EmptyState data-album-empty="" icon={MapPin} cards="photos" title={t("album.empty.noTripsYet")} body={t("album.empty.photosWithALocationShowUpHere")} />
     );
   } else {
     body = (

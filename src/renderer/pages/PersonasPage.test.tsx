@@ -176,7 +176,8 @@ describe('/personas', () => {
   it('says so with a retry when the engine cannot answer', async () => {
     fakeHost.set({ status: null, error: new Error('offline') });
     await mount();
-    expect(text()).toContain('Personas could not be loaded.');
+    expect(text()).toContain("We couldn't load Personas");
+    expect(container!.querySelector('[data-testid="personas-error"] [data-empty-badge]')).not.toBeNull();
     await act(async () => { [...container!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again')!.click(); });
     expect(fakeHost.refresh).toHaveBeenCalled();
   });

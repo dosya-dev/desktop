@@ -403,7 +403,7 @@ describe("PhotoSearch", () => {
     await mount();
     await type("beach");
     await settle();
-    expect($("[data-album-body-error]")?.textContent).toContain("We couldn't search right now. Try again.");
+    expect($("[data-album-body-error]")?.textContent).toContain("We couldn't search right now");
     await click([...document.querySelectorAll("[data-album-body-error] button")][0]);
     expect(tile("f1")).not.toBeNull();
   });
@@ -412,7 +412,7 @@ describe("PhotoSearch", () => {
     await mount();
     await type("zebra");
     await settle();
-    expect($("[data-album-search-empty]")?.textContent).toBe("No photos match “zebra”");
+    expect($("[data-album-search-empty] h2")?.textContent).toBe("No photos match “zebra”");
   });
 
   it("clearing returns to the feed and drops the query from the route", async () => {

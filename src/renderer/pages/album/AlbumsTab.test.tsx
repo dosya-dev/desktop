@@ -155,8 +155,15 @@ describe("tabs, Made for you, former members, errors", () => {
   it("shows an error, not 'No albums yet', when the list fails", async () => {
     api.listAlbums.mockRejectedValue(new Error("boom"));
     await mount();
-    expect($("[data-albums-error]")).not.toBeNull();
+    expect($('[data-testid="albums-error"]')).not.toBeNull();
     expect(container!.textContent).not.toContain("No albums yet");
+    // Try again asks again, and a list that comes back replaces the error.
+    api.listAlbums.mockResolvedValue([mk("a1", "Family")]);
+    const before = api.listAlbums.mock.calls.length;
+    await click($("[data-error-retry]"));
+    expect(api.listAlbums.mock.calls.length).toBe(before + 1);
+    expect($('[data-testid="albums-error"]')).toBeNull();
+    expect(cards()).toEqual(["a1"]);
   });
 });
 

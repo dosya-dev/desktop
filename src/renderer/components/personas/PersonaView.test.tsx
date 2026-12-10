@@ -91,6 +91,29 @@ const click = async (el: Element | null | undefined) => { expect(el).toBeTruthy(
 const escape = async () => { await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await flush(); };
 
 describe('PersonaView', () => {
+  it('a photo listing that cannot be read shows the error state, not "No photos to show", and Try again reads again', async () => {
+    const real = fakeHost.rows;
+    let fail = true;
+    // personasPhotoRows resolves with whatever `rows` is: a rejected promise there is a failed read.
+    Object.defineProperty(fakeHost, 'rows', {
+      configurable: true,
+      get: () => (fail ? Promise.reject(new Error('listing failed')) : real),
+      set: () => {},
+    });
+    try {
+      await mount();
+      expect(container!.querySelector('[data-testid="persona-photos-error"]')).toBeTruthy();
+      expect(text()).not.toContain('No photos to show');
+      fail = false;
+      await click(container!.querySelector('[data-testid="persona-photos-error"] [data-error-retry]'));
+      expect(container!.querySelector('[data-testid="persona-photos-error"]')).toBeNull();
+      expect([...container!.querySelectorAll('section h2')].map((h) => h.textContent)).toEqual(['October 2026 · 2', 'September 2026 · 1']);
+    } finally {
+      delete (fakeHost as { rows?: unknown }).rows;
+      fakeHost.rows = real;
+    }
+  });
+
   it('shows the name, rename, Change cover, Merge with…, Remove person and the photos by month', async () => {
     await mount();
     expect(container!.querySelector('h1')!.textContent).toBe('Emma');

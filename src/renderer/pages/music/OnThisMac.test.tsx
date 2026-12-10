@@ -67,6 +67,19 @@ const qa = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
 const click = async (el: Element | null) => { expect(el).not.toBeNull(); await act(async () => { (el as HTMLElement).click(); }); await flush(); };
 
 describe("On this Mac", () => {
+  it("a kept-songs index that cannot be read shows the error state, not 'Nothing kept', and Try again reads again", async () => {
+    let fail = true;
+    const read = vi.fn(async () => { if (fail) throw new Error("disk"); return songs; });
+    (window as unknown as { electronAPI: unknown }).electronAPI = { musicKeptSongs: read, musicClear };
+    await render();
+    expect(q('[data-testid="offline-error"]')).not.toBeNull();
+    expect(container!.textContent).not.toContain("Nothing kept");
+    fail = false;
+    await click(q("[data-error-retry]"));
+    expect(q('[data-testid="offline-error"]')).toBeNull();
+    expect(qa("[data-song-row]").map((r) => r.dataset.songRow)).toEqual(["a", "b"]);
+  });
+
   it("lists the open workspace's kept songs and plays them", async () => {
     await render();
     expect(qa("[data-song-row]").map((r) => r.dataset.songRow)).toEqual(["a", "b"]);

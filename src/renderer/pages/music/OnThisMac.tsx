@@ -14,6 +14,7 @@ import { Modal } from "@/components/files/Modal";
 import { SongTable } from "@/components/music/SongTable";
 import { BTN_DANGER, BTN_OUTLINE, MusicEmpty, PAGE, RowSkeletons } from "@/components/music/ui";
 import { formatBytes } from "@/lib/format";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { MusicItem } from "@/lib/music-api";
 import { clearKept, keptSongs, onKeptChange, type KeptSong } from "@/lib/music-keep";
@@ -49,13 +50,18 @@ export function OnThisMacPage() {
   const t = useT();
   const ws = useWorkspace().active?.id ?? "";
   const [all, setAll] = useState<KeptSong[] | null>(null);
+  // The kept-songs index could not be read: not the same as nothing kept.
+  const [failed, setFailed] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const currentFileId = useMusicPlayer((s) => s.queue[s.index]?.fileId ?? null);
 
   const load = useCallback(() => {
     let live = true;
-    keptSongs().then((songs) => { if (live) setAll(songs); }, () => { if (live) setAll([]); });
+    keptSongs().then(
+      (songs) => { if (live) { setAll(songs); setFailed(false); } },
+      () => { if (live) setFailed(true); },
+    );
     return () => { live = false; };
   }, []);
   useEffect(() => {
@@ -112,7 +118,9 @@ export function OnThisMacPage() {
         )}
       </header>
 
-      {all === null ? (
+      {failed ? (
+        <ErrorState testId="offline-error" icon={Laptop} cards="rows" title={t("music.error.couldNotReadTheSongsKeptOnThisMac")} description={t("music.error.keptSongsAreStillOnThisMac")} onRetry={() => { load(); }} />
+      ) : all === null ? (
         <RowSkeletons />
       ) : songs.length === 0 ? (
         <MusicEmpty icon={Laptop} title={t("music.empty.nothingKeptOnThisMac")} description={t("music.description.turnOnKeepToListenWithoutAConnection")} />

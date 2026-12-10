@@ -8,7 +8,8 @@
 import { useMemo } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowLeft, Images, MapPin } from "lucide-react";
+import { ArrowLeft, Images, MapPin, type LucideIcon } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { BodyError, LoadMore } from "@/components/album/layouts/parts";
 import { SearchGrid, type SearchGroup } from "@/components/album/SearchGrid";
 import { isAlbumSearchOff, mergeSearchItems, searchAlbumPlace, type SearchItem } from "@/lib/album-api";
@@ -78,11 +79,8 @@ function Place({ wsId, placeKey }: { wsId: string; placeKey: string }) {
       <ArrowLeft size={16} className="rtl:-scale-x-100" aria-hidden="true" /> {t("common.heading.photos")}
     </Link>
   );
-  const stateBlock = (icon: React.ReactNode, text: string) => (
-    <div data-album-empty className="flex flex-col items-center gap-3 py-20 text-center">
-      {icon}
-      <p className="m-0 text-sm font-medium" dir="auto">{text}</p>
-    </div>
+  const stateBlock = (icon: LucideIcon, text: string) => (
+    <EmptyState data-album-empty="" icon={icon} cards="photos" title={text} />
   );
 
   let body;
@@ -97,9 +95,9 @@ function Place({ wsId, placeKey }: { wsId: string; placeKey: string }) {
     );
   } else if (isAlbumSearchOff(q.error)) {
     // Album or its search switched off (or a deep link into a workspace without it): not a retry.
-    body = stateBlock(<Images size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />, t("album.empty.albumIsNotAvailableInThisWorkspace"));
+    body = stateBlock(Images, t("album.empty.albumIsNotAvailableInThisWorkspace"));
   } else if (q.error && items.length === 0) {
-    body = <BodyError message={t("album.search.error")} onRetry={() => void q.refetch()} />;
+    body = <BodyError title={t("album.error.weCouldNotSearchRightNow")} message={t("album.error.yourPhotosAreStillHereTryAgain")} onRetry={() => void q.refetch()} />;
   } else {
     body = (
       <>
@@ -110,7 +108,7 @@ function Place({ wsId, placeKey }: { wsId: string; placeKey: string }) {
           </header>
         )}
         {items.length === 0 ? (
-          stateBlock(<MapPin size={32} className="text-[var(--color-text-muted)]" aria-hidden="true" />, t("album.search.noResults", { query: place?.name ?? "" }))
+          stateBlock(MapPin, t("album.search.noResults", { query: place?.name ?? "" }))
         ) : (
           <div>
             <SearchGrid wsId={wsId} groups={groups} onChanged={() => void q.refetch()} />

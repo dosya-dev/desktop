@@ -125,6 +125,12 @@ interface VaultState {
   uploading: { name: string; index: number; total: number } | null;
   /** The currently-open workspace's members. In-memory only - cleared on lock, never persisted. */
   members: WorkspaceMember[];
+  /** The last members refresh failed: the members dialog shows an error with a retry, not "No members yet". */
+  membersFailed: boolean;
+  /** The last Space list check failed: the Space menu offers a retry instead of "No Spaces yet". */
+  spacesFailed: boolean;
+  /** The last folder listing failed: the browser offers a retry instead of "No files yet". */
+  folderFailed: boolean;
   busy: boolean;
   /** The recovery key, shown ONCE right after setup. Never persisted. */
   recoveryKeyOnce: string | null;
@@ -300,6 +306,9 @@ export const useVault = create<VaultState>()(
       loadingFolder: false,
       uploading: null,
       members: [],
+      membersFailed: false,
+      spacesFailed: false,
+      folderFailed: false,
       busy: false,
       recoveryKeyOnce: null,
       sink: ipcSink,
@@ -462,7 +471,7 @@ export const useVault = create<VaultState>()(
           // refreshMyWorkspaces should still open as TOFU, not founder.
           const known = get().workspaces.find((w) => w.id === id);
           await get().engine.openWorkspace(id, known?.selfFounded ?? false);
-          set({ activeWorkspaceId: id, members: [], busy: false });
+          set({ activeWorkspaceId: id, members: [], membersFailed: false, busy: false });
           void get().reconcileWorkspaceName(id);
         } catch (e) {
           set({ busy: false, error: errorMessage(e, "vault.error.couldNotOpenSpace") });
@@ -561,12 +570,12 @@ export const useVault = create<VaultState>()(
                 selfFounded: false,
                 stub: true,
               }));
-            return discovered.length > 0 ? { workspaces: [...s.workspaces, ...discovered] } : {};
+            return discovered.length > 0 ? { workspaces: [...s.workspaces, ...discovered], spacesFailed: false } : { spacesFailed: false };
           });
           // The list is already on screen; the labels arrive behind it.
           void get().resolveSpaceNames();
         } catch (e) {
-          set({ error: errorMessage(e, "vault.error.couldNotCheckForSharedSpaces") });
+          set({ spacesFailed: true, error: errorMessage(e, "vault.error.couldNotCheckForSharedSpaces") });
         }
       },
 
@@ -586,12 +595,12 @@ export const useVault = create<VaultState>()(
         // Re-listing the folder already on screen (after an upload, say)
         // keeps its entries visible; only a different listing starts empty.
         if (key !== get().entriesKey) set({ entries: [], entriesKey: null });
-        set({ busy: true, loadingFolder: true, error: null });
+        set({ busy: true, loadingFolder: true, error: null, folderFailed: false });
         try {
           const entries = await get().engine.listFolder(folderId);
           set({ entries, entriesKey: key, busy: false, loadingFolder: false });
         } catch (e) {
-          set({ busy: false, loadingFolder: false, error: errorMessage(e, "vault.error.couldNotLoadFolder") });
+          set({ busy: false, loadingFolder: false, folderFailed: true, error: errorMessage(e, "vault.error.couldNotLoadFolder") });
         }
       },
 
@@ -680,9 +689,9 @@ export const useVault = create<VaultState>()(
         set({ busy: true, error: null });
         try {
           const members = await get().engine.listMembers();
-          set({ members, busy: false });
+          set({ members, membersFailed: false, busy: false });
         } catch (e) {
-          set({ busy: false, error: errorMessage(e, "vault.error.couldNotLoadMembers") });
+          set({ busy: false, membersFailed: true, error: errorMessage(e, "vault.error.couldNotLoadMembers") });
         }
       },
 

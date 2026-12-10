@@ -1,4 +1,6 @@
 import { useState, useId } from "react";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -106,7 +108,7 @@ export function FileRequestsPage() {
   const [maxFiles, setMaxFiles] = useState("");
   const [expiryDays, setExpiryDays] = useState("7");
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["file-requests", active?.id],
     queryFn: () =>
       api.get<{ ok: boolean; requests: FileRequest[] }>(
@@ -173,12 +175,16 @@ export function FileRequestsPage() {
 
       {isLoading ? (
         <div className="space-y-3">{[1, 2, 3].map(i => <div key={i} className="h-20 animate-pulse rounded-xl bg-[var(--color-bg-tertiary)]" />)}</div>
+      ) : isError && !data ? (
+        <ErrorState testId="requests-error" icon={FileUp} title={t("file-requests.error.couldNotLoadRequests")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
       ) : requests.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border py-16" style={{ borderColor: "var(--color-border)" }} data-testid="requests-empty">
-          <FileUp size={36} className="mb-3 text-[var(--color-text-muted)]" />
-          <p className="text-sm font-medium">{t("file-requests.empty.noFileRequestsYet")}</p>
-          <p className="mt-1 text-xs text-[var(--color-text-muted)]">{t("file-requests.description.createARequestToReceiveFilesFromAnyone")}</p>
-        </div>
+        <EmptyState
+          testId="requests-empty"
+          icon={FileUp}
+          title={t("file-requests.empty.noFileRequestsYet")}
+          body={t("file-requests.empty.sendALinkAndAnyoneCanUploadToYou")}
+          primary={{ label: t("file-requests.action.newRequest"), icon: Plus, onClick: () => setShowCreate(true) }}
+        />
       ) : (
         // One bordered card of rows, matching apps/web's file requests list.
         // Previously each request was its own floating card, which at three or
@@ -450,10 +456,10 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
           </p>
           {uploadsQ.isLoading ? (
             <Loader2 size={14} className="animate-spin text-[var(--color-text-muted)]" />
+          ) : uploadsQ.isError && !uploadsQ.data ? (
+            <ErrorState compact inline icon={FileUp} testId="request-uploads-error" title={t("file-requests.error.couldNotLoadUploads")} error={uploadsQ.error} onRetry={() => { void uploadsQ.refetch(); }} retrying={uploadsQ.isFetching} />
           ) : uploads.length === 0 ? (
-            <p data-testid="request-uploads-empty" className="text-xs text-[var(--color-text-muted)]">
-              {t("file-requests.empty.nothingUploadedYet")}
-            </p>
+            <EmptyState size="inline" testId="request-uploads-empty" icon={FileUp} title={t("file-requests.empty.noUploadsYet")} body={t("file-requests.empty.filesSentToThisLinkShowUpHere")} />
           ) : (
             <div className="space-y-2">
               {uploads.map((u) => (
@@ -483,10 +489,13 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
               </button>
             )}
           </div>
-          {recipients.length === 0 ? (
-            <p data-testid="request-recipients-empty" className="text-xs text-[var(--color-text-muted)]">
-              {t("file-requests.description.nobodyInvitedTheLinkWorksOnItsOwn")}
-            </p>
+          {recipientsQ.isLoading ? (
+            <Loader2 size={14} className="animate-spin text-[var(--color-text-muted)]" />
+          ) : recipientsQ.isError && !recipientsQ.data ? (
+            // "Nobody invited" would be a guess: the invitations may be there.
+            <ErrorState compact inline icon={Mail} testId="request-recipients-error" title={t("file-requests.error.couldNotLoadRecipients")} error={recipientsQ.error} onRetry={() => { void recipientsQ.refetch(); }} retrying={recipientsQ.isFetching} />
+          ) : recipients.length === 0 ? (
+            <EmptyState size="inline" testId="request-recipients-empty" icon={Mail} title={t("file-requests.empty.nobodyInvited")} body={t("file-requests.empty.theLinkWorksOnItsOwn")} />
           ) : (
             <div className="space-y-2">
               {recipients.map((r) => (

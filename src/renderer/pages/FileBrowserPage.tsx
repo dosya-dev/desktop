@@ -35,6 +35,7 @@ import {
   ZoomIn,
   ZoomOut,
   Flag,
+  FolderPlus,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api-client";
 import { isUploadCancelled, uploadFileInParts } from "@/lib/upload-in-parts";
@@ -43,6 +44,8 @@ import {
   purgeTrashedFolder, purgeSummary, bulkPurgeSummary,
   type PurgeResponse, type PurgeMessage, type UnfinishedFolder,
 } from "@/lib/folder-purge";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
 import { checkBatchFitsQuota } from "@dosya-dev/shared";
 import { folderPathError, nameError, uploadFileError, rejectionsSummary } from "@/lib/policy-error";
 import { fetchUploadLimits } from "@/lib/upload-limits";
@@ -404,7 +407,7 @@ export function FileBrowserPage() {
   const crumbsByKeyboard = useRef(false);
   const columnsByKeyboard = useRef(false);
 
-  const { data, isLoading, isPlaceholderData: listingIsPlaceholder } = useQuery({
+  const { data, isLoading, isPlaceholderData: listingIsPlaceholder, isError: listingFailed, error: listingError, refetch: refetchListing, isFetching: listingFetching } = useQuery({
     queryKey: ["files", active?.id, folderId, filter, sort, search, page, showDeleted, showHidden],
     queryFn: () => {
       const params = new URLSearchParams({
@@ -661,7 +664,7 @@ export function FileBrowserPage() {
   });
 
   // Folder tree for picker modal
-  const { data: folderTreeData } = useQuery({
+  const { data: folderTreeData, isLoading: folderTreeLoading, isError: folderTreeFailed, error: folderTreeError, refetch: refetchFolderTree } = useQuery({
     queryKey: ["folders-tree", active?.id],
     queryFn: () =>
       api.get<{ ok: boolean; folders: { id: string; name: string; parent_id: string | null; file_count: number }[] }>(
@@ -1921,6 +1924,40 @@ export function FileBrowserPage() {
   const ctxFile = contextMenu?.item.kind === "file" ? allFiles.find((f) => f.id === contextMenu.item.id) : undefined;
   const ctxFolder = contextMenu?.item.kind === "folder" ? allFolders.find((f) => f.id === contextMenu.item.id) : undefined;
 
+  // The empty listing: the trash, a search with no hits, the Favourites and
+  // Shared views, the Hidden view, or an empty folder (with Upload files and
+  // New folder when the member may use them here).
+  const canUploadHere = !showDeleted && !showHidden && can("upload_files");
+  const canFolderHere = canCreateHere && can("create_folders");
+  const listingEmpty = showDeleted ? (
+    <EmptyState testId="files-empty" icon={Trash2} cards="files" title={t("files.empty.trashIsEmpty")} body={t("files.empty.trashBody")} />
+  ) : search ? (
+    <EmptyState
+      testId="files-empty"
+      icon={Search}
+      cards="files"
+      title={t("files.label.noFilesMatchYourSearch")}
+      body={t("files.empty.searchBody")}
+      primary={{ label: t("files.action.clearSearch"), onClick: () => { setSearchInput(""); commitSearch(""); } }}
+    />
+  ) : activeFilter === "favourites" ? (
+    <EmptyState testId="files-empty" icon={Star} cards="files" title={t("files.empty.noFavouritesYet")} body={t("files.empty.favouritesBody")} />
+  ) : activeFilter === "shared" ? (
+    <EmptyState testId="files-empty" icon={Share2} cards="files" title={t("files.label.noSharedFilesHereYet")} body={t("files.empty.sharedBody")} />
+  ) : showHidden ? (
+    <EmptyState testId="files-empty" icon={EyeOff} cards="files" title={t("files.empty.thisFolderIsEmpty")} />
+  ) : (
+    <EmptyState
+      testId="files-empty"
+      icon={FolderPlus}
+      cards="files"
+      title={folderId ? t("files.empty.thisFolderIsEmpty") : t("files.empty.addYourFirstFiles")}
+      body={canUploadHere ? t("files.empty.folderBody") : undefined}
+      primary={canUploadHere ? { label: t("common.action.uploadFiles"), icon: Upload, onClick: () => navigate("/upload"), testId: "files-empty-upload" } : undefined}
+      secondary={canFolderHere ? { label: t("common.action.newFolder"), icon: FolderPlus, onClick: () => setShowCreateFolder(true), testId: "files-empty-new-folder" } : undefined}
+    />
+  );
+
   return (
     <div
       className="relative flex h-full flex-col"
@@ -2460,6 +2497,15 @@ export function FileBrowserPage() {
             <div key={i} className="h-12 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />
           ))}
         </div>
+      ) : listingFailed && !data ? (
+        // A failed listing is never an empty folder: the folder may be full.
+        <ErrorState
+          testId="files-listing-error"
+          title={t("files.error.couldNotLoadFiles")}
+          error={listingError}
+          onRetry={() => { void refetchListing(); }}
+          retrying={listingFetching}
+        />
       ) : viewMode === "table" ? (
         <div ref={setListScroller} className="flex-1 overflow-auto" onContextMenu={openBlankMenu}>
           <table
@@ -2694,11 +2740,8 @@ export function FileBrowserPage() {
               {tableWin.padBottom > 0 && <tr aria-hidden="true" style={{ height: tableWin.padBottom }} />}
               {folders.length === 0 && files.length === 0 && (
                 <tr>
-                  <td colSpan={visibleCols.length + 2} className="py-16 text-center text-sm text-[var(--color-text-muted)]">
-                    {showDeleted ? t("files.empty.trashIsEmpty")
-                      : search ? t("files.label.noFilesMatchYourSearch")
-                      : activeFilter === "favourites" ? t("files.label.noFavouritesYetStarAFileToCollectIt")
-                      : t("files.empty.thisFolderIsEmpty")}
+                  <td colSpan={visibleCols.length + 2} className="p-0 text-start font-normal">
+                    {listingEmpty}
                   </td>
                 </tr>
               )}
@@ -2773,12 +2816,7 @@ export function FileBrowserPage() {
             </>
           )}
           {folders.length === 0 && files.length === 0 && (
-            <div className="py-16 text-center text-sm text-[var(--color-text-muted)]">
-              {showDeleted ? t("files.empty.trashIsEmpty")
-                : search ? t("files.label.noFilesMatchYourSearch")
-                : activeFilter === "favourites" ? t("files.label.noFavouritesYetStarAFileToCollectIt")
-                : t("files.empty.thisFolderIsEmpty")}
-            </div>
+            listingEmpty
           )}
         </div>
       )}
@@ -3307,6 +3345,10 @@ export function FileBrowserPage() {
           }
           actionLabel={copyTarget ? t("files.action.copyHere") : t("files.action.moveHere")}
           folders={folderTreeData?.folders ?? []}
+          loading={folderTreeLoading}
+          failed={folderTreeFailed && !folderTreeData}
+          error={folderTreeError}
+          onRetry={() => { void refetchFolderTree(); }}
           selectedId={pickerFolder}
           excludeId={moveTarget?.kind === "folder" ? moveTarget.id : undefined}
           isPending={moveMut.isPending || copyMut.isPending}

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useId } from "react";
+import { ErrorState } from "@/components/ErrorState";
 import { useDialog } from "@/lib/use-dialog";
 import { useLocation } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -112,11 +113,15 @@ export function SettingsPage() {
   // page rendered with blank fields, and the icon uploader's `hasImage` was
   // permanently false, which is why a successful icon upload still showed the
   // initials instead of the new image.
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["settings", active?.id],
     queryFn: () => api.get<SettingsResponse>(`/api/workspaces/${active?.id}`),
     enabled: !!active,
   });
+  // The workspace's own settings did not load: the forms that edit them are
+  // withheld (blank fields would invite saving blanks over real values). The
+  // device-side and link-out tabs do not read them and stay usable.
+  const formBlocked = isError && !data;
 
   // Local form state
   const [wsName, setWsName] = useState("");
@@ -236,7 +241,10 @@ export function SettingsPage() {
 
       {/* Content */}
       <div className="flex-1">
-        {tab === "general" && (
+        {formBlocked && (tab === "general" || tab === "limits" || tab === "security") && (
+          <ErrorState testId="settings-error" error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
+        )}
+        {tab === "general" && !formBlocked && (
           <Section title={t("settings.tooltip.workspaceInfo")}>
             <div className="space-y-5">
               {/* Workspace icon/photo */}
@@ -283,7 +291,7 @@ export function SettingsPage() {
           </div>
         )}
 
-        {tab === "limits" && (
+        {tab === "limits" && !formBlocked && (
           <Section title={t("settings.label.hardLimits")}>
             <div className="space-y-4 max-w-sm">
               <p className="text-xs text-[var(--color-text-muted)]">
@@ -327,7 +335,7 @@ export function SettingsPage() {
           </Section>
         )}
 
-        {tab === "security" && (
+        {tab === "security" && !formBlocked && (
           <Section title={t("settings.label.security")}>
             <div className="space-y-4 max-w-sm">
               <Toggle

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useId } from "react";
+import { ErrorState } from "@/components/ErrorState";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -7,6 +8,7 @@ import {
   Key,
   Monitor,
   Bell,
+  MonitorSmartphone,
   Trash2,
   Pencil,
   Copy,
@@ -925,7 +927,7 @@ function SessionsSection() {
   const t = useT();
   const queryClient = useQueryClient();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["sessions"],
     queryFn: () => api.get<{ ok: boolean; sessions: { id: string; device: string; kind: string; browser: string; meta: string; is_current: boolean; created_at: number }[] }>("/api/me/sessions"),
   });
@@ -961,6 +963,8 @@ function SessionsSection() {
 
       {isLoading ? (
         <div className="space-y-2">{[1,2,3].map(i => <div key={i} className="h-16 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />)}</div>
+      ) : isError && !data ? (
+        <ErrorState compact inline icon={MonitorSmartphone} testId="sessions-error" title={t("profile.error.couldNotLoadYourSessions")} description={t("profile.error.yourDevicesStaySignedIn")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
       ) : (
         <div className="space-y-2">
           {sessions.map((s) => (
@@ -1030,10 +1034,11 @@ function NotificationsSection() {
   const [groups, setGroups] = useState<NotifGroup[]>([]);
   const loaded = useRef(false);
 
-  const { data } = useQuery({
+  const prefsQ = useQuery({
     queryKey: ["notification-prefs"],
     queryFn: () => api.get<{ ok: boolean; groups: NotifGroup[] }>("/api/me/notifications"),
   });
+  const data = prefsQ.data;
 
   if (data?.groups && !loaded.current) {
     setGroups(data.groups);
@@ -1080,6 +1085,12 @@ function NotificationsSection() {
   return (
     <div className="max-w-lg space-y-6">
       <h2 className="text-lg font-semibold">{t("common.heading.notifications")}</h2>
+      {prefsQ.isLoading && (
+        <div className="space-y-2" aria-busy="true">{[1, 2, 3].map((i) => <div key={i} className="h-12 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />)}</div>
+      )}
+      {prefsQ.isError && !data && (
+        <ErrorState compact inline icon={Bell} testId="notification-prefs-error" title={t("profile.error.couldNotLoadYourNotificationSettings")} description={t("profile.error.yourChoicesAreKept")} error={prefsQ.error} onRetry={() => { void prefsQ.refetch(); }} retrying={prefsQ.isFetching} />
+      )}
       <div className="space-y-4">
         {groups.map((g) => (
           <div key={g.key} data-testid={`notif-group-${g.key}`}>

@@ -9,6 +9,7 @@ import { CARD_GRID } from "@/components/music/ListCard";
 import { ListCover } from "@/components/music/ListCover";
 import { CardSkeletons, LoadMore, MusicEmpty, PAGE } from "@/components/music/ui";
 import { MusicEmptyLibrary, useMusicLibraryEmpty } from "@/components/music/MusicIntro";
+import { ErrorState } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
 import type { TagArtist } from "@/lib/music-api";
 import { useMusicLibraryPaged } from "@/lib/use-music";
@@ -30,6 +31,8 @@ export function ArtistsPage() {
       </header>
       {artists.isLoading ? (
         <CardSkeletons round />
+      ) : artists.isError ? (
+        <ErrorState testId="artists-error" icon={MicVocal} cards="rows" title={t("music.error.couldNotLoadArtists")} error={artists.error} onRetry={artists.retry} retrying={artists.retrying} />
       ) : items.length === 0 && libraryEmpty ? (
         <MusicEmptyLibrary />
       ) : items.length === 0 ? (

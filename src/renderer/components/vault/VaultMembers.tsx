@@ -6,6 +6,8 @@ import { Modal } from "@/components/files/Modal";
 import { useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
 import { Notice, VaultButton, VaultInput } from "./ui";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorState } from "@/components/ErrorState";
 
 /**
  * Members of the open Space: list, invite by email, revoke. Invite and revoke
@@ -17,6 +19,8 @@ export function VaultMembers({ workspaceName, onClose }: { workspaceName: string
   const t = useT();
   const { user } = useAuth();
   const members = useVault((s) => s.members);
+  const membersFailed = useVault((s) => s.membersFailed);
+  const refreshMembers = useVault((s) => s.refreshMembers);
   const busy = useVault((s) => s.busy);
   const inviteMember = useVault((s) => s.inviteMember);
   const revokeMember = useVault((s) => s.revokeMember);
@@ -43,8 +47,10 @@ export function VaultMembers({ workspaceName, onClose }: { workspaceName: string
           <h2 className="flex items-center gap-2 text-base font-semibold"><Users size={16} /> {t("vault.heading.membersWorkspaceName", { workspaceName })}</h2>
 
           <div className="max-h-64 space-y-1.5 overflow-y-auto">
-            {members.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[var(--color-text-secondary)]">{t("vault.label.noMembersYet")}</p>
+            {members.length === 0 && membersFailed ? (
+              <ErrorState compact inline icon={Users} testId="vault-members-error" title={t("vault.error.weCouldntLoadMembers")} description={t("vault.error.everyoneKeepsTheirAccess")} onRetry={() => { void refreshMembers(); }} retrying={busy} />
+            ) : members.length === 0 ? (
+              <EmptyState size="inline" icon={Users} testId="vault-members-empty" title={t("vault.empty.noMembersYet")} body={t("vault.empty.peopleYouGiveAccessShowUpHere")} />
             ) : members.map((m) => {
               const isYou = user != null && m.userId === user.id;
               return (
