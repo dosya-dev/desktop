@@ -82,12 +82,12 @@ describe("EmptyState", () => {
     expect(el.querySelectorAll("button")).toHaveLength(1);
   });
 
-  it("error: badge and role alert in every size", () => {
+  it("error: marked and role alert in every size (badge on the picture, red icon in a row)", () => {
     for (const size of ["full", "compact", "inline"] as const) {
       const el = render(<EmptyState size={size} error icon={Folder} title="We couldn't load this" />);
       const root = el.querySelector("[data-empty-state]")!;
       expect(root.getAttribute("role")).toBe("alert");
-      expect(root.querySelector("[data-empty-badge]")).not.toBeNull();
+      expect(root.querySelector(size === "inline" ? "[data-empty-error-icon]" : "[data-empty-badge]")).not.toBeNull();
       rootUnmount();
     }
   });
@@ -117,7 +117,7 @@ describe("ErrorState through EmptyState", () => {
     for (const id of ["a", "b", "c"]) {
       const node = el.querySelector(`[data-testid="${id}"]`)!;
       expect(node.getAttribute("role")).toBe("alert");
-      expect(node.querySelector("[data-empty-badge]")).not.toBeNull();
+      expect(node.querySelector(id === "c" ? "[data-empty-error-icon]" : "[data-empty-badge]")).not.toBeNull();
       expect(node.querySelector("[data-error-retry]")!.textContent).toBe("Try again");
     }
   });

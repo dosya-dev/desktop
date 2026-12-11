@@ -1,13 +1,12 @@
 import type { LucideIcon } from "lucide-react";
 
 /**
- * The picture beside every empty and error state, drawn from the Vault and
- * Music intros (components/vault/VaultIntro.tsx): a rounded panel, two tilted
- * cards leaning on a big tile in the theme's primary colour with the screen's
- * icon on it. An error adds the red "!" badge to the tile's corner.
+ * The small picture above every page-size empty and error state: the screen's
+ * icon on a rounded tile in the theme's primary colour, with two little tilted
+ * cards peeking out behind it. Sized to sit above a heading, not to fill the
+ * pane - the words carry the meaning. An error adds the red "!" to the tile.
  *
- * Decoration only: the heading and text beside it carry the meaning, so the
- * whole picture is hidden from screen readers. Every colour is a theme token
+ * Decoration only, hidden from screen readers. Every colour is a theme token
  * (see EmptyState.theme.test.tsx), so it repaints with the eight themes in
  * both modes.
  */
@@ -15,8 +14,7 @@ import type { LucideIcon } from "lucide-react";
 /** What the two cards show: photo tiles, file cards, or list rows (people, songs, notifications). */
 export type EmptyStateCards = "photos" | "files" | "rows";
 
-const PANEL = "border border-[var(--color-border)] bg-[var(--card,var(--color-bg-secondary))]";
-const CHIP = "border border-[var(--color-border)] bg-[var(--color-bg)]";
+const CHIP = "border border-[var(--color-border)] bg-[var(--card,var(--color-bg-secondary))]";
 const LINE = "rounded-full bg-[var(--color-border)]";
 const FILL = "bg-[var(--color-bg-tertiary)]";
 
@@ -25,7 +23,7 @@ export interface EmptyStateArtProps {
   cards?: EmptyStateCards;
   /** Adds the red "!" badge: something failed. */
   error?: boolean;
-  /** `full` is the big panel beside a page's text, `compact` the short one over a flyout's. */
+  /** `full` sits above a page's heading, `compact` above a flyout's. */
   size?: "full" | "compact";
   className?: string;
 }
@@ -36,34 +34,33 @@ export function EmptyStateArt({ icon: Icon, cards = "files", error = false, size
     <div
       aria-hidden="true"
       data-empty-art={size}
-      className={`relative w-full overflow-hidden ${big ? "h-[280px] rounded-[28px]" : "h-[150px] rounded-3xl"} ${PANEL} ${className}`}
+      className={`relative shrink-0 ${big ? "h-[92px] w-[168px]" : "h-[72px] w-[132px]"} ${className}`}
     >
-      <Card cards={cards} big={big} tone="a" className={`-rotate-[9deg] ${big ? "start-6 top-10" : "start-4 top-5"}`} />
-      <Card cards={cards} big={big} tone="b" className={`rotate-[8deg] ${big ? "end-5 top-6" : "end-3 top-3"}`} />
-      <div className={`absolute inset-0 flex items-center justify-center ${big ? "pt-8" : "pt-4"}`}>
+      <Card cards={cards} big={big} tone="a" className={`-rotate-[10deg] ${big ? "start-1 top-4" : "start-1 top-3"}`} />
+      <Card cards={cards} big={big} tone="b" className={`rotate-[9deg] ${big ? "end-1 top-2" : "end-1 top-1.5"}`} />
+      <div className="absolute inset-x-0 bottom-0 flex justify-center">
         <div
-          className={`relative flex items-center justify-center bg-[var(--color-primary)] text-[var(--color-primary-fg)] shadow-[0_12px_28px_color-mix(in_srgb,var(--color-text)_22%,transparent)] ${big ? "size-32 rounded-[32px]" : "size-[84px] rounded-[24px]"}`}
+          className={`relative flex items-center justify-center bg-[var(--color-primary)] text-[var(--color-primary-fg)] shadow-[0_8px_20px_color-mix(in_srgb,var(--color-text)_16%,transparent)] ${big ? "size-16 rounded-[20px]" : "size-12 rounded-[15px]"}`}
         >
-          <span className={`absolute border border-[var(--color-primary-fg)]/20 ${big ? "inset-[7px] rounded-[26px]" : "inset-[5px] rounded-[19px]"}`} />
-          <Icon size={big ? 50 : 34} strokeWidth={1.6} />
-          {error && <Badge big={big} />}
+          <Icon size={big ? 26 : 20} strokeWidth={1.75} />
+          {error && <Badge big={big} small={!big} />}
         </div>
       </div>
     </div>
   );
 }
 
-/** The red "!" on the tile's top end corner. Ringed in the panel colour so it reads off the tile. */
+/** The red "!" on a tile's corner, ringed in the page colour so it reads on any surface. */
 export function Badge({ big, small = false }: { big?: boolean; small?: boolean }) {
   const sizing = small
-    ? "-end-1.5 -top-1.5 size-[22px] border-2 text-xs"
+    ? "-end-1 -top-1 size-4 border-2 text-[10px]"
     : big
-      ? "-end-2.5 -top-2.5 size-[38px] border-[3px] text-xl"
-      : "-end-2 -top-2 size-7 border-[3px] text-sm";
+      ? "-end-1.5 -top-1.5 size-[22px] border-[3px] text-xs"
+      : "-end-1 -top-1 size-[18px] border-2 text-[11px]";
   return (
     <span
-      data-empty-badge
-      className={`absolute flex items-center justify-center rounded-full border-[var(--card,var(--color-bg-secondary))] bg-[var(--color-danger)] font-bold leading-none text-[var(--destructive-foreground)] ${sizing}`}
+      data-empty-badge=""
+      className={`absolute flex items-center justify-center rounded-full border-[var(--color-bg)] bg-[var(--color-danger)] font-bold leading-none text-[var(--destructive-foreground)] ${sizing}`}
     >
       !
     </span>
@@ -72,41 +69,19 @@ export function Badge({ big, small = false }: { big?: boolean; small?: boolean }
 
 function Card({ cards, big, tone, className }: { cards: EmptyStateCards; big: boolean; tone: "a" | "b"; className: string }) {
   return (
-    <div className={`absolute flex flex-col rounded-2xl ${big ? "w-28 gap-2.5 p-2.5" : "w-[88px] gap-2 p-2"} ${CHIP} ${className}`}>
-      {cards === "photos" && <Photo big={big} tone={tone} />}
-      {cards === "files" && (
-        <>
-          <div className={`rounded-[9px] ${FILL} ${big ? "size-[34px]" : "size-6"}`} />
-          <div className={`h-1.5 w-full ${LINE}`} />
-        </>
+    <div className={`absolute flex flex-col rounded-xl shadow-sm ${big ? "w-[72px] gap-1.5 p-1.5" : "w-14 gap-1 p-1.5"} ${CHIP} ${className}`}>
+      {cards === "photos" ? (
+        <div className={`rounded-md ${tone === "a" ? "bg-[var(--color-warning)]/45" : "bg-[var(--color-primary)]/20"} ${big ? "h-9" : "h-7"}`} />
+      ) : cards === "rows" ? (
+        <div className="flex items-center gap-1">
+          <span className={`shrink-0 rounded-full ${FILL} ${big ? "size-3.5" : "size-3"}`} />
+          <span className={`h-1 flex-1 ${LINE}`} />
+        </div>
+      ) : (
+        <div className={`rounded-md ${FILL} ${big ? "size-5" : "size-4"}`} />
       )}
-      {cards === "rows" && (
-        <>
-          <Row big={big} />
-          <Row big={big} />
-        </>
-      )}
-      <div className={`h-1.5 w-3/5 ${LINE}`} />
-    </div>
-  );
-}
-
-function Photo({ big, tone }: { big: boolean; tone: "a" | "b" }) {
-  // Two different tints so the cards read as two pictures; both from the theme.
-  const tint = tone === "a" ? "bg-[var(--color-warning)]/60" : "bg-[var(--color-primary)]/25";
-  return (
-    <div className={`relative overflow-hidden rounded-[10px] ${tint} ${big ? "h-[70px]" : "h-12"}`}>
-      <span className="absolute end-[16%] top-[16%] size-3.5 rounded-full bg-[var(--color-bg)]/70" />
-      <span className="absolute -bottom-[30%] -start-[10%] h-[70%] w-4/5 rounded-full bg-[var(--color-text)]/15" />
-    </div>
-  );
-}
-
-function Row({ big }: { big: boolean }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className={`shrink-0 rounded-full ${FILL} ${big ? "size-[26px]" : "size-5"}`} />
-      <span className={`h-1.5 flex-1 ${LINE}`} />
+      <div className={`h-1 w-full ${LINE}`} />
+      <div className={`h-1 w-3/5 ${LINE}`} />
     </div>
   );
 }

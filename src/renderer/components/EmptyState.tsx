@@ -1,6 +1,6 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import { Loader2, type LucideIcon } from "lucide-react";
-import { Badge, EmptyStateArt, type EmptyStateCards } from "./EmptyStateArt";
+import { EmptyStateArt, type EmptyStateCards } from "./EmptyStateArt";
 
 /**
  * The one empty state, in three sizes. The size follows the space it sits in:
@@ -52,7 +52,7 @@ export interface EmptyStateProps extends Omit<HTMLAttributes<HTMLDivElement>, "t
 const PILL = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-active-ring,var(--color-primary))] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-60";
 const FILLED = "bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:bg-[var(--color-primary-hover)]";
 const OUTLINE = "border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)] hover:bg-[var(--color-bg-secondary)]";
-const SIZES = { full: "h-10 px-5 text-sm", compact: "h-9 px-4 text-[13px]", inline: "h-8 px-3 text-xs" } as const;
+const SIZES = { full: "h-9 px-4 text-[13px]", compact: "h-9 px-4 text-[13px]", inline: "h-7 px-3 text-xs" } as const;
 
 function ActionButton({ action, variant, size }: { action: EmptyStateAction; variant: "filled" | "outline"; size: EmptyStateSize }) {
   const Icon = action.busy ? Loader2 : action.icon;
@@ -92,35 +92,41 @@ export function EmptyState({
   if (size === "inline") {
     const Icon = icon;
     return (
-      <div {...common} className={`flex items-center gap-3.5 rounded-[20px] border border-[var(--color-border)] bg-[var(--card,var(--color-bg-secondary))] p-3 ${className}`}>
-        <div aria-hidden="true" data-empty-art="inline" className="relative flex size-12 shrink-0 items-center justify-center rounded-[14px] bg-[var(--color-primary)] text-[var(--color-primary-fg)]">
-          <Icon size={22} strokeWidth={1.6} />
-          {error && <Badge small />}
+      <div {...common} className={`flex flex-col gap-2 px-1 py-2 ${className}`}>
+        <div className="flex items-start gap-3">
+          <div
+            aria-hidden="true"
+            data-empty-art="inline"
+            data-empty-error-icon={error ? "" : undefined}
+            className={`relative flex size-8 shrink-0 items-center justify-center rounded-lg ${error ? "bg-[var(--color-danger)]/10 text-[var(--color-danger)]" : "bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]"}`}
+          >
+            <Icon size={16} strokeWidth={1.75} />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-[5px]">
+            <p dir="auto" className="m-0 text-[13px] font-medium leading-snug text-[var(--color-text)]">{title}</p>
+            {body && <p dir="auto" className="m-0 text-xs leading-snug text-[var(--color-text-secondary)]">{body}</p>}
+            {children}
+          </div>
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p dir="auto" className="m-0 text-sm font-bold text-[var(--color-text)]">{title}</p>
-          {body && <p dir="auto" className="m-0 text-[13px] leading-snug text-[var(--color-text-secondary)]">{body}</p>}
-          {children}
-        </div>
-        {primary && <ActionButton action={primary} variant="outline" size="inline" />}
+        {primary && <div className="ps-11"><ActionButton action={primary} variant="outline" size="inline" /></div>}
       </div>
     );
   }
 
   const buttons = (primary || secondary) && (
-    <div className="flex flex-wrap items-center gap-2">
-      {primary && <ActionButton action={primary} variant="filled" size={size} />}
-      {secondary && <ActionButton action={secondary} variant="outline" size={size} />}
+    <div className="flex flex-wrap items-center justify-center gap-2">
+      {primary && <ActionButton action={primary} variant="filled" size="compact" />}
+      {secondary && <ActionButton action={secondary} variant="outline" size="compact" />}
     </div>
   );
 
   if (size === "compact") {
     return (
-      <div {...common} className={`flex flex-col gap-3.5 p-4 ${className}`}>
+      <div {...common} className={`flex flex-col items-center gap-3 px-5 py-7 text-center ${className}`}>
         <EmptyStateArt icon={icon} cards={cards} error={error} size="compact" />
-        <div className="flex flex-col gap-1">
-          <p dir="auto" className="m-0 text-[17px] font-bold leading-snug text-[var(--color-text)]">{title}</p>
-          {body && <p dir="auto" className="m-0 text-sm leading-snug text-[var(--color-text-secondary)]">{body}</p>}
+        <div className="flex max-w-[300px] flex-col gap-1">
+          <p dir="auto" className="m-0 text-[15px] font-semibold leading-snug text-[var(--color-text)]">{title}</p>
+          {body && <p dir="auto" className="m-0 text-[13px] leading-snug text-[var(--color-text-secondary)]">{body}</p>}
         </div>
         {children}
         {buttons}
@@ -130,16 +136,14 @@ export function EmptyState({
 
   const Heading = `h${headingLevel}` as "h1" | "h2" | "h3";
   return (
-    <div {...common} className={`@container flex w-full items-center justify-center px-6 py-10 ${className}`}>
-      <div className="grid w-full max-w-[920px] grid-cols-1 items-center gap-8 @3xl:grid-cols-2 @3xl:gap-11">
-        <div className="flex flex-col items-start gap-3.5">
-          <Heading dir="auto" className="m-0 text-[30px] font-bold leading-tight tracking-tight text-[var(--color-text)]">{title}</Heading>
-          {body && <p dir="auto" className="m-0 max-w-[440px] text-[15px] leading-relaxed text-[var(--color-text-secondary)]">{body}</p>}
-          {children}
-          {buttons && <div className="mt-1.5">{buttons}</div>}
-        </div>
-        <EmptyStateArt icon={icon} cards={cards} error={error} size="full" />
+    <div {...common} className={`flex w-full flex-col items-center px-6 pb-12 pt-[min(12vh,96px)] text-center ${className}`}>
+      <EmptyStateArt icon={icon} cards={cards} error={error} size="full" />
+      <div className="mt-5 flex max-w-[420px] flex-col items-center gap-1.5">
+        <Heading dir="auto" className="m-0 text-xl font-semibold leading-snug tracking-tight text-balance text-[var(--color-text)]">{title}</Heading>
+        {body && <p dir="auto" className="m-0 text-sm leading-relaxed text-pretty text-[var(--color-text-secondary)]">{body}</p>}
+        {children}
       </div>
+      {buttons && <div className="mt-5">{buttons}</div>}
     </div>
   );
 }

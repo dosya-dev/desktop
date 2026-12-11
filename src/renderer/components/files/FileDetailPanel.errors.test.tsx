@@ -137,7 +137,7 @@ describe("FileDetailPanel empty sections", () => {
     expect(document.querySelector('[data-testid="share-links-empty"]')!.textContent).toContain("No share links yet");
   });
 
-  it("a failed read is an inline error card with the red badge, never the empty card", async () => {
+  it("a failed read is an inline error row with the red icon, never the empty one", async () => {
     fail.versions = true;
     fail.share = true;
     await render();
@@ -145,6 +145,6 @@ describe("FileDetailPanel empty sections", () => {
     expect(document.querySelector('[data-testid="share-links-empty"]')).toBeNull();
     const box = document.querySelector('[data-testid="share-links-error"] [data-error-state="inline"]')!;
     expect(box.textContent).toContain("Couldn't load links");
-    expect(box.querySelector("[data-empty-badge]")).not.toBeNull();
+    expect(box.querySelector("[data-empty-error-icon]")).not.toBeNull();
   });
 });
