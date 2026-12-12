@@ -11,8 +11,10 @@ import { shouldReceiveStatus } from "./broadcast-targets";
 import { makeIpcGate, rendererOrigin } from "../ipc-sender";
 import { tMain } from "../i18n";
 import { PickedFolders } from "./picked-folders";
-import { syncRootRefusal, pickRendererConfig } from "./sync-root-gate";
+import { syncRootRefusal, pickRendererConfig, spendSyncRootPick } from "./sync-root-gate";
 import { rendererPairUpdate } from "./pair-update-fields";
+import { heldDeletionQuestion, stillTheHoldAsked } from "./held-deletion-question";
+import { confirmDangerousAction } from "../confirm-action";
 
 const VALID_SYNC_MODES: SyncMode[] = ["two-way", "push", "push-safe", "pull", "pull-safe"];
 const VALID_CONFLICT_STRATEGIES = ["last-write-wins", "keep-both"];
@@ -42,20 +44,25 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
     rendererOrigin({ isPackaged: app.isPackaged, devServerUrl: process.env.ELECTRON_RENDERER_URL }),
   );
 
-  // Folders the user chose in the native picker this session. The renderer
-  // runs remote script (the ONLYOFFICE api.js), so a path it names is only a
-  // sync root if a human picked it here first - see picked-folders.ts.
+  // Folders the user just chose in the native picker. The renderer runs remote
+  // script (the ONLYOFFICE api.js), so a path it names is only a sync root if
+  // a human picked it here first. One pick is good for one pair created or
+  // moved, and only for a few minutes - see picked-folders.ts.
   const picked = new PickedFolders(process.platform);
+  const gateDeps = {
+    picked,
+    platform: process.platform,
+    home: homedir(),
+    tmpDir: tmpdir(),
+    realpath: (p: string) => { try { return realpathSync(p); } catch { return null; } },
+  };
   const assertSyncRoot = (path: unknown): void => {
-    const refusal = syncRootRefusal(path, {
-      picked,
-      platform: process.platform,
-      home: homedir(),
-      tmpDir: tmpdir(),
-      realpath: (p) => { try { return realpathSync(p); } catch { return null; } },
-    });
+    const refusal = syncRootRefusal(path, gateDeps);
     if (refusal) throw new Error(refusal);
   };
+  // Gate + spend the pick around a pair create/retarget (sync-root-gate.ts).
+  const spendPick = <R>(path: string, run: () => R | Promise<R>): Promise<R> =>
+    spendSyncRootPick(path, gateDeps, run);
   // The Playwright harness adds pairs on temp folders without a native dialog
   // it could drive. Only under the test runner, and only reachable from the
   // main process (electronApp.evaluate), never from the renderer.
@@ -86,8 +93,10 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
     assertString(opts.remoteFolderName, "remoteFolderName");
     assertString(opts.region, "region");
 
-    // Picked by the user in this session, and not a home/system/credential
-    // folder (sync-root-gate.ts).
+    // Picked by the user just now, and not a home/system/credential folder
+    // (sync-root-gate.ts). Checked here so a bad path is refused before any
+    // other field is looked at; the pick itself is spent below, around the
+    // engine call.
     assertSyncRoot(opts.localPath);
 
     if (opts.syncMode && !VALID_SYNC_MODES.includes(opts.syncMode)) {
@@ -133,10 +142,17 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
       excludedPatterns,
       enabled: opts.enabled !== false,
     };
-    await engine.addPair(pair);
+    await spendPick(pair.localPath, () => engine.addPair(pair));
     return pair;
   });
 
+  // No native confirmation here, deliberately (bounty 2026-12-12 asked).
+  // Removing a pair stops syncing and forgets the pair's local bookkeeping:
+  // it deletes no file on either side, and the folder can be added again.
+  // That is the same reach sync:pause-pair and sync:pause-all already give a
+  // bare call, so a dialog would add a click for the user and no boundary. It
+  // cannot be chained into something worse either: re-creating the pair needs
+  // a fresh native pick (picked-folders.ts).
   handle("sync:remove-pair", (_e, { pairId }) => {
     assertString(pairId, "pairId");
     return engine.removePair(pairId);
@@ -148,17 +164,18 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
     // a pair - workspace, remote folder, mode, excludes - cannot be changed
     // from the renderer: see pair-update-fields.ts.
     const safe = rendererPairUpdate(updates);
-    // Moving a pair's folder ("Reselect folder") is a new sync root: the same
-    // gate as sync:add-pair.
-    if (safe.localPath !== undefined) assertSyncRoot(safe.localPath);
     // `bookmark: null` means "clear the grant", as it always has on this channel.
-    return engine.updatePair(pairId, safe as Partial<SyncPair>);
+    const apply = () => engine.updatePair(pairId, safe as Partial<SyncPair>);
+    // Moving a pair's folder ("Reselect folder") is a new sync root: the same
+    // gate as sync:add-pair, and it spends the pick the same way.
+    return safe.localPath !== undefined ? spendPick(safe.localPath, apply) : apply();
   });
 
   // Cheap file/folder count so the Add-folder modal can warn about huge trees
   // before the user commits to syncing one.
   // Only for a folder the user just picked: counting an arbitrary directory
-  // would tell a script what exists on disk.
+  // would tell a script what exists on disk. Reads the pick without spending
+  // it - the modal counts first and creates the pair afterwards.
   handle("sync:estimate-local-folder", async (_e, { path }) => {
     assertString(path, "path");
     if (!isAbsolute(path)) throw new Error("path must be absolute");
@@ -263,8 +280,41 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
   withPair("sync:retry-file-errors", (pairId) => engine.retryFileErrors(pairId));
   withPair("sync:clear-file-errors", (pairId) => engine.clearFileErrors(pairId));
 
-  // A large local deletion held back from the cloud: the user decides.
-  withPair("sync:confirm-pending-deletion", (pairId) => engine.confirmPendingDeletion(pairId));
+  // A large local deletion held back from the cloud: the user decides - in a
+  // native dialog owned by this process, naming the folder and the number of
+  // files, because a renderer-side button is no proof a person pressed it
+  // (held-deletion-question.ts). Resolves true only when the deletion was
+  // confirmed and handed to the engine; false when there was nothing held,
+  // the user cancelled, or the hold changed while the dialog was open.
+  // Keeping the cloud copies (dismiss, below) destroys nothing and stays a
+  // plain call.
+  const askingAboutHold = new Set<string>();
+  handle("sync:confirm-pending-deletion", async (event, { pairId }): Promise<boolean> => {
+    assertString(pairId, "pairId");
+    const asked = heldDeletionQuestion(engine.getStatus(), pairId);
+    if (!asked) {
+      console.warn(`[sync] sync:confirm-pending-deletion: nothing held for ${pairId} - ignoring`);
+      return false;
+    }
+    // One dialog per hold at a time: a renderer cannot stack them.
+    if (askingAboutHold.has(pairId)) return false;
+    askingAboutHold.add(pairId);
+    try {
+      const yes = await confirmDangerousAction(
+        { kind: "confirm-pending-deletion", localPath: asked.localPath, count: asked.count },
+        event.sender,
+      );
+      if (!yes) return false;
+      if (!stillTheHoldAsked(asked, heldDeletionQuestion(engine.getStatus(), pairId))) {
+        console.warn(`[sync] sync:confirm-pending-deletion: the hold on ${pairId} changed while asking - not applied`);
+        return false;
+      }
+      await engine.confirmPendingDeletion(pairId);
+      return true;
+    } finally {
+      askingAboutHold.delete(pairId);
+    }
+  });
   withPair("sync:dismiss-pending-deletion", (pairId) => engine.dismissPendingDeletion(pairId));
 
   // Forward engine events to renderer.

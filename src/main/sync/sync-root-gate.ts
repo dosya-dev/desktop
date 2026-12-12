@@ -1,10 +1,11 @@
 /**
- * The main-process gate on a renderer-supplied sync root (sync:add-pair,
- * sync:update-pair's localPath, sync:estimate-local-folder).
+ * The main-process gate on a renderer-supplied sync root (sync:add-pair and
+ * sync:update-pair's localPath, which also spend the pick: spendSyncRootPick).
  *
  * Two independent conditions, both required:
- *  1. the user picked this folder in the native picker in this session
- *     (picked-folders.ts) - the renderer cannot name a directory by itself;
+ *  1. the user picked this folder in the native picker a moment ago and the
+ *     pick has not been used yet (picked-folders.ts) - the renderer cannot
+ *     name a directory by itself, nor reuse a pick;
  *  2. the folder is not one no sync root may ever be: a drive root, the home
  *     folder or anything containing it, a system tree, or a credential /
  *     autostart folder (system-paths.ts). Checked on the path as given AND on
@@ -48,6 +49,33 @@ export function syncRootRefusal(path: unknown, deps: SyncRootGateDeps): string |
   if (forbidden) return forbidden;
   if (!deps.picked.has(path)) return NOT_PICKED_MESSAGE;
   return null;
+}
+
+/**
+ * Create or retarget a pair on the strength of one pick, using the pick up
+ * (bounty 2026-12-12: a pick used to stay valid all session).
+ *
+ * The gate and take() run back to back with no await between them, so two
+ * requests racing on the same pick cannot both pass. If `run` then fails
+ * (overlapping folder, not signed in ...) nothing was created, and the grant
+ * goes back with its original deadline so the user can fix the problem and
+ * submit again without re-picking. Once `run` succeeds the pick is gone.
+ */
+export async function spendSyncRootPick<R>(
+  path: unknown,
+  deps: Omit<SyncRootGateDeps, "picked"> & { picked: Pick<PickedFolders, "has" | "take" | "restore"> },
+  run: () => R | Promise<R>,
+): Promise<R> {
+  const refusal = syncRootRefusal(path, deps);
+  if (refusal) throw new Error(refusal);
+  const grant = deps.picked.take(path);
+  if (!grant) throw new Error(NOT_PICKED_MESSAGE);
+  try {
+    return await run();
+  } catch (err) {
+    deps.picked.restore(grant);
+    throw err;
+  }
 }
 
 /**

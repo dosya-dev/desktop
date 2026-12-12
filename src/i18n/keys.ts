@@ -1809,6 +1809,7 @@ export type MessageKey =
   | "music.status.uploadingYourSongs"
   | "music.tooltip.playingOnThisMac"
   | "native.action.openAnyway"
+  | "native.description.dosyaDoesNotRecognizeThisTypeOfFileSome"
   | "native.description.thisFileCanRunAsAProgramOnYour"
   | "native.error.couldNotOpenTheFileOpenErr"
   | "native.error.downloadFailedStatus"

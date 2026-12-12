@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PickedFolders } from "./picked-folders.ts";
-import { NOT_PICKED_MESSAGE, pickRendererConfig, syncRootRefusal } from "./sync-root-gate.ts";
+import { NOT_PICKED_MESSAGE, pickRendererConfig, spendSyncRootPick, syncRootRefusal } from "./sync-root-gate.ts";
 
 /**
  * Bounty (desktop 3.1.10): a script in the renderer (the remote ONLYOFFICE
@@ -98,4 +98,58 @@ test("sync:save-config keeps global settings only - never pairs or userId", () =
     maxDownloadBytesPerSec: 0,
     pauseOnBattery: true,
   });
+});
+
+// Bounty 2026-12-12: one pick stayed valid all session, so the renderer could
+// create a second pair on it, or retarget an existing pair onto it, with a
+// destination and mode of its own choosing and no dialog.
+test("one pick creates one pair: the second use of the same pick is refused", async () => {
+  const picked = new PickedFolders("linux");
+  const dir = `${HOME}/Documents/Photos`;
+  picked.remember(dir);
+  const made: string[] = [];
+  assert.equal(await spendSyncRootPick(dir, deps(picked), () => { made.push("first"); return "ok"; }), "ok");
+  await assert.rejects(
+    spendSyncRootPick(dir, deps(picked), () => { made.push("second"); }),
+    (e: Error) => e.message === NOT_PICKED_MESSAGE,
+  );
+  assert.deepEqual(made, ["first"]);
+});
+
+test("two requests racing on one pick: exactly one runs", async () => {
+  const picked = new PickedFolders("linux");
+  const dir = `${HOME}/Documents/Photos`;
+  picked.remember(dir);
+  let ran = 0;
+  const slow = () => new Promise<void>((r) => setTimeout(() => { ran++; r(); }, 5));
+  const results = await Promise.allSettled([
+    spendSyncRootPick(dir, deps(picked), slow),
+    spendSyncRootPick(dir, deps(picked), slow),
+  ]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(ran, 1);
+});
+
+test("a create the engine refuses does not burn the pick; the retry then spends it", async () => {
+  const picked = new PickedFolders("linux");
+  const dir = `${HOME}/Documents/Photos`;
+  picked.remember(dir);
+  await assert.rejects(
+    spendSyncRootPick(dir, deps(picked), async () => { throw new Error("You must be logged in"); }),
+    /logged in/,
+  );
+  assert.equal(picked.has(dir), true);
+  await spendSyncRootPick(dir, deps(picked), () => {});
+  assert.equal(picked.has(dir), false);
+});
+
+test("a forbidden folder is refused before the pick is touched, and nothing runs", async () => {
+  const picked = new PickedFolders("linux");
+  picked.remember(`${HOME}/.ssh`);
+  let ran = false;
+  await assert.rejects(
+    spendSyncRootPick(`${HOME}/.ssh`, deps(picked), () => { ran = true; }),
+    (e: Error) => e.message !== NOT_PICKED_MESSAGE,
+  );
+  assert.equal(ran, false);
 });

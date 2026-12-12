@@ -46,7 +46,7 @@ import {
 } from "./file-provider";
 import { appleSignInAvailable, runAppleSignIn } from "./apple-sign-in";
 import { confirmDangerousAction } from "./confirm-action";
-import { opensAsProgram, safeOpenName, type OpenFileResult } from "./open-file-policy";
+import { openDecision, safeOpenName, type OpenFileResult } from "./open-file-policy";
 import {
   addonPath,
   loadAddon,
@@ -498,12 +498,22 @@ export function registerIpcHandlers(apiBase: string): void {
         throw new Error(t("common.error.invalidFileName"));
       }
 
-      // A program, script, installer, shortcut or disk image is never handed
-      // to the OS on a bare IPC call: the main process asks in a native dialog
-      // the renderer cannot script, naming the cleaned file name, BEFORE
-      // anything is downloaded. Cancel is the default.
-      const program = opensAsProgram(safeName);
-      if (program && !(await confirmDangerousAction({ kind: "open-program", fileName: safeName }, event.sender))) {
+      // Only a known document type (pdf, images, media, office files, text,
+      // archives) is handed to the OS on a bare IPC call. A program, script,
+      // installer, shortcut or disk image - and any type the policy does not
+      // recognise, so a handler nobody listed fails closed - is confirmed
+      // first: the main process asks in a native dialog the renderer cannot
+      // script, naming the cleaned file name, BEFORE anything is downloaded.
+      // Cancel is the default.
+      const decision = openDecision(safeName);
+      const asked = decision !== "document";
+      if (
+        asked &&
+        !(await confirmDangerousAction(
+          { kind: decision === "program" ? "open-program" : "open-unknown-type", fileName: safeName },
+          event.sender,
+        ))
+      ) {
         return { ok: false, reason: "cancelled" };
       }
 
@@ -552,7 +562,7 @@ export function registerIpcHandlers(apiBase: string): void {
       // path-too-long failure into an unconditional one.
       const openErr = await shell.openPath(filePath);
       if (openErr) throw new Error(t("native.error.couldNotOpenTheFileOpenErr", { openErr }));
-      return { ok: true, kind: program ? "program" : "document" };
+      return { ok: true, kind: asked ? "program" : "document" };
     },
   );
 

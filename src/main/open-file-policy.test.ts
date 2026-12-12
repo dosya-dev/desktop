@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { finalExtension, opensAsProgram, safeOpenName } from "./open-file-policy.ts";
+import {
+  finalExtension,
+  needsOpenConfirmation,
+  openDecision,
+  opensAsProgram,
+  OPEN_POLICY_LISTS,
+  safeOpenName,
+} from "./open-file-policy.ts";
 
 /**
  * Strix #5 (CWE-78): file:open wrote the download under the caller's name and
@@ -73,4 +80,87 @@ test("finalExtension", () => {
   assert.equal(finalExtension(".bashrc"), "");
   assert.equal(finalExtension("noext"), "");
   assert.equal(finalExtension("trailing."), "");
+});
+
+/**
+ * Bounty 2026-12-12: the decision was the denylist alone, and 27 types the OS
+ * runs, installs or mounts were not on it - each opened with no dialog while
+ * its analogue (.dmg, .msi, .exe) asked. The decision now fails closed: only
+ * a known document type opens without a question.
+ */
+const REPORTED_27 = [
+  "profile.mobileconfig", "x.saver", "Xcode.xip", "Q3-report.sparseimage", "backup.sparsebundle", "disc.cdr",
+  "disk.udif", "x.bundle", "x.framework", "x.plugin", "x.qlgenerator", "x.mdimporter", "x.appex", "update.msu",
+  "letter.docm", "invoice.xlsm", "deck.pptm", "book.xlsb", "template.dotm", "template.xltm", "template.potm",
+  "addin.xlam", "addin.ppam", "data.accdb", "data.accde", "query.iqy", "notes.one",
+];
+
+test("every type the 2026-12-12 report found opening silently now asks, as a program", () => {
+  assert.equal(REPORTED_27.length, 27);
+  for (const n of REPORTED_27) {
+    const safe = safeOpenName(n)!;
+    assert.equal(needsOpenConfirmation(safe), true, n);
+    // On the denylist too, so they keep asking whatever happens to the allowlist.
+    assert.equal(opensAsProgram(safe), true, n);
+    assert.equal(openDecision(safe), "program", n);
+  }
+  assert.equal(openDecision("INVOICE.XLSM"), "program");
+  assert.equal(openDecision(safeOpenName("report\u202Exslx.xlsm")!), "program");
+});
+
+test("the report's controls: what asked before still asks", () => {
+  for (const n of ["payload.exe", "update.bat", "installer.msi", "evil.lnk", "a.ps1", "Thing.app", "x.pkg",
+    "disk.dmg", "disk.iso", "disk.vhdx", "x.desktop", "x.sh", "a.jar"]) {
+    assert.equal(openDecision(safeOpenName(n)!), "program", n);
+  }
+});
+
+test("a type on neither list fails closed: it asks, as unknown", () => {
+  for (const n of ["x.zzz", "future.handler2031", "cert.p12", "ca.cer", "ca.crt", "id.pfx", "app.apk", "app.ipa",
+    "x.torrent", "list.m3u8", "page.mhtml", "x.vsix", "x.wsb", "paper.ps", "db.sqlite", "a.b.c.qqq"]) {
+    const safe = safeOpenName(n)!;
+    assert.equal(openDecision(safe), "unknown", n);
+    assert.equal(needsOpenConfirmation(safe), true, n);
+    assert.equal(opensAsProgram(safe), false, n);
+  }
+});
+
+test("ordinary documents, media and archives open without a question", () => {
+  for (const n of ["report.pdf", "photo.JPG", "notes.txt", "deck.pptx", "archive.zip", "song.mp3", "movie.mkv",
+    "letter.docx", "budget.xlsx", "old.doc", "old.xls", "old.ppt", "text.odt", "sheet.ods", "slides.odp",
+    "pic.png", "pic.heic", "shot.CR3", "logo.svg", "clip.mp4", "clip.mov", "voice.m4a", "data.csv", "data.json",
+    "README.md", "page.html", "backup.tar.gz", "backup.7z", "Ödev — taslak.docx", "تقرير.pdf"]) {
+    const safe = safeOpenName(n)!;
+    assert.equal(openDecision(safe), "document", n);
+    assert.equal(needsOpenConfirmation(safe), false, n);
+  }
+});
+
+test("a name without an extension stays a document, as before (no nagging on README)", () => {
+  for (const n of ["README", "LICENSE", "Makefile", ".bashrc", ".env", "exe", "trailing."]) {
+    assert.equal(openDecision(safeOpenName(n)!), "document", n);
+  }
+});
+
+test("only the FINAL extension decides, after the name is cleaned", () => {
+  assert.equal(openDecision("report.pdf.xlsm"), "program");
+  assert.equal(openDecision("report.pdf.zzz"), "unknown");
+  assert.equal(openDecision("report.xlsm.pdf"), "document");
+  // Trailing dots and invisible characters cannot turn an unknown type into a document.
+  assert.equal(openDecision(safeOpenName("x.mobileconfig. . ")!), "program");
+  assert.equal(openDecision(safeOpenName("x.zzz\u200b.")!), "unknown");
+  assert.equal(openDecision(safeOpenName("x.pdf\u202Ezzz")!), "unknown");
+});
+
+test("no extension is on both lists, and the denylist wins if one ever is", () => {
+  const both = [...OPEN_POLICY_LISTS.document].filter((e) => OPEN_POLICY_LISTS.program.has(e));
+  assert.deepEqual(both, []);
+  for (const e of [...OPEN_POLICY_LISTS.program, ...OPEN_POLICY_LISTS.document]) {
+    assert.equal(e, e.toLowerCase(), e);
+    assert.doesNotMatch(e, /^\.|\s/, e);
+  }
+  // Nothing that was gated before this change may sit on the document list.
+  for (const e of ["exe", "msi", "dmg", "iso", "js", "py", "sh", "lnk", "url", "jar", "cab", "desktop", "html.exe"]) {
+    assert.equal(OPEN_POLICY_LISTS.document.has(e), false, e);
+  }
 });

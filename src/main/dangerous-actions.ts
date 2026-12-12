@@ -24,7 +24,22 @@ export type DangerousAction =
    * CLEANED name - bidi and invisible characters already stripped - so the
    * dialog shows the extension the OS will actually act on.
    */
-  | { kind: "open-program"; fileName: string };
+  | { kind: "open-program"; fileName: string }
+  /**
+   * file:open about to hand the OS a file whose type is on neither of the
+   * policy's lists (bounty 2026-12-12: the decision fails closed). Same
+   * dialog, different sentence: "can run as a program" would be a guess
+   * about a type we know nothing about.
+   */
+  | { kind: "open-unknown-type"; fileName: string }
+  /**
+   * sync:confirm-pending-deletion (bounty 2026-12-12). The engine holds a
+   * mass local deletion back from the cloud so that a HUMAN decides; the
+   * channel used to apply it on a bare IPC call, so a script in the renderer
+   * could answer for them. `localPath` and `count` come from the engine's own
+   * status, never from the renderer.
+   */
+  | { kind: "confirm-pending-deletion"; localPath: string; count: number };
 
 export interface ConfirmPrompt {
   message: string;
@@ -33,11 +48,13 @@ export interface ConfirmPrompt {
   buttons: [string, string];
 }
 
-type Translate = (key: MessageKey, values?: Record<string, string>) => string;
+type Translate = (key: MessageKey, values?: Record<string, string | number>) => string;
 
 /**
- * The dialog copy. The first three use strings the app already ships in every
- * language; open-program's are new and English-only until translated.
+ * The dialog copy. Factory reset, launch at login, install update and the
+ * held deletion use strings the app already ships in every language; the
+ * open-program and open-unknown-type strings are English-only until
+ * translated (src/i18n/untranslated.json).
  */
 export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt {
   const cancel = t("common.cancel");
@@ -67,6 +84,21 @@ export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt 
         message: t("native.heading.openProgramFileName", { fileName: action.fileName }),
         detail: t("native.description.thisFileCanRunAsAProgramOnYour"),
         buttons: [cancel, t("native.action.openAnyway")],
+      };
+    case "open-unknown-type":
+      return {
+        message: t("native.heading.openProgramFileName", { fileName: action.fileName }),
+        detail: t("native.description.dosyaDoesNotRecognizeThisTypeOfFileSome"),
+        buttons: [cancel, t("native.action.openAnyway")],
+      };
+    case "confirm-pending-deletion":
+      // The Sync page's own banner strings: the count and the question, then
+      // the folder on a line of its own (data, not a sentence to translate),
+      // then what each answer does. Cancel decides nothing - the hold stays.
+      return {
+        message: t("sync.description.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt", { count: action.count }),
+        detail: `${action.localPath}\n\n${t("sync.description.thisUsuallyMeansADriveWasUnpluggedOrA")}`,
+        buttons: [cancel, t("sync.action.deleteFromTheCloudToo")],
       };
   }
 }

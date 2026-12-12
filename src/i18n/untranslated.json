@@ -1,5 +1,6 @@
 [
   "native.action.openAnyway",
+  "native.description.dosyaDoesNotRecognizeThisTypeOfFileSome",
   "native.description.thisFileCanRunAsAProgramOnYour",
   "native.heading.openProgramFileName"
 ]

@@ -10,7 +10,7 @@ import { confirmedBy, promptFor } from "./dangerous-actions.ts";
  * the action second, copy from shipped catalog strings.
  */
 
-const t = (key: string, values?: Record<string, string>) => (values ? `${key}(${JSON.stringify(values)})` : key);
+const t = (key: string, values?: Record<string, string | number>) => (values ? `${key}(${JSON.stringify(values)})` : key);
 
 test("factory reset names what it deletes and offers Cancel first", () => {
   const p = promptFor({ kind: "factory-reset" }, t);
@@ -45,4 +45,27 @@ test("open program names the file and offers Cancel first", () => {
   assert.match(p.message, /reportfdp\.exe/);
   assert.equal(p.detail, "native.description.thisFileCanRunAsAProgramOnYour");
   assert.deepEqual(p.buttons, ["common.cancel", "native.action.openAnyway"]);
+});
+
+// Bounty 2026-12-12: a type on neither policy list asks too, but the dialog
+// must not claim it "can run as a program" - we do not know what it is.
+test("open unknown type names the file, and says it is unrecognised rather than a program", () => {
+  const p = promptFor({ kind: "open-unknown-type", fileName: "data.zzz" }, t);
+  assert.match(p.message, /^native\.heading\.openProgramFileName/);
+  assert.match(p.message, /data\.zzz/);
+  assert.equal(p.detail, "native.description.dosyaDoesNotRecognizeThisTypeOfFileSome");
+  assert.notEqual(p.detail, promptFor({ kind: "open-program", fileName: "data.zzz" }, t).detail);
+  assert.deepEqual(p.buttons, ["common.cancel", "native.action.openAnyway"]);
+});
+
+// Bounty 2026-12-12: sync:confirm-pending-deletion applied a held mass
+// deletion on a bare IPC call. The native dialog names the pair's folder and
+// the number of files, and Cancel (first, default) decides nothing.
+test("confirm pending deletion names the folder and the file count, Cancel first", () => {
+  const p = promptFor({ kind: "confirm-pending-deletion", localPath: "/Users/a/Photos", count: 1234 }, t);
+  assert.match(p.message, /^sync\.description\.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt/);
+  assert.match(p.message, /"count":1234/);
+  assert.ok(p.detail.startsWith("/Users/a/Photos\n\n"));
+  assert.match(p.detail, /sync\.description\.thisUsuallyMeansADriveWasUnpluggedOrA$/);
+  assert.deepEqual(p.buttons, ["common.cancel", "sync.action.deleteFromTheCloudToo"]);
 });

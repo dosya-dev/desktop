@@ -1806,6 +1806,7 @@
   "music.status.uploadingYourSongs": "Uploading your songs…",
   "music.tooltip.playingOnThisMac": "Playing on this Mac",
   "native.action.openAnyway": "Open anyway",
+  "native.description.dosyaDoesNotRecognizeThisTypeOfFileSome": "dosya does not recognize this type of file. Some files can run a program, install software or change settings when opened. Open it only if you trust the person who uploaded it.",
   "native.description.thisFileCanRunAsAProgramOnYour": "This file can run as a program on your computer, with your permissions. Open it only if you trust the person who uploaded it.",
   "native.error.couldNotOpenTheFileOpenErr": "Could not open the file: {openErr}",
   "native.error.downloadFailedStatus": "Download failed: {status}",

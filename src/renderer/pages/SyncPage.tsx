@@ -1197,8 +1197,11 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
     setBusy(kind);
     try {
       if (kind === "delete") {
-        await window.electronAPI.confirmPendingDeletion(pair.pairId);
-        toast.success(t("sync.label.deletedFileFromTheCloud", { count: n }));
+        // The main process asks once more in a native dialog (this button is
+        // no proof to it that a person pressed it). false = cancelled there,
+        // or nothing was held any more: nothing was deleted, so no toast.
+        const deleted = await window.electronAPI.confirmPendingDeletion(pair.pairId);
+        if (deleted) toast.success(t("sync.label.deletedFileFromTheCloud", { count: n }));
       } else {
         await window.electronAPI.dismissPendingDeletion(pair.pairId);
         toast.success(t("sync.label.cloudCopiesKept"));

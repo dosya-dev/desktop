@@ -363,7 +363,10 @@ const electronAPI = {
     ipcRenderer.invoke("sync:resolve-conflicts", { pairIds, resolution }),
   retryFileErrors: (pairId: string): Promise<void> => ipcRenderer.invoke("sync:retry-file-errors", { pairId }),
   clearFileErrors: (pairId: string): Promise<void> => ipcRenderer.invoke("sync:clear-file-errors", { pairId }),
-  confirmPendingDeletion: (pairId: string): Promise<void> => ipcRenderer.invoke("sync:confirm-pending-deletion", { pairId }),
+  // Main asks the user in a native dialog first. Resolves true when the held
+  // files were deleted from the cloud, false when the user cancelled there
+  // (or the hold was already gone): the hold then stays as it was.
+  confirmPendingDeletion: (pairId: string): Promise<boolean> => ipcRenderer.invoke("sync:confirm-pending-deletion", { pairId }),
   dismissPendingDeletion: (pairId: string): Promise<void> => ipcRenderer.invoke("sync:dismiss-pending-deletion", { pairId }),
   onSyncStatusChanged: (cb: (status: any) => void): (() => void) => {
     const handler = (_e: Electron.IpcRendererEvent, status: any) => cb(status);

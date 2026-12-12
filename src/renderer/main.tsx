@@ -34,6 +34,12 @@ applyTheme(readCache());
     // Four independent round trips to main, made at once rather than one
     // after another: each waited a full IPC hop on the critical path before.
     const api = window.electronAPI;
+    // No preload bridge (a page loaded outside the window main created, or a
+    // repacked build): refuse before starting any call. Checked first because
+    // primeApiBase() would otherwise reject on its own while api.getLocale()
+    // threw synchronously in the array below, leaving that rejection
+    // unhandled (Sentry 167337536) - the screen below already says the same.
+    if (!api) throw new Error("preload bridge missing");
     const [, startup, platform, osDir] = await Promise.all([
       primeApiBase(),
       // The saved language, with its messages loaded before the first render
