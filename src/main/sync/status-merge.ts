@@ -20,6 +20,7 @@ export function synthesizePairStatus(pair: SyncPair, pausedGlobally: boolean): S
     remoteFolderName: pair.remoteFolderName,
     localPath: pair.localPath,
     syncMode: pair.syncMode || "push-safe",
+    allowSensitive: pair.allowSensitive === true,
     status: paused ? "paused" : "error",
     lastSyncedAt: null,
     errorMessage: paused

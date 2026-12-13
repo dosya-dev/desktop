@@ -69,3 +69,13 @@ test("confirm pending deletion names the folder and the file count, Cancel first
   assert.match(p.detail, /sync\.description\.thisUsuallyMeansADriveWasUnpluggedOrA$/);
   assert.deepEqual(p.buttons, ["common.cancel", "sync.action.deleteFromTheCloudToo"]);
 });
+
+// Bounty 2026-12-13: a pair writes code-running paths from the server only
+// after this native dialog. It names the pair's folder; Cancel is first.
+test("allow sensitive sync names the folder, says what it allows, Cancel first", () => {
+  const p = promptFor({ kind: "allow-sensitive-sync", localPath: "/Users/a/Code" }, t);
+  assert.equal(p.message, "sync.heading.allowFilesThatCanRunCodeFromTheServer");
+  assert.ok(p.detail.startsWith("/Users/a/Code\n\n"));
+  assert.match(p.detail, /sync\.description\.filesLikeVscodeTasksJsonNpmrcAndShellStartup$/);
+  assert.deepEqual(p.buttons, ["common.cancel", "sync.action.allowTheseFiles"]);
+});

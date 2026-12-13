@@ -93,6 +93,7 @@ export default defineConfig({
       "src/main/sync/sync-engine-session-expired.test.ts",
       "src/main/sync/filesystem-safety.test.ts",
       "src/main/sync/sync-engine-path-safety.test.ts",
+      "src/main/sync/sync-engine-sensitive.test.ts",
       "src/main/sync/sync-engine-keep-both-loop.test.ts",
       "src/main/sync/sync-engine-download-guard.test.ts",
       "src/main/sync/remote-client.download-guard.test.ts",

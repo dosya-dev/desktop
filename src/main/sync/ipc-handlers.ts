@@ -84,9 +84,14 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
 
   handle("sync:get-status", () => engine.getStatus());
 
-  handle("sync:add-pair", async (_e, opts: Omit<SyncPair, "id" | "createdAt">) => {
+  handle("sync:add-pair", async (_e, rendererOpts: Omit<SyncPair, "id" | "createdAt">) => {
     // Validate required fields
-    if (typeof opts !== "object" || opts === null) throw new Error("Invalid sync pair");
+    if (typeof rendererOpts !== "object" || rendererOpts === null) throw new Error("Invalid sync pair");
+    // Never from the renderer: writing code-running paths from the server is
+    // turned on only through sync:set-allow-sensitive, behind a native
+    // dialog (bounty report 2026-12-13). Dropped, not refused, so an older
+    // renderer that echoes a whole pair object still works.
+    const { allowSensitive: _allowSensitive, ...opts } = rendererOpts;
     assertString(opts.workspaceId, "workspaceId");
     assertString(opts.workspaceName, "workspaceName");
     assertString(opts.localPath, "localPath");
@@ -316,6 +321,39 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
     }
   });
   withPair("sync:dismiss-pending-deletion", (pairId) => engine.dismissPendingDeletion(pairId));
+
+  // Let a pair write paths from the server that can run code or grant access
+  // here (.vscode/tasks.json, .npmrc, a shell rc file, a PowerShell profile:
+  // sensitive-path.ts). Off by default (bounty report 2026-12-13). Turning it
+  // on is asked in a native dialog owned by this process, naming the folder,
+  // because the renderer runs remote script and a button there is no proof a
+  // person pressed it; the folder shown comes from the saved config, never
+  // from the renderer. Turning it off protects more and is a plain call.
+  // Resolves to the pair's setting afterwards.
+  const askingAboutSensitive = new Set<string>();
+  handle("sync:set-allow-sensitive", async (event, { pairId, allow }): Promise<boolean> => {
+    assertString(pairId, "pairId");
+    if (typeof allow !== "boolean") throw new Error("allow must be a boolean");
+    const pair = (await engine.getConfig()).pairs.find((p) => p.id === pairId);
+    if (!pair) throw new Error("Pair not found");
+    const current = pair.allowSensitive === true;
+    if (allow === current) return current;
+    if (!allow) {
+      await engine.updatePair(pairId, { allowSensitive: false });
+      return false;
+    }
+    // One dialog per pair at a time: a renderer cannot stack them.
+    if (askingAboutSensitive.has(pairId)) return current;
+    askingAboutSensitive.add(pairId);
+    try {
+      const yes = await confirmDangerousAction({ kind: "allow-sensitive-sync", localPath: pair.localPath }, event.sender);
+      if (!yes) return false;
+      await engine.updatePair(pairId, { allowSensitive: true });
+      return true;
+    } finally {
+      askingAboutSensitive.delete(pairId);
+    }
+  });
 
   // Forward engine events to renderer.
   //

@@ -2,5 +2,9 @@
   "native.action.openAnyway",
   "native.description.dosyaDoesNotRecognizeThisTypeOfFileSome",
   "native.description.thisFileCanRunAsAProgramOnYour",
-  "native.heading.openProgramFileName"
+  "native.heading.openProgramFileName",
+  "sync.action.allowTheseFiles",
+  "sync.action.stopAllowingFilesThatCanRunCode",
+  "sync.description.filesLikeVscodeTasksJsonNpmrcAndShellStartup",
+  "sync.heading.allowFilesThatCanRunCodeFromTheServer"
 ]

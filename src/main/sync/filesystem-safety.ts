@@ -13,6 +13,28 @@ export class UnsafeSyncPathError extends Error {
   }
 }
 
+/**
+ * A server-to-local write refused because the path can run code or grant
+ * access on this computer (sensitive-path.ts) and the pair does not allow
+ * such paths. A subclass so every place that already skips and ledgers an
+ * unsafe path does the same with this one; the engine reports it once per
+ * path (SyncEngine.recordSensitiveRefusal) instead of on every cycle.
+ */
+export class SensitiveSyncPathError extends UnsafeSyncPathError {
+  readonly relPath: string;
+  readonly reason: string;
+
+  constructor(relPath: string, reason: string) {
+    super(relPath, reason);
+    this.name = "SensitiveSyncPathError";
+    this.relPath = relPath;
+    this.reason = reason;
+    this.message = `"${relPath}" was not written from the server because ${reason}. `
+      + `Sync does not write files that can run code or change settings on this computer `
+      + `unless the sync folder allows them (Sync > Issues > Allow these files).`;
+  }
+}
+
 export function prepareSafeSyncPath(
   syncRoot: string,
   relPath: string,

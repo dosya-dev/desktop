@@ -3,7 +3,8 @@ import { access, lstat, readdir, stat, statfs, unlink, mkdir } from "fs/promises
 import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
-import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, UnsafeSyncPathError } from "./filesystem-safety";
+import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, SensitiveSyncPathError, UnsafeSyncPathError } from "./filesystem-safety";
+import { sensitiveDownloadPathReason } from "./sensitive-path";
 import { isProtectedName, isRemotePathIgnored, isSyncTrashName, REMOTE_FOLDS_CASE, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
 import type { SyncIndex, PairMeta } from "./index-db";
@@ -1504,6 +1505,10 @@ export class SyncEngine extends EventEmitter {
   // ── Path safety ───────────────────────────────────────────────────
 
   private recordUnsafePath(rt: PairRuntime, relPath: string, error: UnsafeSyncPathError): void {
+    if (error instanceof SensitiveSyncPathError) {
+      this.recordSensitiveRefusal(rt, relPath, error);
+      return;
+    }
     this.putError(rt, {
       filePath: relPath,
       error: error.message,
@@ -1548,6 +1553,56 @@ export class SyncEngine extends EventEmitter {
     if (this.remotePathIgnored(rt, relPath, isDirectory)) {
       throw new UnsafeSyncPathError(relPath, "excluded from this sync pair, so nothing is written there");
     }
+    const sensitive = this.sensitiveWriteRefusal(rt, relPath, isDirectory);
+    if (sensitive) throw sensitive;
+  }
+
+  /**
+   * The refusal for a server-to-local write of a path that can run code or
+   * grant access here (`.vscode/tasks.json`, `.claude/settings.json`,
+   * `.npmrc`, a PowerShell profile: sensitive-path.ts), or null when the
+   * write may go ahead. A collaborator on a two-way or pull pair, or a File
+   * Request uploader, could place such a file in someone's sync root and it
+   * was written silently (bounty report 2026-12-13). Only the server-to-local
+   * direction is refused: a sensitive file that already lives here keeps
+   * uploading. The pair opts in with allowSensitive, which only the main
+   * process sets, after a native confirmation (sync:set-allow-sensitive).
+   *
+   * Called from every write the server dictates: a download's target
+   * (prepareDownloadTarget, also under the remote fast path and a move's
+   * fallback fetch), a local folder creation, a local move to a server name
+   * (all three via assertRemoteWritable), and a conflict resolution that would
+   * pull the server copy (raiseConflict, resolveConflict).
+   */
+  private sensitiveWriteRefusal(rt: PairRuntime, relPath: string, isDirectory: boolean): SensitiveSyncPathError | null {
+    if (rt.pair.allowSensitive === true) return null;
+    const reason = sensitiveDownloadPathReason(relPath, { directory: isDirectory });
+    return reason ? new SensitiveSyncPathError(relPath, reason) : null;
+  }
+
+  /**
+   * Ledger a refused sensitive write once. The planner proposes the same
+   * write every cycle (the server still has the file), so an unchanged row
+   * is left alone: no log line, no status churn, nothing fetched. The row is
+   * an "unsafe-path" one, not permanent: permanent would also stop this
+   * path's local edits uploading, and the deletion gate already reads
+   * "unsafe-path" as "never written here".
+   */
+  private recordSensitiveRefusal(rt: PairRuntime, relPath: string, error: SensitiveSyncPathError): void {
+    const existing = this.index.getError(rt.pair.id, relPath);
+    if (existing?.kind === "unsafe-path" && existing.error === error.message) return;
+    this.putError(rt, {
+      filePath: relPath,
+      error: error.message,
+      retryCount: 0,
+      lastAttemptAt: Date.now(),
+      permanent: false,
+      kind: "unsafe-path",
+    });
+    this.log(rt.pair.id, `Skipped "${relPath}" from the server: ${error.reason}`);
+    this.addNotice(rt, "sensitive-skipped",
+      "Some files from the server were not written because they can run code or change settings on this computer. "
+      + "They are listed with the files not synced. Allow them only if you trust everyone who can add files to this folder.");
   }
 
   private async prepareDownloadTarget(rt: PairRuntime, relPath: string): Promise<{
@@ -2318,7 +2373,15 @@ export class SyncEngine extends EventEmitter {
     // 4. Concurrent uploads (via uploadLocalFile which uses semaphore)
     // 5. Sequential: moves, deletes, conflicts
     const localFolderActions = actions.filter(a => a.type === "create-local-folder");
-    const downloadActions = actions.filter(a => a.type === "download-new" || a.type === "download-update");
+    const downloadActions = actions.filter((a): a is Extract<SyncAction, { type: "download-new" | "download-update" }> => {
+      if (a.type !== "download-new" && a.type !== "download-update") return false;
+      // Refused before the download manifest is asked for, so a skipped
+      // sensitive file costs no request on any cycle (see sensitiveWriteRefusal).
+      const relPath = toRelPath(rt.pair.localPath, a.type === "download-new" ? join(a.localDir, a.remoteFile.name) : a.localPath);
+      const sensitive = this.sensitiveWriteRefusal(rt, relPath, false);
+      if (sensitive) { this.recordSensitiveRefusal(rt, relPath, sensitive); return false; }
+      return true;
+    });
     const remoteFolderActions = actions.filter(a => a.type === "create-remote-folder");
     const uploadActions = actions.filter(a => a.type === "upload-new" || a.type === "upload-update");
     const otherActions = actions.filter(a =>
@@ -2901,6 +2964,16 @@ export class SyncEngine extends EventEmitter {
 
     if ((rt.pair.conflictStrategy || "keep-both") === "keep-both") {
       const original = basename(conflict.localPath);
+      // Keep-both moves the local file aside and then pulls the server copy
+      // to its name. A pull this pair refuses would leave the local file
+      // renamed and nothing in its place, so the card stays for the user
+      // (keeping the local version still works) and nothing is moved.
+      const conflictRelPath = toRelPath(rt.pair.localPath, conflict.localPath);
+      const sensitive = this.sensitiveWriteRefusal(rt, conflictRelPath, false);
+      if (sensitive) {
+        this.recordSensitiveRefusal(rt, conflictRelPath, sensitive);
+        return;
+      }
       const autoKey = `${conflict.pairId}\0${conflict.localPath}`;
       const now = Date.now();
       if (!mayAutoKeepBoth({ fileName: original, lastAutoAt: this.autoKeptBothAt.get(autoKey), now })) {
@@ -5930,6 +6003,7 @@ export class SyncEngine extends EventEmitter {
         remoteFolderName: rt.pair.remoteFolderName,
         localPath: rt.pair.localPath,
         syncMode: rt.pair.syncMode || "push-safe",
+        allowSensitive: rt.pair.allowSensitive === true,
         status: rt.status,
         lastSyncedAt: rt.state.lastFullSyncAt || null,
         errorMessage: rt.errorMessage,
@@ -6556,6 +6630,13 @@ export class SyncEngine extends EventEmitter {
 
     // Resolve asynchronously - awaited so IPC handler propagates errors
     try {
+      // Keep-remote and keep-both end with the server copy written at this
+      // path. Refused up front, before the local file is trashed or moved
+      // aside: the catch below ledgers it and puts the card back.
+      if (resolution !== "keep-local") {
+        const sensitive = this.sensitiveWriteRefusal(rt, toRelPath(rt.pair.localPath, conflict.localPath), false);
+        if (sensitive) throw sensitive;
+      }
       if (resolution === "keep-local") {
         const relPath = toRelPath(rt.pair.localPath, conflict.localPath);
         const safePath = await prepareSafeSyncPath(rt.pair.localPath, relPath, {

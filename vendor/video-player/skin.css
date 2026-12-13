@@ -395,7 +395,9 @@
 .dp .vjs-mouse-display .vjs-time-tooltip {
   position: absolute;
   bottom: 14px;
-  left: 0;
+  /* No `left` and no centering transform: video.js writes an inline
+     `right: -Npx` that centers the bubble and keeps it inside the player.
+     Pinning the left side too collapses the box under its own text. */
   padding: 4px 7px;
   border: 1px solid var(--dp-hair);
   border-radius: 6px;
@@ -405,7 +407,6 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  transform: translateX(-50%);
 }
 
 .dp-marker {

@@ -35,6 +35,7 @@ import {
   Bug,
   History,
   Folder,
+  ShieldOff,
 } from "lucide-react";
 import { useSyncStore, type SyncPairRuntimeStatus, type SyncLogEntry, type ActiveTransfer } from "@/lib/sync-store";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -689,6 +690,22 @@ export function SyncPage() {
                             {t("sync.action.showBothVersions")}
                           </button>
                         )}
+                        {n.kind === "sensitive-skipped" && (
+                          // Files that can run code were skipped. Allowing
+                          // them is asked again in a native dialog by main;
+                          // a cancel there changes nothing.
+                          <button
+                            onClick={() => {
+                              void window.electronAPI.setSyncAllowSensitive(p.pairId, true)
+                                .then(() => refresh())
+                                .catch((e: { message?: string } | undefined) => { toast.error(ipcErrorText(e?.message, t("sync.error.couldNotApplyThatTryAgain"))); });
+                            }}
+                            className="mt-2 rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-[var(--color-bg-secondary)]"
+                            style={{ borderColor: "var(--color-border)" }}
+                          >
+                            {t("sync.action.allowTheseFiles")}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )),
@@ -1086,6 +1103,27 @@ const SyncPairRow = memo(function SyncPairRow({
                     >
                       <FolderOpen size={13} /> {t("sync.action.openFolder")}
                     </button>
+                    {pair.allowSensitive && (
+                      // Only after the user allowed code-running files in a
+                      // native dialog; turning it off needs no dialog.
+                      <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={-1}
+                        onClick={async () => {
+                          setShowMenu(false);
+                          try {
+                            await window.electronAPI.setSyncAllowSensitive(pair.pairId, false);
+                          } catch (e) {
+                            toast.error(ipcErrorText((e as { message?: string } | undefined)?.message, t("sync.error.couldNotApplyThatTryAgain")));
+                          }
+                          onRefresh();
+                        }}
+                        className="flex w-full items-start gap-2 px-3 py-1.5 text-start text-sm hover:bg-[var(--color-bg-secondary)] focus:outline-none focus-visible:bg-[var(--color-bg-secondary)]"
+                      >
+                        <ShieldOff size={13} className="mt-0.5 shrink-0" /> {t("sync.action.stopAllowingFilesThatCanRunCode")}
+                      </button>
+                    )}
                     <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />
                     <button
                       type="button"

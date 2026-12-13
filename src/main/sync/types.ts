@@ -29,6 +29,15 @@ export interface SyncPair {
   conflictStrategy: "last-write-wins" | "keep-both";
   enabled: boolean;
   createdAt: number;
+  /**
+   * Write paths from the server that can run code or grant access on this
+   * computer (`.vscode/tasks.json`, `.npmrc`, a shell rc file, a PowerShell
+   * profile: sensitive-path.ts). Absent or false: such files are skipped and
+   * listed, never written (bounty report 2026-12-13). Set only by the main
+   * process after a native confirmation (sync:set-allow-sensitive); the
+   * renderer cannot pass it on sync:add-pair or sync:update-pair.
+   */
+  allowSensitive?: boolean;
 }
 
 export interface SelectiveFolder {
@@ -264,7 +273,7 @@ export interface PendingDeletionStatus {
 
 /** A non-fatal, user-visible condition attached to a pair. */
 export interface SyncNotice {
-  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash";
+  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash" | "sensitive-skipped";
   message: string;
 }
 
@@ -275,6 +284,8 @@ export interface SyncPairRuntimeStatus {
   remoteFolderName: string;
   localPath: string;
   syncMode: SyncMode;
+  /** SyncPair.allowSensitive, so the pair menu can offer to turn it off. */
+  allowSensitive?: boolean;
   status: SyncPairStatus;
   lastSyncedAt: number | null;
   errorMessage: string | null;

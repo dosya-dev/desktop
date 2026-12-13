@@ -39,7 +39,15 @@ export type DangerousAction =
    * could answer for them. `localPath` and `count` come from the engine's own
    * status, never from the renderer.
    */
-  | { kind: "confirm-pending-deletion"; localPath: string; count: number };
+  | { kind: "confirm-pending-deletion"; localPath: string; count: number }
+  /**
+   * sync:set-allow-sensitive turning ON (bounty report 2026-12-13): the pair
+   * starts writing files from the server that can run code or change
+   * settings here (.vscode/tasks.json, .npmrc, shell startup files:
+   * sync/sensitive-path.ts). `localPath` comes from the saved config, never
+   * from the renderer.
+   */
+  | { kind: "allow-sensitive-sync"; localPath: string };
 
 export interface ConfirmPrompt {
   message: string;
@@ -53,8 +61,8 @@ type Translate = (key: MessageKey, values?: Record<string, string | number>) => 
 /**
  * The dialog copy. Factory reset, launch at login, install update and the
  * held deletion use strings the app already ships in every language; the
- * open-program and open-unknown-type strings are English-only until
- * translated (src/i18n/untranslated.json).
+ * open-program, open-unknown-type and allow-sensitive-sync strings are
+ * English-only until translated (src/i18n/untranslated.json).
  */
 export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt {
   const cancel = t("common.cancel");
@@ -99,6 +107,14 @@ export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt 
         message: t("sync.description.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt", { count: action.count }),
         detail: `${action.localPath}\n\n${t("sync.description.thisUsuallyMeansADriveWasUnpluggedOrA")}`,
         buttons: [cancel, t("sync.action.deleteFromTheCloudToo")],
+      };
+    case "allow-sensitive-sync":
+      // The folder on a line of its own (data, not a sentence to translate),
+      // then what allowing does and who it trusts.
+      return {
+        message: t("sync.heading.allowFilesThatCanRunCodeFromTheServer"),
+        detail: `${action.localPath}\n\n${t("sync.description.filesLikeVscodeTasksJsonNpmrcAndShellStartup")}`,
+        buttons: [cancel, t("sync.action.allowTheseFiles")],
       };
   }
 }

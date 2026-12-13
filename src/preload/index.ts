@@ -368,6 +368,10 @@ const electronAPI = {
   // (or the hold was already gone): the hold then stays as it was.
   confirmPendingDeletion: (pairId: string): Promise<boolean> => ipcRenderer.invoke("sync:confirm-pending-deletion", { pairId }),
   dismissPendingDeletion: (pairId: string): Promise<void> => ipcRenderer.invoke("sync:dismiss-pending-deletion", { pairId }),
+  // Turning it on is asked in a native dialog by main; resolves to the pair's
+  // setting afterwards (false when the user cancelled there).
+  setSyncAllowSensitive: (pairId: string, allow: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("sync:set-allow-sensitive", { pairId, allow }),
   onSyncStatusChanged: (cb: (status: any) => void): (() => void) => {
     const handler = (_e: Electron.IpcRendererEvent, status: any) => cb(status);
     ipcRenderer.on("sync:status-changed", handler);

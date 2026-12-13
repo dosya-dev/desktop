@@ -7,7 +7,7 @@ import type { SyncPairStatus } from "../../main/sync/types";
 
 /** Mirrors SyncNotice in src/main/sync/types.ts. */
 export interface SyncNotice {
-  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash";
+  kind: "degraded-watch" | "files-skipped" | "conflict-copy" | "deletions-held" | "sync-trash" | "sensitive-skipped";
   message: string;
 }
 
@@ -33,6 +33,8 @@ export interface SyncPairRuntimeStatus {
   remoteFolderName: string;
   localPath: string;
   syncMode: string;
+  /** Writes files that can run code from the server (off unless confirmed in a native dialog). */
+  allowSensitive?: boolean;
   status: SyncPairStatus;
   lastSyncedAt: number | null;
   errorMessage: string | null;
