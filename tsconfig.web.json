@@ -59,6 +59,8 @@
   // Same reason as tsconfig.node.json's exclude, now that renderer logic has
   // unit tests too: Node's test runner needs the .ts extension in an import
   // specifier, which "moduleResolution": "bundler" rejects. Vite bundles from
-  // the renderer entry point and never reaches a test file.
-  "exclude": ["src/**/*.test.ts"]
+  // the renderer entry point and never reaches a test file. The shared
+  // package's tests are left to its own tsconfig: they read sibling apps
+  // (regions.unit.test.ts imports apps/web), which sit outside this project.
+  "exclude": ["src/**/*.test.ts", "../../packages/shared/src/**/*.test.ts"]
 }

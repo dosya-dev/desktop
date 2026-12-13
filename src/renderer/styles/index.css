@@ -934,4 +934,18 @@ html[data-theme-sweep]::view-transition {
    utilities sit above the base layer. */
 @layer base {
   :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+  /* Everything clickable shows the hand, the way links already do. Tailwind v4
+     dropped v3's button { cursor: pointer }, so plain buttons showed the arrow
+     while links next to them showed the hand. In the base layer so a
+     component's own cursor-* utility still wins. Same rule as apps/web. */
+  :is(button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"],
+      [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"],
+      [role="checkbox"], [role="radio"], summary, label[for], select) {
+    cursor: pointer;
+  }
+  :is(button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"],
+      [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"],
+      [role="checkbox"], [role="radio"], select):is(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: default;
+  }
 }

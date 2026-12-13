@@ -49,3 +49,16 @@ test("an empty path is not sensitive", () => {
   assert.equal(sensitiveDownloadPathReason(""), null);
   assert.equal(sensitiveDownloadPathReason("/"), null);
 });
+
+// Bounty report 2026-12-13 (ct_eV9b): HFS+ ignores zero-width and bidi
+// controls, so `.vscode​/tasks.json` opens the real `.vscode` there.
+test("sees through Unicode ignorable characters, for files and folders", () => {
+  for (const p of [
+    ".vscode​/tasks.json", ".vscode‮/tasks.json", ".husky​/pre-commit",
+    ".claude​/settings.json", ".npmrc​", "﻿.bashrc", ".bashrc.​",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, JSON.stringify(p));
+  }
+  assert.notEqual(sensitiveDownloadPathReason(".cursor​", { directory: true }), null);
+  assert.equal(sensitiveDownloadPathReason("notes​.txt"), null);
+});
