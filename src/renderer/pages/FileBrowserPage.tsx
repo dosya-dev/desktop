@@ -1170,9 +1170,12 @@ export function FileBrowserPage() {
         e.dataTransfer.effectAllowed = "move";
         setContextMenu(null);
         const count = itemCount(payload);
-        if (count > 1) {
+        // Always our own drag image, never Chromium's snapshot of the row:
+        // that can come out as a see-through copy of half the window laid
+        // over the real one, which reads as the whole UI breaking mid-drag.
+        {
           const ghost = document.createElement("div");
-          ghost.textContent = t("common.label.item", { count });
+          ghost.textContent = count > 1 ? t("common.label.item", { count }) : item.name;
           Object.assign(ghost.style, {
             // rtl-ok: pointer coordinates, parked off screen for the drag image
             position: "fixed", top: "-1000px", left: "-1000px",
@@ -1180,6 +1183,7 @@ export function FileBrowserPage() {
             background: "var(--color-primary)", color: "var(--color-primary-fg, #fff)",
             font: "500 12px system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
             whiteSpace: "nowrap", pointerEvents: "none",
+            maxWidth: "256px", overflow: "hidden", textOverflow: "ellipsis",
           });
           document.body.appendChild(ghost);
           e.dataTransfer.setDragImage(ghost, 0, 0);

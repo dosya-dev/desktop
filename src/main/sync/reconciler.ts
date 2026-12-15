@@ -113,6 +113,7 @@ async function scanLocal(
   const files = into?.files ?? new Map<string, LocalFile>();
   const dirs = into?.dirs ?? new Set<string>();
   const skippedTooLarge: string[] = into?.skippedTooLarge ?? [];
+  const skippedOther: string[] = into?.skippedOther ?? [];
   let yieldCounter = 0;
   // True if ANY directory failed to read. When set, the reconciler must NOT
   // treat locally-absent files as deletions - they may just be unreadable
@@ -154,6 +155,10 @@ async function scanLocal(
         await walk(fullPath, depth + 1);
       } else if (entry.isFile()) {
         fileEntries.push({ fullPath, relPath });
+      } else {
+        // A symlink, socket or device: left out on purpose, but remembered,
+        // so a tracked file that became one is not read as deleted here.
+        skippedOther.push(relPath);
       }
     }
 
@@ -166,7 +171,7 @@ async function scanLocal(
       for (let j = 0; j < batch.length; j++) {
         const s = stats[j];
         if (!s) { incomplete = true; continue; }
-        if (!s.isFile()) continue;
+        if (!s.isFile()) { skippedOther.push(batch[j].relPath); continue; }
         if (s.size > MAX_SYNCABLE_BYTES) {
           skippedTooLarge.push(batch[j].relPath);
           continue;
@@ -190,7 +195,7 @@ async function scanLocal(
     into.incomplete = incomplete;
     return into;
   }
-  return { files, dirs, incomplete, skippedTooLarge };
+  return { files, dirs, incomplete, skippedTooLarge, skippedOther };
 }
 
 /** Tracked files in the base, by the view's count when it has one. */
@@ -246,6 +251,12 @@ interface LocalScan {
   dirs: Set<string>;
   incomplete: boolean;
   skippedTooLarge: string[];
+  /**
+   * Paths on disk the walk left out on purpose: symlinks, sockets, devices.
+   * Not synced, and not deleted: a tracked file found at one of them (or
+   * under one) keeps its server copy.
+   */
+  skippedOther: string[];
 }
 
 /**
@@ -350,7 +361,7 @@ function planFromScan(
 ): SyncAction[] {
   const { onSkippedTooLarge, onUnknownParent, onDeletionsSuppressed, onStaleRecords, onCaseCollisions } = cb;
   const actions: SyncAction[] = [];
-  const { files: localFiles, dirs: localDirs, incomplete: localScanIncomplete, skippedTooLarge } = scan;
+  const { files: localFiles, dirs: localDirs, incomplete: localScanIncomplete, skippedTooLarge, skippedOther } = scan;
   if (acc) {
     acc.skipped.push(...skippedTooLarge);
     if (localScanIncomplete) acc.incomplete = true;
@@ -454,7 +465,7 @@ function planFromScan(
 
   if (!localScanIncomplete && (onStaleRecords || acc)) {
     // By pathKey, like the planner views: a case-only rename is still here.
-    const skipped = new Set(skippedTooLarge.map(pathKey));
+    const skipped = new Set([...skippedTooLarge, ...skippedOther].map(pathKey));
     const listed = restrict ? restrict.listed : (id: string) => remote.hasFile(id);
     const stale: string[] = [];
     for (const record of baseFiles()) {
@@ -468,7 +479,7 @@ function planFromScan(
     else if (stale.length > 0) onStaleRecords?.(stale);
   }
 
-  const ops = plan({
+  const planned = plan({
     local: plannerLocal,
     remote: restrict ? restrict.lookup : side.lookup,
     base: planBase,
@@ -477,6 +488,22 @@ function planFromScan(
     localScanIncomplete,
     keyOf: pathKey,
   });
+  // A tracked file the walk saw but left out (over the size limit, now a
+  // symlink or other special file, or under one) is not deleted here: it
+  // only looks absent to the planner. Deleting the server copy for it took
+  // the file away from everyone else in the folder.
+  const unseen = new Set([...skippedTooLarge, ...skippedOther].map(pathKey));
+  const isUnseen = (relPath: string): boolean => {
+    if (unseen.size === 0) return false;
+    let key = pathKey(relPath);
+    for (;;) {
+      if (unseen.has(key)) return true;
+      const cut = key.lastIndexOf("/");
+      if (cut <= 0) return false;
+      key = key.slice(0, cut);
+    }
+  };
+  const ops = unseen.size === 0 ? planned : planned.filter((op) => !(op.kind === "delete-remote" && isUnseen(op.relPath)));
 
   const abs = (relPath: string): string => join(pair.localPath, relPath);
   const raiseConflict = (
@@ -597,6 +624,15 @@ function planFromScan(
       case "delete-local": {
         const record = base.fileById(op.baseRemoteId);
         if (!record) break;
+        // Still on the server, only moved into a path this pair ignores
+        // (renamed to "x.dosya-upload", moved under ".git/" or an excluded
+        // folder). Not a deletion: anyone with write access could otherwise
+        // remove the file from every synced computer with one rename. The
+        // local copy stays; it is no longer synced.
+        if (side.isIgnoredFile(op.baseRemoteId)) {
+          console.warn(`[sync] Keeping ${op.relPath}: it was renamed or moved on the server into a path this pair ignores.`);
+          break;
+        }
         actions.push({ type: "delete-local", localPath: abs(op.relPath), record });
         break;
       }
@@ -954,6 +990,8 @@ type Probe =
   | { kind: "file"; relPath: string; sizeBytes: number; mtimeMs: number }
   | { kind: "dir"; relPath: string; abs: string; depth: number }
   | { kind: "too-large"; relPath: string }
+  /** On disk, but not a regular file or folder (a symlink, socket, device). */
+  | { kind: "not-regular"; relPath: string }
   | { kind: "absent" }
   | { kind: "unreadable" };
 
@@ -1006,17 +1044,17 @@ class LocalProbe {
       if (entry.isFile() && isSyncTempFile(entry.name)) return { kind: "absent" };
       if (shouldIgnoreEntry(entry.name, entry.isDirectory(), this.patterns, full)) return { kind: "absent" };
       if (i < segments.length - 1) {
-        if (!entry.isDirectory()) return { kind: "absent" };
+        if (!entry.isDirectory()) return entry.isFile() ? { kind: "absent" } : { kind: "not-regular", relPath: toRelPath(this.root, full) };
         dirAbs = full;
         depth++;
         continue;
       }
       const display = toRelPath(this.root, full);
       if (entry.isDirectory()) return { kind: "dir", relPath: display, abs: full, depth: depth + 1 };
-      if (!entry.isFile()) return { kind: "absent" };
+      if (!entry.isFile()) return { kind: "not-regular", relPath: display };
       const s = await stat(longPath(full)).catch(() => null);
       if (!s) return { kind: "unreadable" };
-      if (!s.isFile()) return { kind: "absent" };
+      if (!s.isFile()) return { kind: "not-regular", relPath: display };
       if (s.size > MAX_SYNCABLE_BYTES) return { kind: "too-large", relPath: display };
       return { kind: "file", relPath: display, sizeBytes: s.size, mtimeMs: s.mtimeMs };
     }
@@ -1090,7 +1128,7 @@ async function scopeScan(
   const source = rows.remoteSource();
   const view = side.lookupOver(source);
   const probe = new LocalProbe(pair.localPath, pair.excludedPatterns);
-  const scan: LocalScan = { files: new Map(), dirs: new Set(), incomplete: scope.assumeIncomplete === true, skippedTooLarge: [] };
+  const scan: LocalScan = { files: new Map(), dirs: new Set(), incomplete: scope.assumeIncomplete === true, skippedTooLarge: [], skippedOther: [] };
 
   // ── 1. seeds ──
   const keys = new Map<string, string>(); // key -> a spelling to probe
@@ -1201,6 +1239,9 @@ async function scopeScan(
         break;
       case "too-large":
         scan.skippedTooLarge.push(found.relPath);
+        break;
+      case "not-regular":
+        scan.skippedOther.push(found.relPath);
         break;
       case "unreadable":
         scan.incomplete = true;

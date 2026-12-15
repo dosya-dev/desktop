@@ -7,8 +7,41 @@
 // /__dosyaSearch/__dosyaSearchClear) and the postMessage shapes are a fixed
 // contract with the host - do not rename.
 
-import "../foliate-js/view.js";
+import { makeBook } from "../foliate-js/view.js";
 import { makeTxtBook } from "./txt.js";
+import { refuseBookScripts, sanitizeBookSections } from "./sanitize.ts";
+
+// Chapter iframes get no script permission where the engine allows it.
+// foliate-js asks for "allow-same-origin allow-scripts" only because of WebKit
+// bug 218086: there, listeners the parent adds to a sandboxed document without
+// allow-scripts never fire, which would kill clicks, links and keys. Probe for
+// exactly that, synchronously, on a throwaway frame's initial about:blank:
+// Chromium (and so the desktop app) passes and chapters lose allow-scripts;
+// WebKit fails and keeps it, behind the reader CSP and sanitize.ts. Any doubt
+// keeps foliate's default. build-reader.mjs makes the vendored paginator and
+// fixed-layout renderer read globalThis.__dosyaChapterSandbox.
+function chapterSandbox() {
+  const fallback = "allow-same-origin allow-scripts";
+  let frame = null;
+  try {
+    frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-same-origin");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.display = "none";
+    (document.body ?? document.documentElement).append(frame);
+    const doc = frame.contentDocument;
+    if (!doc) return fallback;
+    let fired = false;
+    doc.addEventListener("dosya-probe", () => { fired = true; });
+    doc.dispatchEvent(new Event("dosya-probe"));
+    return fired ? "allow-same-origin" : fallback;
+  } catch {
+    return fallback;
+  } finally {
+    frame?.remove();
+  }
+}
+globalThis.__dosyaChapterSandbox = chapterSandbox();
 
 const post = (msg) => window.ReactNativeWebView?.postMessage(JSON.stringify(msg));
 
@@ -311,12 +344,15 @@ window.__dosyaOpen = async () => {
     view.addEventListener("load", onLoad);
     view.addEventListener("external-link", onExternalLink);
 
-    if (config.format === "txt") {
-      const text = new TextDecoder("utf-8").decode(buffer);
-      await view.open(makeTxtBook(text, config.name));
-    } else {
-      await view.open(new File([buffer], config.name));
-    }
+    // The book is parsed here rather than inside view.open() so its sections
+    // can be wrapped BEFORE the renderer loads the first one: every chapter
+    // reaches its iframe through sanitizeBookSections (see sanitize.ts).
+    const book = config.format === "txt"
+      ? makeTxtBook(new TextDecoder("utf-8").decode(buffer), config.name)
+      : await makeBook(new File([buffer], config.name));
+    refuseBookScripts(book);
+    sanitizeBookSections(book);
+    await view.open(book);
     view.renderer?.setAttribute?.("flow", "paginated");
     // Turns on the paginator's eased page-turn animation. Without this
     // attribute, vendor/foliate-js/paginator.js's #scrollTo assigns the new

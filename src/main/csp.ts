@@ -185,3 +185,42 @@ export function devCsp(raw: CspInputs): string {
     "base-uri 'self'",
   ].map(tidy).join("; ");
 }
+
+/**
+ * The ebook reader's own policy, for app://bundle/reader/*.html.
+ *
+ * The reader (BookViewer.tsx frames /reader/index.html) renders UNTRUSTED
+ * books: foliate-js turns each chapter into a blob: document in a same-origin
+ * iframe, and a blob: document inherits the policy of the page that made it.
+ * Under packagedCsp() a book's chapter would sit beside the api, the document
+ * server and the R2 hosts in connect-src, in the origin that holds
+ * window.electronAPI. This is the reader page's meta policy
+ * (scripts/reader-template.mjs READER_CSP_HEADER) as a header, so it holds
+ * even if a build drops the meta again; scripts/lib/reader-parity.test.ts
+ * keeps the two equal.
+ *
+ * connect-src blob: only: the book bytes come from the parent through the
+ * __dosya* bridge, and sanitize.ts reads each chapter blob back to clean it.
+ * frame-ancestors 'self': only the app's own window may frame it.
+ */
+export function readerCsp(): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' blob:",
+    "img-src blob: data:",
+    "media-src blob: data:",
+    "font-src blob: data:",
+    "frame-src blob:",
+    "connect-src blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
+  ].join("; ");
+}
+
+/** True for a path the app:// handler serves the reader policy on. */
+export function isReaderDocument(rel: string): boolean {
+  return /^\/reader\/[^/]*\.html?$/i.test(rel);
+}

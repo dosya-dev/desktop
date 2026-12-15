@@ -184,3 +184,67 @@ describe("F21: the deletion valve is proportional and cumulative", () => {
     expect(actions.filter((a) => a.type === "delete-local")).toEqual([]);
   });
 });
+
+describe("a file moved on the server into an ignored path keeps its local copy", () => {
+  /** draft.txt, synced, then renamed/moved on the server as given. */
+  async function movedOnServer(name: string, folder: { id: string; name: string } | null, excludedPatterns: string[] = []) {
+    const fx = await syncedTree([{ id: "f_draft", rel: "draft.txt", folderId: null }], []);
+    const pair = { ...fx.pair, excludedPatterns };
+    const files = new Map(fx.remoteFiles);
+    const folders = new Map(fx.remoteFolders);
+    if (folder) folders.set(folder.id, { id: folder.id, name: folder.name, parent_id: ROOT_ID } as RemoteFolderInfo);
+    files.set("f_draft", { ...fx.remoteFiles.get("f_draft")!, name, folder_id: folder?.id ?? ROOT_ID, updated_at: 2 });
+    return { fx, pair, listing: { files, folders } };
+  }
+
+  test("renamed to an Office lock-file name (built-in ignore): not deleted", async () => {
+    const { fx, pair, listing } = await movedOnServer("~$draft.txt", null);
+    const actions = await reconcile(pair, listing, fx.base);
+    expect(actions.filter((a) => a.type === "delete-local")).toEqual([]);
+    const pull = await reconcileRemoteOnly(pair, listing, fx.base);
+    expect(pull.filter((a) => a.type === "delete-local")).toEqual([]);
+  });
+
+  test("moved under .git/: not deleted", async () => {
+    const { fx, pair, listing } = await movedOnServer("draft.txt", { id: "fld_git", name: ".git" });
+    const actions = await reconcile(pair, listing, fx.base);
+    expect(actions.filter((a) => a.type === "delete-local")).toEqual([]);
+    expect(await stat(join(pair.localPath, "draft.txt")).then(() => true)).toBe(true);
+  });
+
+  test("moved into a folder the pair excludes: not deleted", async () => {
+    const { fx, pair, listing } = await movedOnServer("draft.txt", { id: "fld_secret", name: "secret" }, ["secret"]);
+    const actions = await reconcile(pair, listing, fx.base);
+    expect(actions.filter((a) => a.type === "delete-local")).toEqual([]);
+    const pull = await reconcileRemoteOnly(pair, listing, fx.base);
+    expect(pull.filter((a) => a.type === "delete-local")).toEqual([]);
+  });
+});
+
+describe("a tracked file the walk left out is not deleted on the server", () => {
+  test("replaced by a symlink: no delete-remote", async () => {
+    const fx = await syncedTree([{ id: "f_a", rel: "a.txt", folderId: null }, { id: "f_b", rel: "b.txt", folderId: null }], []);
+    const { symlink, unlink } = await import("fs/promises");
+    await unlink(join(fx.pair.localPath, "a.txt"));
+    await symlink(join(fx.pair.localPath, "b.txt"), join(fx.pair.localPath, "a.txt"));
+    const actions = await reconcile(fx.pair, { files: fx.remoteFiles, folders: fx.remoteFolders }, fx.base);
+    expect(actions.filter((a) => a.type === "delete-remote")).toEqual([]);
+  });
+
+  test("grown past the size limit (sparse): no delete-remote", async () => {
+    const fx = await syncedTree([{ id: "f_a", rel: "a.txt", folderId: null }, { id: "f_b", rel: "b.txt", folderId: null }], []);
+    const { truncate } = await import("fs/promises");
+    await truncate(join(fx.pair.localPath, "a.txt"), 100 * 1024 * 1024 * 1024 + 1);
+    const skipped: string[][] = [];
+    const actions = await reconcile(fx.pair, { files: fx.remoteFiles, folders: fx.remoteFolders }, fx.base, undefined, (p) => skipped.push(p));
+    expect(actions.filter((a) => a.type === "delete-remote")).toEqual([]);
+    expect(skipped).toEqual([["a.txt"]]);
+  });
+
+  test("control: a tracked file really deleted locally still deletes on the server", async () => {
+    const fx = await syncedTree([{ id: "f_a", rel: "a.txt", folderId: null }, { id: "f_b", rel: "b.txt", folderId: null }, { id: "f_c", rel: "c.txt", folderId: null }], []);
+    await rm(join(fx.pair.localPath, "a.txt"));
+    const actions = await reconcile(fx.pair, { files: fx.remoteFiles, folders: fx.remoteFolders }, fx.base);
+    expect(actions.filter((a) => a.type === "delete-remote")).toHaveLength(1);
+  });
+});

@@ -54,6 +54,9 @@ export default defineConfig({
       // alias) which node:test cannot resolve either - same reason as
       // lan-peer.ts above, so this suite runs here too.
       "src/renderer/lib/lan-transport.test.ts",
+      // The reader's chapter sanitiser: needs DOMParser (jsdom), and is a
+      // verbatim copy of apps/web's test, vitest's describe/it included.
+      "src/renderer/lib/reader/reader-page/*.test.ts",
       // Pure-function tests ported straight from the web copy (see the file's
       // own header) - vitest's own `describe`/`it` don't run under node:test,
       // so this needs the same explicit carve-out as lan-peer.test.ts above.

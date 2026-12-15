@@ -1,0 +1,9 @@
+What's new in 3.2.1
+
+• Sync no longer writes files that can run code from the server, such as .vscode/tasks.json, Git hooks, .npmrc, shell startup files or coding assistant settings. They are listed under Sync > Issues, and you can allow them for a folder if you trust everyone who can add files to it.
+• Empty and error screens are quieter and fit the space they are in.
+• Every clickable control now shows the pointer cursor.
+• Dragging files to move them always shows the files you are moving.
+• The text preview no longer shows an earlier file after you switch files quickly.
+• The video player's hover time sits in the right place again.
+• Screen readers announce the notifications area in your language instead of English.

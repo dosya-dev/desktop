@@ -523,12 +523,19 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
   useEffect(() => {
     setPreviewError(false);
     setTextContent(null);
-    if (isText(file.name)) {
-      fetch(fileRawUrl({ fileId: file.id, query: utSuffix.replace(/^\?/, "") }), { credentials: "include" })
-        .then((r) => (r.ok ? r.text() : Promise.reject()))
-        .then((text) => setTextContent(text.slice(0, 2000)))
-        .catch(() => setPreviewError(true));
-    }
+    if (!isText(file.name)) return;
+    // A slow answer for the previous file (or one arriving after the panel is
+    // gone) must not overwrite this one: abort it and ignore whatever settles.
+    let live = true;
+    const ctrl = new AbortController();
+    fetch(fileRawUrl({ fileId: file.id, query: utSuffix.replace(/^\?/, "") }), { credentials: "include", signal: ctrl.signal })
+      .then((r) => (r.ok ? r.text() : Promise.reject()))
+      .then((text) => { if (live) setTextContent(text.slice(0, 2000)); })
+      .catch(() => { if (live) setPreviewError(true); });
+    return () => {
+      live = false;
+      ctrl.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.id, file.name, utSuffix]);
 

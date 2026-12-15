@@ -234,12 +234,14 @@ describe("toaster", () => {
     const props = toasterProps.at(-1)!;
     expect(props.position).toBe("bottom-left");
     expect(props.dir).toBe("rtl");
+    expect(props.containerAriaLabel).toBe("الإشعارات");
   });
 
-  it("keeps the exact props it had in en", async () => {
+  it("keeps the exact props it had in en, plus the translated region name", async () => {
     await render(<AppToaster />, "en");
     expect(toasterProps.at(-1)).toEqual({
       position: "bottom-right",
+      containerAriaLabel: "Notifications",
       toastOptions: {
         style: { fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" },
       },

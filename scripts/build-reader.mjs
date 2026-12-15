@@ -1,7 +1,8 @@
 import { build } from "esbuild";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { READER_TEMPLATE, readerTemplateProblems } from "./reader-template.mjs";
 
 /**
  * Inlines the ebook reader into one self-contained HTML string, mirroring
@@ -15,6 +16,38 @@ import { dirname, join } from "node:path";
  */
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+/**
+ * Chapter iframe sandbox, decided at runtime instead of hard-coded.
+ *
+ * foliate-js sandboxes every chapter iframe with "allow-same-origin
+ * allow-scripts". It needs same-origin (the paginator styles, measures and
+ * listens to the chapter document from the parent), but allow-scripts is only
+ * there for WebKit bug 218086: in WebKit, listeners the PARENT adds to a
+ * sandboxed document without allow-scripts never fire, so clicks, links and
+ * keys would die. Chromium and Firefox fire them. main.js probes for the bug
+ * and sets globalThis.__dosyaChapterSandbox; where the probe passes, chapters
+ * get no script permission at all.
+ *
+ * Patched at bundle time, not in the vendored files (VENDORED.md: never
+ * hand-patch). Each file must match exactly once, so an upstream re-vendor that
+ * moves the line fails the build rather than quietly restoring allow-scripts.
+ */
+const SANDBOX_LITERAL = "setAttribute('sandbox', 'allow-same-origin allow-scripts')";
+const SANDBOX_RUNTIME = "setAttribute('sandbox', globalThis.__dosyaChapterSandbox ?? 'allow-same-origin allow-scripts')";
+const chapterSandboxPlugin = {
+  name: "dosya-chapter-sandbox",
+  setup(b) {
+    b.onLoad({ filter: /foliate-js[\\/](paginator|fixed-layout)\.js$/ }, (args) => {
+      const src = readFileSync(args.path, "utf8");
+      const count = src.split(SANDBOX_LITERAL).length - 1;
+      if (count !== 1) {
+        throw new Error(`build-reader: expected one chapter sandbox literal in ${args.path}, found ${count}. Update chapterSandboxPlugin.`);
+      }
+      return { contents: src.replace(SANDBOX_LITERAL, SANDBOX_RUNTIME), loader: "js" };
+    });
+  },
+};
+
 const result = await build({
   entryPoints: [join(root, "src/renderer/lib/reader/reader-page/main.js")],
   bundle: true,
@@ -27,6 +60,7 @@ const result = await build({
   // URL, none of which survives being inlined into one string. view.js only
   // reaches it for PDFs, and this app renders those natively in its own viewer.
   external: ["./pdf.js"],
+  plugins: [chapterSandboxPlugin],
 });
 
 const js = result.outputFiles[0]?.text ?? "";
@@ -35,36 +69,10 @@ if (!js || js.trim().length === 0) {
   process.exit(1);
 }
 
-const TEMPLATE = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<style>
-  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
-  foliate-view { display: block; height: 100%; }
-  /* The gutter between the two pages of a spread. Drawn over the paginator
-     because its layout lives in a closed shadow root we cannot style into.
-     currentColor at low alpha so it reads on any reading theme without being
-     told which one is active. */
-  #dosya-gutter {
-    position: fixed;
-    top: 6%;
-    bottom: 6%;
-    left: 50%;
-    width: 1px;
-    background: currentColor;
-    opacity: 0.14;
-    pointer-events: none;
-    display: none;
-  }
-</style>
-</head>
-<body>
-<script src="./reader.js"></script>
-</body>
-</html>
-`;
+// The page, its CSP meta and the checks it has to pass live in
+// reader-template.mjs (shared verbatim with apps/web), where a unit test can
+// reach them without a build.
+const TEMPLATE = READER_TEMPLATE;
 
 const outDir = join(root, "src/renderer/public/reader");
 mkdirSync(outDir, { recursive: true });
@@ -93,11 +101,12 @@ const SHIM = `// Host bridge shim, PREPENDED into the bundle rather than written
 window.ReactNativeWebView = { postMessage: function (m) { parent.postMessage(m, location.origin); } };
 `;
 writeFileSync(join(outDir, "reader.js"), SHIM + js);
-// GUARD: an inline <script> here is silently fatal under `script-src 'self'`
-// - the reader loads, executes nothing, and the viewer falls back to a Download
-// button that looks like the feature was never built. Fail the build instead.
-if (/<script(?![^>]*\ssrc=)/i.test(TEMPLATE)) {
-  console.error("build-reader: the reader page contains an inline <script>, which the embedding CSP blocks. Move it into the bundle.");
+// GUARD: no inline <script> (silently fatal under `script-src 'self'`), and
+// the reader's own strict CSP <meta> must be there. Without it the page falls
+// back to the app's global policy, which is what shipped once. Fail the build.
+const problems = readerTemplateProblems(TEMPLATE);
+if (problems.length) {
+  for (const p of problems) console.error(`build-reader: ${p}`);
   process.exit(1);
 }
 writeFileSync(join(outDir, "index.html"), TEMPLATE);

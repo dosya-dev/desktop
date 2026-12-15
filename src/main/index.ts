@@ -7,7 +7,7 @@ gracefulify(fs);
 import { app, BrowserWindow, shell, powerMonitor, powerSaveBlocker, session, ipcMain, protocol, net, screen, Notification } from "electron";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { dirname, join, resolve, sep } from "path";
+import { dirname, join, relative, resolve, sep } from "path";
 import { pathToFileURL } from "url";
 import { flushSentry, initSentryMain } from "./telemetry";
 
@@ -30,6 +30,7 @@ import { DEEP_LINK_SCHEME, findDeepLinkArg, macProtocolRepairNeeded, protocolCli
 import { browserSignInUrl, PROD_WEB_APP_BASE } from "./oauth-start";
 import { linuxProtocolInstallPlan } from "./linux-protocol";
 import { setupSession, appDocumentCsp } from "./session";
+import { isReaderDocument, readerCsp } from "./csp";
 import { isUnexpectedSessionLoss } from "./session-events";
 import { isApiSessionCookie, HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE } from "./session-cookie";
 import { originAllowed } from "./trusted-origins";
@@ -163,12 +164,15 @@ function registerAppProtocol(): void {
    * anywhere. `new Headers(res.headers)` copies the lot, so nothing has to be
    * re-derived by hand.
    */
-  const documentResponse = async (fileUrl: string): Promise<Response> => {
+  const documentResponse = async (fileUrl: string, policy: string = documentCsp): Promise<Response> => {
     const res = await net.fetch(fileUrl);
     const headers = new Headers(res.headers);
-    headers.set("Content-Security-Policy", documentCsp);
+    headers.set("Content-Security-Policy", policy);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
+
+  /** A served file as a bundle path, "/reader/index.html", "/" separated. */
+  const bundlePath = (filePath: string): string => "/" + relative(rendererRoot, filePath).split(sep).join("/");
 
   protocol.handle(APP_SCHEME, async (request) => {
     let rel: string;
@@ -199,8 +203,17 @@ function registerAppProtocol(): void {
       // with untrusted input in it as the only one with no policy at all.
       // Whatever .html is added here next gets the policy by default, which
       // is the right direction for that mistake to be impossible in.
-      return filePath.endsWith(".html")
-        ? await documentResponse(pathToFileURL(filePath).toString())
+      // Case-insensitive: on a case-insensitive filesystem (macOS, Windows)
+      // a request for `/reader/INDEX.HTML` resolves to the same file, and a
+      // case-sensitive test would hand it back without the policy.
+      //
+      // The reader page gets its OWN strict policy (csp.ts readerCsp), not
+      // the app's: its blob: chapters inherit whatever it has, and the app's
+      // policy reaches the api and the document server. Matched on the
+      // RESOLVED file (so `//reader/`, `/x/../reader/` cannot dodge it),
+      // case-insensitively, like the .html test.
+      return /\.html?$/i.test(filePath)
+        ? await documentResponse(pathToFileURL(filePath).toString(), isReaderDocument(bundlePath(filePath)) ? readerCsp() : documentCsp)
         : await net.fetch(pathToFileURL(filePath).toString());
     } catch {
       // Unknown asset → serve index.html so client-side routing still

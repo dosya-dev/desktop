@@ -10,18 +10,18 @@ test.describe("File Browser", () => {
     await expect(appPage.getByRole("table").getByText("Documents")).toBeVisible();
   });
 
-  test("shows New folder button", async ({ appPage }) => {
+  test("New menu offers a folder", async ({ appPage }) => {
     await navigateTo(appPage, "/files");
 
-    await expect(
-      appPage.getByRole("button", { name: /new folder/i }),
-    ).toBeVisible();
+    await appPage.getByRole("button", { name: "New", exact: true }).click();
+    await expect(appPage.getByRole("menuitem", { name: "Folder", exact: true })).toBeVisible();
   });
 
-  test("New folder button opens create folder modal", async ({ appPage }) => {
+  test("New folder opens create folder modal", async ({ appPage }) => {
     await navigateTo(appPage, "/files");
 
-    await appPage.getByRole("button", { name: /new folder/i }).click();
+    await appPage.getByRole("button", { name: "New", exact: true }).click();
+    await appPage.getByRole("menuitem", { name: "Folder", exact: true }).click();
 
     // Modal with "Create folder" title and input
     await expect(appPage.getByText("Create folder")).toBeVisible();

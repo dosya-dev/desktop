@@ -51,7 +51,7 @@ test.describe("Application menu", () => {
     expect(file.items.find((i) => i.label === "New Folder…")?.enabled).toBe(false);
 
     await navigateTo(appPage, "/files");
-    await expect(appPage.getByText("New folder")).toBeVisible();
+    await expect(appPage.getByRole("button", { name: "New", exact: true })).toBeVisible();
     // The renderer reports its route; the menu rebuilds.
     await expect.poll(async () => (await readMenu(appPage)).find((m) => m.label === "File")!.items.find((i) => i.label === "New Folder…")?.enabled).toBe(true);
 

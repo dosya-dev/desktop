@@ -136,9 +136,25 @@ test.describe("Renderer Content-Security-Policy", () => {
       headers["content-security-policy"],
       "app://bundle/reader/index.html must carry a Content-Security-Policy",
     ).toBeTruthy();
-    expect(headers["content-security-policy"]).toContain("object-src 'none'");
-    expect(headers["content-security-policy"]).toContain("base-uri 'self'");
+    // And it is the reader's OWN strict policy (csp.ts readerCsp), not the
+    // app's: its blob: chapters inherit it, and the app's policy reaches the
+    // api, the document server and the R2 hosts.
+    const policy = headers["content-security-policy"];
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("script-src 'self';");
+    expect(policy).toContain("connect-src blob:;");
+    expect(policy).toContain("object-src 'none'");
+    expect(policy).toContain("base-uri 'none'");
+    expect(policy).toContain("frame-ancestors 'self'");
+    expect(policy).not.toMatch(/https?:|wss?:/);
     expect(headers["content-type"]).toMatch(/text\/html/);
+  });
+
+  test("the reader policy cannot be dodged by spelling the path differently", async ({ appPage }) => {
+    for (const url of ["app://bundle/READER/INDEX.HTML", "app://bundle//reader/index.html", "app://bundle/x/../reader/index.html"]) {
+      const { headers } = await probe(appPage, url);
+      expect(headers["content-security-policy"], url).toContain("default-src 'none'");
+    }
   });
 
   test("the client-routing fallback document also carries the policy", async ({ appPage }) => {

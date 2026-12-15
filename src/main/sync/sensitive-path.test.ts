@@ -62,3 +62,40 @@ test("sees through Unicode ignorable characters, for files and folders", () => {
   assert.notEqual(sensitiveDownloadPathReason(".cursor​", { directory: true }), null);
   assert.equal(sensitiveDownloadPathReason("notes​.txt"), null);
 });
+
+// A case-insensitive APFS volume folds names with full Unicode case folding,
+// not toLowerCase(): long s, sharp s and the "fi" ligature open the ASCII name.
+test("sees through Unicode case-folding aliases of protected names", () => {
+  for (const p of [
+    ".ſsh/config", ".ßh/authorized_keys", ".ẞh/authorized_keys", ".zſhrc",
+    ".conﬁg/app/x.conf", ".vſcode/tasks.json", ".Kube/config",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, JSON.stringify(p));
+  }
+  assert.notEqual(sensitiveDownloadPathReason(".ſsh", { directory: true }), null);
+  assert.equal(sensitiveDownloadPathReason("straße/notes.txt"), null);
+});
+
+// Bounty reports 2026-12-15. The first group was claimed as desktop-only drift
+// and was already covered; the rest are new on both sides.
+test("refuses the 2026-12-15 auto-run names", () => {
+  for (const p of [
+    ".opencode/plugin/x.ts", "opencode.json", ".codex/hooks.json", ".gemini/settings.json",
+    ".windsurf/rules/x.md", ".hg/hgrc", ".hgrc", ".nvim.lua",
+    ".ipython/profile_default/startup/00.py", ".julia/config/startup.jl", ".xonshrc",
+    ".jupyter/jupyter_notebook_config.py", "jupyter_server_config.py", "jupyter_lab_config.py",
+    ".vnc/xstartup", ".procmailrc", ".mailcap", ".fetchmailrc", ".muttrc", ".gnuplot",
+    ".mozilla/firefox/abc.default/user.js", ".atom/init.coffee", ".doom.d/config.el",
+    ".githooks/pre-commit", ".lefthook.yml", "lefthook.yml", ".pre-commit-config.yaml",
+    ".continue/config.json", ".roo/mcp.json", ".kiro/settings/mcp.json", "dosya.code-workspace",
+    ".terraformrc", "terraform.rc",
+    ".github/workflows/ci.yml", ".gitlab-ci.yml", ".circleci/config.yml",
+    ".nvm/nvm.sh", ".sdkman/bin/sdkman-init.sh", "ansible.cfg", ".ansible.cfg",
+    ".GITHUB/Workflows/ci.yml", ".nvm​/nvm.sh", "Ansible.cfg.",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, JSON.stringify(p));
+  }
+  for (const p of ["notes.txt", "src/index.ts", "workflows.md", ".github/ISSUE_TEMPLATE/bug.md", "package.json"]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});
