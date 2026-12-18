@@ -39,7 +39,7 @@ import { useMusicKeptBytes } from "@/lib/use-music-kept";
 import { useWorkspace } from "@/lib/workspace-context";
 import { useMusicPlayer } from "@/stores/music-player";
 import { useMusicUi } from "@/stores/music-ui";
-import { MUSIC_TABS, activeMusicTab } from "./tabs";
+import { activeMusicTab, musicTabs } from "./tabs";
 
 /** Whether this location is the way into Music (where the intro may show). */
 export function isMusicEntry(pathname: string): boolean {
@@ -122,7 +122,7 @@ export function MusicLayout() {
         className="sticky top-0 z-20 flex h-12 shrink-0 items-stretch gap-1 overflow-x-auto border-b bg-[var(--color-bg)] px-4"
         style={{ borderColor: "var(--color-border)" }}
       >
-        {MUSIC_TABS.map((tab) => {
+        {musicTabs().map((tab) => {
           const on = activeTab === tab.id;
           return (
             <Link

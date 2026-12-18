@@ -33,4 +33,24 @@
     DeleteRegKey SHELL_CONTEXT "Software\Classes\dosya"
   ${EndIf}
   Pop $0
+
+  ; The dosya drive (src/main/win-drive) and the identity package (Windows 11
+  ; menu, Share panel; src/main/win-shell/identity.ts): take them out of
+  ; Windows on a real uninstall. Not on an update, where the new
+  ; version keeps using it. The app does this itself and exits at once.
+  ${ifNot} ${isUpdated}
+    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --dosya-uninstall-cleanup'
+  ${endIf}
+
+  ; File Explorer entries the app writes for itself at start
+  ; (src/main/win-shell/shell-integration.ts): always per user, so HKCU and
+  ; the user's own Send To folder, whatever the install mode. This also runs
+  ; during an update; the updated app writes them again when it starts.
+  DeleteRegKey HKCU "Software\Classes\*\shell\dosya.upload"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\dosya.upload"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\dosya.sync"
+  Push $1
+  ReadEnvStr $1 APPDATA
+  Delete "$1\Microsoft\Windows\SendTo\dosya.lnk"
+  Pop $1
 !macroend

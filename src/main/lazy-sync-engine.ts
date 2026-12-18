@@ -42,6 +42,7 @@ import type {
   ConflictPage,
   ConflictPageQuery,
   ConflictResolution,
+  DosyaItemRef,
 } from "./sync/types";
 import type { ResourceBudget } from "./resource-budget";
 
@@ -309,6 +310,9 @@ export class LazySyncEngine extends EventEmitter implements SyncEngineHandle {
   }
   async getFolderTree(workspaceId: string): Promise<RemoteFolderInfo[]> {
     return (await this.engine()).getFolderTree(workspaceId);
+  }
+  async lookupRemote(absPath: string): Promise<DosyaItemRef | null> {
+    return (await this.engine()).lookupRemote(absPath);
   }
   async retryFileErrors(pairId: string): Promise<void> {
     return (await this.engine()).retryFileErrors(pairId);

@@ -68,3 +68,29 @@ export function scrubEvent<E extends Scrubbable>(event: E): E {
   delete event.server_name;
   return event;
 }
+
+/** The slice of an event the expected-state filter reads. */
+interface WithExceptions {
+  exception?: { values?: { value?: string }[] };
+}
+
+/**
+ * Errors that name an expected state rather than a fault. SESSION_EXPIRED is
+ * what RemoteClient throws when the account's session cookie is gone or the
+ * server answers 401; the app's answer is to stop syncing and ask the person
+ * to sign in again. It reached Sentry once as an unhandled rejection
+ * (165388967, 3.2.1) through a poller bug fixed in remote-poller.ts; this keeps
+ * any other path that lets one escape from opening an issue for it.
+ */
+const EXPECTED_STATES = new Set(["SESSION_EXPIRED"]);
+
+export function isExpectedState(event: WithExceptions): boolean {
+  const values = event.exception?.values ?? [];
+  return values.length > 0 && values.every((v) => typeof v.value === "string" && EXPECTED_STATES.has(v.value));
+}
+
+/** beforeSend for every desktop process: drop expected states, scrub the rest. */
+export function prepareEvent<E extends Scrubbable & WithExceptions>(event: E): E | null {
+  if (isExpectedState(event)) return null;
+  return scrubEvent(event);
+}

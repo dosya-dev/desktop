@@ -5,6 +5,8 @@ import {
   DEFAULT_SENTRY_DSN,
   isSentryEnabled,
   releaseName,
+  isExpectedState,
+  prepareEvent,
   resolveDsn,
   scrubEvent,
 } from "./telemetry-config.ts";
@@ -60,4 +62,18 @@ test("scrubEvent leaves an event with no user untouched", () => {
 
 test("release name is the one the source-map upload uses", () => {
   assert.equal(releaseName("3.1.0"), "dosya-desktop@3.1.0");
+});
+
+test("prepareEvent drops an escaped SESSION_EXPIRED - an expected state, not a crash (Sentry 165388967)", () => {
+  assert.equal(prepareEvent({ exception: { values: [{ value: "SESSION_EXPIRED" }] } }), null);
+  assert.equal(isExpectedState({ exception: { values: [{ value: "SESSION_EXPIRED" }] } }), true);
+});
+
+test("prepareEvent keeps and scrubs every other event", () => {
+  const event = prepareEvent({ exception: { values: [{ value: "TypeError: boom" }] }, server_name: "host", user: { id: "u", email: "e" } });
+  assert.ok(event);
+  assert.equal(event.server_name, undefined);
+  assert.deepEqual(event.user, { id: "u" });
+  assert.equal(isExpectedState({ message: "x" } as never), false);
+  assert.equal(isExpectedState({ exception: { values: [{ value: "SESSION_EXPIRED" }, { value: "TypeError: boom" }] } }), false);
 });

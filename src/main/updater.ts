@@ -432,6 +432,7 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
 
     const isLinux = process.platform === "linux";
     const note = new Notification({
+      ...(isLinux ? {} : { actions: [{ type: "button" as const, text: t("about.action.restartToUpdate") }] }),
       title: isLinux ? t("updater.notificationTitle.updateDownloaded") : t("updater.notificationTitle.updateReady"),
       body: isLinux
         ? t("updater.message.dosyaVersionHasBeenDownloadedReplaceTheCurrentAppImage", { version: info.version })
@@ -443,6 +444,13 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
     note.on("click", () => {
       if (readyNote === note) readyNote = null;
       onReadyNotificationClick();
+    });
+    // The one button: restart now (Windows and macOS show it; Linux replaces
+    // the AppImage by hand, so it keeps the click only). Goes through the same
+    // gate as every install, so unsaved editor changes still ask first.
+    note.on("action", () => {
+      if (readyNote === note) readyNote = null;
+      installNow();
     });
     note.on("close", () => {
       if (readyNote === note) readyNote = null;

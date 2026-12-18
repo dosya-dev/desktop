@@ -143,6 +143,23 @@ export function registerIpcHandlers(apiBase: string): void {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
+  // Windows paints the minimize/maximize/close buttons itself (titleBarOverlay),
+  // from colours fixed when the window was created. The renderer sends the
+  // title bar's current colours whenever the theme or mode changes, so the
+  // buttons follow the app instead of staying light on a dark title bar.
+  on("app:set-titlebar-colors", (event, colors: unknown) => {
+    if (process.platform !== "win32") return;
+    const c = colors as { color?: unknown; symbolColor?: unknown } | null;
+    const hex = /^#[0-9a-f]{6}$/i;
+    if (!c || typeof c.color !== "string" || typeof c.symbolColor !== "string") return;
+    if (!hex.test(c.color) || !hex.test(c.symbolColor)) return;
+    try {
+      BrowserWindow.fromWebContents(event.sender)?.setTitleBarOverlay({ color: c.color, symbolColor: c.symbolColor });
+    } catch {
+      // A window created without an overlay throws; nothing to recolour.
+    }
+  });
+
   // DOSYA_E2E_PLATFORM lets Playwright exercise the win32/linux titlebar
   // layouts from a single OS; honored only under the test runner's env.
   handle(
@@ -285,6 +302,7 @@ export function registerIpcHandlers(apiBase: string): void {
     // same pure helper rather than importing updater.ts's module-level constant.
     distribution: detectDistribution({
       windowsStore: process.windowsStore,
+      execPath: process.execPath,
       mas: process.mas,
       env: process.env,
     }),
@@ -299,6 +317,7 @@ export function registerIpcHandlers(apiBase: string): void {
     version: appVersion(),
     distribution: detectDistribution({
       windowsStore: process.windowsStore,
+      execPath: process.execPath,
       mas: process.mas,
       env: process.env,
     }),

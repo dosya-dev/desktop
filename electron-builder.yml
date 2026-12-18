@@ -296,6 +296,11 @@ appx:
   minVersion: "10.0.17763.0"
   languages:
     - en-US
+  # The Share panel and the File Explorer menu (dosya-shell.dll, which
+  # afterPack puts in resources\ for this target too). The custom manifest is
+  # electron-builder's template plus the namespaces these extensions need.
+  customManifestPath: appx-manifest.xml
+  customExtensionsPath: build/appx-extensions.xml
 
 # ── Linux ───────────────────────────────────────────────────────────
 linux:

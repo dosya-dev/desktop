@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { moveNoReplace, prepareSafeSyncPath, UnsafeSyncPathError } from "./filesystem-safety";
+import { createHash } from "node:crypto";
+import { moveNoReplace, prepareSafeSyncPath, prepareSyncTrashPath, UnsafeSyncPathError } from "./filesystem-safety";
 
 describe("prepareSafeSyncPath", () => {
   let base: string;
@@ -126,4 +127,103 @@ describe("moveNoReplace", () => {
       expect(await readdir(base)).toEqual(["A.txt"]);
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("quarantine folder (bounty 2026-12-18, ct_K2QK)", () => {
+  it("refuses a .dosya-trash planted as a symlink instead of writing through it", async () => {
+    const base = await mkdtemp(join(tmpdir(), "dosya-trash-link-"));
+    try {
+      const root = join(base, "root");
+      const autostart = join(base, "autostart");
+      await mkdir(root);
+      await mkdir(autostart);
+      await symlink(autostart, join(root, ".dosya-trash"));
+      await expect(
+        prepareSyncTrashPath(root, "sub/evil.desktop", { createParents: true }),
+      ).rejects.toBeInstanceOf(UnsafeSyncPathError);
+      expect(await readdir(autostart)).toEqual([]);
+      // A real folder works, and the path stays inside it.
+      await rm(join(root, ".dosya-trash"));
+      const ok = await prepareSyncTrashPath(root, "sub/a.txt", { createParents: true });
+      expect(ok).toBe(join(await realpath(root), ".dosya-trash", "sub", "a.txt"));
+      expect((await lstat(join(root, ".dosya-trash", "sub"))).isDirectory()).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("upload sources are bound to the checked file (bounty 2026-12-18, ct_nlNn)", () => {
+  async function setup() {
+    const base = await mkdtemp(join(tmpdir(), "dosya-source-pin-"));
+    const root = join(base, "sync");
+    const alias = join(root, "alias");
+    const outside = join(base, "outside");
+    await mkdir(alias, { recursive: true });
+    await mkdir(outside);
+    await writeFile(join(alias, "secret.bin"), "HARMLESS_BAIT\n");
+    await writeFile(join(outside, "secret.bin"), "PRIVATE_CANARY\n", { mode: 0o600 });
+    const abs = join(alias, "secret.bin");
+    const swap = async () => {
+      const { rename } = await import("node:fs/promises");
+      await rename(alias, join(root, "alias.saved"));
+      await symlink(outside, alias);
+    };
+    return { base, root, abs, swap };
+  }
+  const readAll = (s: NodeJS.ReadableStream) => new Promise<string>((res, rej) => {
+    let out = "";
+    s.on("data", (c: Buffer) => { out += c.toString(); });
+    s.on("end", () => res(out));
+    s.on("error", rej);
+  });
+
+  it("reads the pinned file normally when nothing moved", async () => {
+    const { pinUploadSource, unpinSource, sourceReadStream, sourceStat } = await import("./source-pin");
+    const { hashFile } = await import("./hash");
+    const { base, root, abs } = await setup();
+    const token = await pinUploadSource(root, "alias/secret.bin", abs);
+    try {
+      expect(token.pin.identity).not.toBeNull();
+      expect(await readAll(sourceReadStream(abs))).toBe("HARMLESS_BAIT\n");
+      expect(await readAll(sourceReadStream(abs, { start: 2, end: 5 }))).toBe("RMLE");
+      expect((await sourceStat(abs)).size).toBe(14);
+      expect(await hashFile(abs)).toBe(createHash("md5").update("HARMLESS_BAIT\n").digest("hex"));
+    } finally {
+      unpinSource(token);
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses every read after a folder in the path is swapped for a link", async () => {
+    const { pinUploadSource, unpinSource, sourceReadStream, sourceStat, SourceMovedError } = await import("./source-pin");
+    const { hashFile } = await import("./hash");
+    const { chunkFile } = await import("./chunker");
+    const { base, root, abs, swap } = await setup();
+    const token = await pinUploadSource(root, "alias/secret.bin", abs);
+    try {
+      await swap(); // what the peer does during the upload/init wait
+      await expect(readAll(sourceReadStream(abs))).rejects.toBeInstanceOf(SourceMovedError);
+      await expect(sourceStat(abs)).rejects.toBeInstanceOf(SourceMovedError);
+      await expect(hashFile(abs)).rejects.toBeInstanceOf(SourceMovedError);
+      await expect(chunkFile(abs)).rejects.toBeInstanceOf(SourceMovedError);
+    } finally {
+      unpinSource(token);
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a source whose path already ran through a link when pinned", async () => {
+    const { pinUploadSource, unpinSource, sourceReadStream, SourceMovedError } = await import("./source-pin");
+    const { base, root, abs, swap } = await setup();
+    await swap();
+    const token = await pinUploadSource(root, "alias/secret.bin", abs);
+    try {
+      expect(token.pin.identity).toBeNull();
+      await expect(readAll(sourceReadStream(abs))).rejects.toBeInstanceOf(SourceMovedError);
+    } finally {
+      unpinSource(token);
+      await rm(base, { recursive: true, force: true });
+    }
+  });
 });

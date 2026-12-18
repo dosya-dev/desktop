@@ -351,3 +351,38 @@ describe("folder delta fingerprint check", () => {
     }
   });
 });
+
+// Sentry 165388967 + 168783970 (3.2.1): the engine stopped on an expired
+// session (removeAllListeners, then stop) while a poll was in flight; the
+// poll's SESSION_EXPIRED then hit emit("error") with no listener, which throws,
+// and the unawaited poll() became an unhandled rejection that killed the
+// sync-engine process.
+describe("a poll that fails after the engine detached", () => {
+  const pair = {
+    id: "pair", workspaceId: "ws", workspaceName: "W", remoteFolderId: null, remoteFolderName: "Root",
+    localPath: "/tmp/x", selectiveFolders: [], excludedPatterns: [], region: "auto", pollIntervalMs: 60_000,
+    syncMode: "two-way", conflictStrategy: "keep-both", enabled: true, createdAt: 1,
+  } as SyncPair;
+
+  it("does not reject when nobody listens for errors any more", async () => {
+    const client: any = {
+      fetchSnapshotFast: async () => { throw new Error("SESSION_EXPIRED"); },
+      rateBudget: { remaining: Infinity, resetAt: 0 },
+    };
+    const poller: any = new RemotePoller(client, pair);
+    poller.removeAllListeners();
+    await expect(poller.poll()).resolves.toBeUndefined();
+  });
+
+  it("still hands the failure to a listening engine", async () => {
+    const client: any = {
+      fetchSnapshotFast: async () => { throw new Error("SESSION_EXPIRED"); },
+      rateBudget: { remaining: Infinity, resetAt: 0 },
+    };
+    const poller: any = new RemotePoller(client, pair);
+    const seen: unknown[] = [];
+    poller.on("error", (e: unknown) => seen.push(e));
+    await poller.poll();
+    expect((seen[0] as Error).message).toBe("SESSION_EXPIRED");
+  });
+});

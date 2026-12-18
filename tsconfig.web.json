@@ -45,6 +45,8 @@
     "src/main/menu-template.ts",
     "src/main/apple-sign-in-types.ts",
     "src/main/player-messages.ts",
+    "src/main/win-shell/shell-upload-types.ts",
+    "src/main/win-drive/types.ts",
     "src/main/music-cache-types.ts",
     "../../packages/shared/src/**/*.ts",
     "vendor/audio-player/**/*.ts",

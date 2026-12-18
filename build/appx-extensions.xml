@@ -1,0 +1,42 @@
+
+        <!--
+          Microsoft Store build only (electron-builder.yml appx.customExtensionsPath,
+          appended inside <Extensions>). The same Share target and File Explorer
+          commands as the direct build's identity package
+          (native/windows/DosyaShell/package/AppxManifest.xml); CLSIDs must match
+          native/windows/DosyaShell/src/shell.cpp. No drive thumbnails: the drive
+          is a direct-build feature.
+        -->
+        <uap:Extension Category="windows.shareTarget">
+          <uap:ShareTarget Description="dosya">
+            <uap:SupportedFileTypes>
+              <uap:SupportsAnyFileType />
+            </uap:SupportedFileTypes>
+            <uap:DataFormat>StorageItems</uap:DataFormat>
+          </uap:ShareTarget>
+        </uap:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="DosyaUpload" Clsid="A8A30C94-441A-40E8-8D75-970D0CC26EBA" />
+              <desktop5:Verb Id="DosyaShare" Clsid="77ED7EF9-1786-4230-B866-93C82727B158" />
+              <desktop5:Verb Id="DosyaCopyLink" Clsid="0F318236-3551-45AC-AF27-1FDA9B54B12A" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="DosyaUploadFolder" Clsid="A8A30C94-441A-40E8-8D75-970D0CC26EBA" />
+              <desktop5:Verb Id="DosyaSync" Clsid="6ADEBB88-BA67-4FAE-BA41-41E7D254CF05" />
+              <desktop5:Verb Id="DosyaShareFolder" Clsid="77ED7EF9-1786-4230-B866-93C82727B158" />
+              <desktop5:Verb Id="DosyaCopyLinkFolder" Clsid="0F318236-3551-45AC-AF27-1FDA9B54B12A" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="dosya File Explorer commands">
+              <com:Class Id="A8A30C94-441A-40E8-8D75-970D0CC26EBA" Path="app\resources\dosya-shell.dll" ThreadingModel="STA" />
+              <com:Class Id="6ADEBB88-BA67-4FAE-BA41-41E7D254CF05" Path="app\resources\dosya-shell.dll" ThreadingModel="STA" />
+              <com:Class Id="77ED7EF9-1786-4230-B866-93C82727B158" Path="app\resources\dosya-shell.dll" ThreadingModel="STA" />
+              <com:Class Id="0F318236-3551-45AC-AF27-1FDA9B54B12A" Path="app\resources\dosya-shell.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>

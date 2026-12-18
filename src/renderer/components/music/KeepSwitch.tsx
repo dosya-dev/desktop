@@ -21,8 +21,17 @@ import { toast } from "sonner";
 import { songTitle } from "@/components/music/SongTable";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n";
+import { deviceKind, type DeviceKind } from "@/lib/device-kind";
+import type { MessageKey } from "../../../i18n/keys";
 import type { MusicItem } from "@/lib/music-api";
 import { canKeep, keepSongs, keptLists, keptStatus, onKeptChange, unkeepSongs, type KeepResult, type KeptMap } from "@/lib/music-keep";
+
+/** "Keep on this Mac" as the platform says it (Mac, PC, computer). */
+export const KEEP_ON_THIS_DEVICE: Record<DeviceKind, MessageKey> = {
+  mac: "music.label.keepOnThisMac",
+  pc: "music.label.keepOnThisPc",
+  computer: "music.label.keepOnThisComputer",
+};
 
 /** How often the count refreshes while songs download. */
 const POLL_MS = 1000;
@@ -146,7 +155,7 @@ export function KeepSwitch({ listId, ws, items, ready }: { listId: string; ws: s
   return (
     <span className="ms-auto flex flex-col items-end gap-1" data-testid="keep-control">
       <span className="flex items-center gap-2">
-        <span id="music-keep-label" className="text-sm text-[var(--color-text-secondary)]">{t("music.label.keepOnThisMac")}</span>
+        <span id="music-keep-label" className="text-sm text-[var(--color-text-secondary)]">{t(KEEP_ON_THIS_DEVICE[deviceKind()])}</span>
         <button
           type="button"
           role="switch"

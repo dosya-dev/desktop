@@ -2,12 +2,13 @@
 import { gracefulify } from "graceful-fs";
 import { launchedHidden } from "./window-show";
 import fs from "fs";
+import { release as osRelease, tmpdir } from "os";
 gracefulify(fs);
 
-import { app, BrowserWindow, shell, powerMonitor, powerSaveBlocker, session, ipcMain, protocol, net, screen, Notification } from "electron";
+import { app, BrowserWindow, shell, powerMonitor, powerSaveBlocker, session, ipcMain, protocol, net, screen, Notification, clipboard } from "electron";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { dirname, join, relative, resolve, sep } from "path";
+import { basename, dirname, join, relative, resolve, sep } from "path";
 import { pathToFileURL } from "url";
 import { flushSentry, initSentryMain } from "./telemetry";
 
@@ -50,6 +51,19 @@ import { shouldRunEngineInProcess } from "./sync/engine-selection";
 import { LazySyncEngine } from "./lazy-sync-engine";
 import { initAutoUpdater, checkForUpdatesNow, installUpdateNow, openStoreUpdates, getUpdateStatus, onUpdateStatus, setInstallQuitGate, setUpdateNotificationClick } from "./updater";
 import { installQuickAction } from "./macos-services";
+import { attachTaskbar, initTaskbar, setTaskbarMedia, setTaskbarSync, setTaskbarUpload, updateJumpList } from "./win-shell/taskbar";
+import { isEmptyRequest, parseShellArgs, type ShellRequest } from "./win-shell/taskbar-model";
+import { ensureShellIntegration, setShellRoots } from "./win-shell/shell-integration";
+import { BUNDLE_MAX, linkErrorFrom, linkRequest, linkUrlFrom, type LinkTarget } from "./win-shell/share-link";
+import { RemoteClient } from "./sync/remote-client";
+import { createElectronEnv } from "./sync/electron-env";
+import type { DosyaItemRef } from "./sync/types";
+import { ARG_REGISTER_DRIVE, disableDrive, driveItemAt, registerDriveInPackageProcess, reregisterDriveThroughPackage, driveRoot, driveStatus, enableDrive, initDrive, loadAddon as loadCloudFilesAddon, startDrive, stopDrive, unregisterDriveForUninstall } from "./win-drive/host";
+import { ensureIdentity, removeIdentity } from "./win-shell/identity";
+import { hasModernMenu, IDENTITY_AUMID, windowsBuild } from "./win-shell/identity-model";
+import { queueShellUpload, readShellRange, releaseShellBatch, takeShellBatches } from "./win-shell/shell-upload";
+import { AttentionTracker } from "./sync-attention";
+import type { SyncConfig, SyncStatus } from "./sync/types";
 import { currentDistribution } from "./distribution";
 import { rendererLogLine, type RendererConsoleDetails } from "./renderer-log";
 import { abortAllSinks } from "./lan-receive";
@@ -365,6 +379,126 @@ function notifyWindowShown(win: BrowserWindow): void {
 // Handles URLs like dosya://sync?path=/Users/john/Documents
 // Triggered by the macOS Quick Action or protocol links.
 let pendingSyncPath: string | null = null;
+/** A File Explorer / Send To / jump list launch that arrived before the window and engine. */
+let pendingShellRequest: ShellRequest | null = null;
+
+/**
+ * Explorer's verbs launch once per selected item, so paths are collected for
+ * a moment and offered on the Upload screen as one batch.
+ */
+const SHELL_UPLOAD_GATHER_MS = 400;
+let shellUploadPaths: string[] = [];
+let shellUploadTimer: ReturnType<typeof setTimeout> | null = null;
+
+// ── Share / Copy link from File Explorer, and links from notifications ──
+const linkNotes = new Set<Notification>();
+
+/** A plain notification, held until closed; `onClick` runs on a click or its one button. */
+function notify(title: string, body: string, action?: { text: string; run: () => void }): void {
+  if (!Notification.isSupported()) return;
+  const note = new Notification({ title, body, ...(action ? { actions: [{ type: "button" as const, text: action.text }] } : {}) });
+  holdNote(linkNotes, note);
+  const run = (): void => {
+    linkNotes.delete(note);
+    action?.run();
+  };
+  note.on("click", run);
+  note.on("action", run);
+  note.on("close", () => linkNotes.delete(note));
+  note.show();
+}
+
+let lastSyncRoots: string[] = [];
+/** Tell the Explorer handler which folders are dosya's: every synced folder plus the drive when on. */
+async function refreshShellRoots(syncRoots?: string[]): Promise<void> {
+  if (process.platform !== "win32") return;
+  if (syncRoots) lastSyncRoots = syncRoots;
+  const d = await driveStatus().catch(() => null);
+  setShellRoots([...lastSyncRoots, ...(d && d.supported && d.enabled ? [d.root] : [])]);
+}
+
+/** An Explorer Share dialog the renderer has not picked up yet (shell-share:take). */
+let pendingShellShare: DosyaItemRef | null = null;
+
+function openShareDialog(item: DosyaItemRef): void {
+  pendingShellShare = item;
+  showMainWindow();
+  sendToWindow("shell-share:incoming");
+}
+
+/**
+ * Make a link with the workspace's defaults and put it on the clipboard. The
+ * window stays where it is: a notification says it worked, or why not (with
+ * the Share dialog one click away when `item` is known).
+ */
+async function copyDosyaLink(target: LinkTarget, name: string, item: DosyaItemRef | null): Promise<void> {
+  try {
+    const { path, body } = linkRequest(target);
+    const res = await new RemoteClient(API_BASE, createElectronEnv()).requestJson(path, { method: "POST", body });
+    const url = linkUrlFrom(res.status, res.data);
+    if (url) {
+      clipboard.writeText(url);
+      notify(tMain("native.notificationTitle.linkCopied"), tMain("native.message.linkCopiedFor", { name }));
+      return;
+    }
+    const reason = linkErrorFrom(res.data) ?? tMain("native.message.couldNotMakeLink");
+    notify(tMain("native.notificationTitle.couldNotCopyLink"), reason,
+      item ? { text: tMain("native.action.openShare"), run: () => openShareDialog(item) } : undefined);
+  } catch (err) {
+    const expired = err instanceof Error && err.message === "SESSION_EXPIRED";
+    notify(tMain("native.notificationTitle.couldNotCopyLink"),
+      expired ? tMain("native.message.signInToShare") : tMain("native.message.couldNotMakeLink"));
+  }
+}
+
+/** "Share with dosya…" / "Copy dosya link" on an item in the dosya drive or a synced folder. */
+async function shareFromExplorer(mode: "dialog" | "copy", path: string): Promise<void> {
+  const item = (await driveItemAt(path).catch(() => null)) ?? (await syncEngine?.lookupRemote(path).catch(() => null)) ?? null;
+  if (!item) {
+    notify(tMain("native.notificationTitle.notInDosyaYet"), tMain("native.message.notInDosyaYet", { name: basename(path) }));
+    return;
+  }
+  if (mode === "dialog") openShareDialog(item);
+  else await copyDosyaLink({ workspaceId: item.workspaceId, kind: item.kind, id: item.id }, item.name, item);
+}
+
+function handleShellRequest(req: ShellRequest): void {
+  if (req.task === "pause-sync") syncEngine?.pauseAll();
+  else if (req.task === "resume-sync") syncEngine?.resumeAll();
+  else if (req.task === "upload" || req.task === "open-sync") {
+    showMainWindow();
+    sendToWindow("navigate", req.task === "upload" ? "/upload" : "/sync");
+  }
+  // "Sync with dosya" takes exactly the dosya://sync route, with its checks.
+  if (req.sync) handleDosyaUrl(`dosya://sync?path=${encodeURIComponent(req.sync)}`);
+  if (req.share) void shareFromExplorer("dialog", req.share);
+  if (req.copyLink) void shareFromExplorer("copy", req.copyLink);
+  if (req.uploadList) {
+    // The Windows 11 menu's list file for a long selection: read, then removed
+    // when it is one of the temp files the handler writes.
+    const list = req.uploadList;
+    void fs.promises.readFile(list, "utf8").then((text) => {
+      const paths = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 20_000);
+      if (dirname(list).toLowerCase() === tmpdir().replace(/[\\/]+$/, "").toLowerCase()) void fs.promises.rm(list, { force: true });
+      if (paths.length) handleShellRequest({ upload: paths, uploadList: null, sync: null, share: null, copyLink: null, task: null });
+    }).catch((err) => console.warn("[shell] could not read the upload list:", err));
+  }
+  if (req.upload.length > 0) {
+    shellUploadPaths.push(...req.upload);
+    if (shellUploadTimer) clearTimeout(shellUploadTimer);
+    shellUploadTimer = setTimeout(() => {
+      shellUploadTimer = null;
+      const paths = shellUploadPaths;
+      shellUploadPaths = [];
+      void queueShellUpload(paths).then((batch) => {
+        if (!batch) return;
+        showMainWindow();
+        sendToWindow("navigate", "/upload");
+        sendToWindow("shell-upload:incoming");
+      }).catch((err) => console.warn("[shell] upload batch failed:", err));
+    }, SHELL_UPLOAD_GATHER_MS);
+  }
+}
 /**
  * Set once startup has created the first window. Until then a validated sync
  * path is parked in pendingSyncPath: the existence probe is asynchronous, so on
@@ -618,6 +752,9 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   const win = mainWindow;
   windowReclaimed = false;
   if (savedMaximized) win.maximize();
+  // Windows taskbar: progress, badge and music buttons follow every window
+  // generation (reclaim destroys and recreates it).
+  attachTaskbar(win);
 
   win.on("ready-to-show", () => {
     // A hidden login launch stays in the tray (field report 2026-09-02,
@@ -866,22 +1003,72 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   }
 }
 
-// Single instance lock (skip in test mode so Playwright can launch multiple instances)
-const gotTheLock = (!app.isPackaged && process.env.NODE_ENV === "test") || app.requestSingleInstanceLock();
+// The uninstaller runs `dosya.exe --dosya-uninstall-cleanup` (build/installer.nsh)
+// to take the dosya drive and the identity package (Windows 11 menu, Share
+// panel) out of Windows. Nothing else starts.
+const UNINSTALL_CLEANUP = process.platform === "win32" && process.argv.includes("--dosya-uninstall-cleanup");
+/**
+ * A copy of dosya the running app started through its identity package, only
+ * to register the dosya drive with the package's identity (thumbnails in
+ * Explorer; reregisterDriveThroughPackage). It registers and quits.
+ */
+const REGISTER_DRIVE = process.platform === "win32" && !UNINSTALL_CLEANUP && process.argv.includes(ARG_REGISTER_DRIVE);
 
-if (!gotTheLock) {
+/**
+ * Files shared to dosya from the Windows Share panel. Read before the
+ * single-instance lock: a dosya that is already running receives them through
+ * the lock's additionalData (second-instance below), and this copy quits.
+ */
+function readShareTargetFiles(): string[] {
+  if (process.platform !== "win32" || UNINSTALL_CLEANUP || REGISTER_DRIVE) return [];
+  try {
+    const files = loadCloudFilesAddon()?.shareTargetFiles?.();
+    return Array.isArray(files) ? files.filter((f): f is string => typeof f === "string" && f.length > 0) : [];
+  } catch (err) {
+    console.warn("[share] could not read the share:", err);
+    return [];
+  }
+}
+const SHARE_FILES = readShareTargetFiles();
+
+// Single instance lock (skip in test mode so Playwright can launch multiple instances)
+const gotTheLock = UNINSTALL_CLEANUP || REGISTER_DRIVE || (!app.isPackaged && process.env.NODE_ENV === "test")
+  || app.requestSingleInstanceLock(SHARE_FILES.length > 0 ? { dosyaShare: SHARE_FILES } : undefined);
+
+if (UNINSTALL_CLEANUP) {
+  app.whenReady()
+    .then(() => Promise.all([unregisterDriveForUninstall(), removeIdentity()]))
+    .catch(() => {})
+    .finally(() => app.exit(0));
+} else if (REGISTER_DRIVE) {
+  app.whenReady()
+    .then(() => registerDriveInPackageProcess())
+    .then((code) => app.exit(code), () => app.exit(1));
+} else if (!gotTheLock) {
   app.quit();
 } else {
-  app.on("second-instance", (_event, argv) => {
+  app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
     // Windows/Linux deliver dosya:// links by launching a second instance with
     // the URL in argv - this is the path the OAuth callback takes while the app
     // is already running.
     const urlArg = findDeepLinkArg(argv);
-    // Relaunching while the window is reclaimed must bring one back.
-    const win = getWindow();
-    if (win?.isMinimized()) win.restore();
-    showMainWindow();
+    // File Explorer, Send To and the jump list launch with --dosya-* flags.
+    const shellReq = parseShellArgs(argv);
+    // A Share panel launch hands its files over here (readShareTargetFiles).
+    const shared = (additionalData as { dosyaShare?: unknown } | null)?.dosyaShare;
+    if (Array.isArray(shared)) shellReq.upload.push(...shared.filter((f): f is string => typeof f === "string"));
+    // Pause/Resume from the jump list is done in place, without a window.
+    // So is "Copy dosya link": it answers with a notification.
+    const quiet = !urlArg && shellReq.upload.length === 0 && shellReq.uploadList === null && shellReq.sync === null && shellReq.share === null
+      && (shellReq.task === "pause-sync" || shellReq.task === "resume-sync" || (shellReq.task === null && shellReq.copyLink !== null));
+    if (!quiet) {
+      // Relaunching while the window is reclaimed must bring one back.
+      const win = getWindow();
+      if (win?.isMinimized()) win.restore();
+      showMainWindow();
+    }
     if (urlArg) handleDosyaUrl(urlArg);
+    if (!isEmptyRequest(shellReq)) handleShellRequest(shellReq);
   });
 
   /** Guard so the did-finish-load signal and its fallback timer can't both start sync. */
@@ -983,6 +1170,11 @@ if (!gotTheLock) {
     if (process.platform !== "darwin") {
       const startupUrl = findDeepLinkArg(process.argv);
       if (startupUrl) handleDosyaUrl(startupUrl);
+      // Launched from File Explorer, Send To or the jump list: handled once
+      // the window and the engine exist (end of this callback).
+      const startupShell = parseShellArgs(process.argv);
+      startupShell.upload.push(...SHARE_FILES);
+      if (!isEmptyRequest(startupShell)) pendingShellRequest = startupShell;
     }
 
     // The application menu. Its shape lives in menu-template.ts; here every
@@ -1025,6 +1217,77 @@ if (!gotTheLock) {
       const y = typeof pos?.y === "number" ? pos.y : 0;
       appMenu?.popup(win, x, y);
     });
+    // ── Windows shell (win-shell/) ─────────────────────────────────
+    // Only the main window's renderer reports uploads and music, and only it
+    // may read the files handed over from File Explorer.
+    const fromMainWindow = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean =>
+      e.sender === getWindow()?.webContents;
+    on("taskbar:upload-progress", (e, raw: unknown) => {
+      if (!fromMainWindow(e)) return;
+      const r = raw as { bytesTotal?: unknown; bytesDone?: unknown } | null;
+      if (r && typeof r.bytesTotal === "number" && typeof r.bytesDone === "number" && r.bytesTotal >= 0) {
+        setTaskbarUpload({ bytesTotal: r.bytesTotal, bytesDone: r.bytesDone });
+      } else setTaskbarUpload(null);
+    });
+    on("taskbar:media", (e, raw: unknown) => {
+      if (!fromMainWindow(e)) return;
+      const r = raw as { hasTrack?: unknown; playing?: unknown } | null;
+      setTaskbarMedia({ hasTrack: r?.hasTrack === true, playing: r?.playing === true });
+    });
+    handle("shell-upload:take", (e) => (fromMainWindow(e) ? takeShellBatches() : []));
+    handle("shell-upload:read", (e, token: unknown, start: unknown, end: unknown) => {
+      if (!fromMainWindow(e)) throw new Error("not allowed");
+      return readShellRange(token, start, end);
+    });
+    on("shell-upload:release", (e, batchId: unknown) => {
+      if (fromMainWindow(e) && typeof batchId === "string") releaseShellBatch(batchId);
+    });
+    // The dosya drive (Windows): Settings reads its state and turns it on/off.
+    // The Store build carries the addon for the Share panel only: no drive there.
+    initDrive({ apiBase: API_BASE, allowed: currentDistribution() === "direct" });
+    handle("shell-share:take", (e) => {
+      if (!fromMainWindow(e)) return null;
+      const item = pendingShellShare;
+      pendingShellShare = null;
+      return item;
+    });
+    // The Upload screen finished a batch. While no dosya window is in front a
+    // notification says so, with "Copy link" for up to BUNDLE_MAX files.
+    on("upload:finished", (e, info: unknown) => {
+      if (!fromMainWindow(e) || BrowserWindow.getFocusedWindow() !== null) return;
+      const i = info as { workspaceId?: unknown; fileIds?: unknown; names?: unknown } | null;
+      const fileIds = Array.isArray(i?.fileIds) ? i.fileIds.filter((f): f is string => typeof f === "string" && f.length > 0 && f.length < 200) : [];
+      const names = Array.isArray(i?.names) ? i.names.filter((n): n is string => typeof n === "string") : [];
+      const workspaceId = typeof i?.workspaceId === "string" ? i.workspaceId : "";
+      const count = Math.max(fileIds.length, names.length);
+      if (count === 0) return;
+      const body = count === 1 && names[0] ? tMain("native.message.fileUploaded", { name: names[0].slice(0, 200) }) : tMain("native.message.filesUploaded", { count });
+      const canLink = workspaceId && fileIds.length === count && count <= BUNDLE_MAX;
+      notify(tMain("native.notificationTitle.uploadFinished"), body, canLink
+        ? {
+            text: tMain("native.action.copyLink"),
+            run: () => void copyDosyaLink(
+              count === 1 ? { workspaceId, kind: "file", id: fileIds[0] } : { workspaceId, kind: "bundle", ids: fileIds },
+              count === 1 ? names[0] ?? "" : tMain("native.message.filesCount", { count }),
+              null,
+            ),
+          }
+        : undefined);
+    });
+    handle("drive:status", () => driveStatus());
+    handle("drive:enable", async (e) => {
+      if (!fromMainWindow(e)) return { ok: false, reason: "failed" };
+      const res = await enableDrive();
+      void refreshShellRoots();
+      return res;
+    });
+    handle("drive:disable", async (e) => {
+      if (!fromMainWindow(e)) return { ok: false, reason: "failed" };
+      const res = await disableDrive();
+      void refreshShellRoots();
+      return res;
+    });
+    handle("drive:open", async () => { await shell.openPath(await driveRoot()); });
     {
       let wasOpenedAsHidden: boolean | undefined;
       let wasOpenedAtLogin: boolean | undefined;
@@ -1052,7 +1315,7 @@ if (!gotTheLock) {
     // (tray, dock, second instance, deep link, menu) goes through
     // showMainWindow(), which creates the window on first use. A sync link
     // that arrived with the launch is the user asking, so it still opens one.
-    const createWindowAtStart = !startedHidden || pendingSyncPath !== null;
+    const createWindowAtStart = !startedHidden || pendingSyncPath !== null || pendingShellRequest !== null;
     if (createWindowAtStart) createWindow();
     startupWindowCreated = true;
     initAutoUpdater(ipcGate, { startedHidden: !createWindowAtStart });
@@ -1083,7 +1346,18 @@ if (!gotTheLock) {
     let batteryPaused = false;
     const applyBatteryState = async (onBattery: boolean) => {
       if (!syncEngine) return;
-      const cfg = await syncEngine.getConfig();
+      // Never rejects: three of its callers (the startup reconcile and the
+      // on-battery/on-ac listeners) do not catch. On a slow engine start the
+      // config read timed out and surfaced as an unhandled "The sync engine
+      // did not answer getConfig in time." (Sentry 167941153, 3.1.10). Battery
+      // state is reconciled again on the next power event or wake.
+      let cfg: SyncConfig;
+      try {
+        cfg = await syncEngine.getConfig();
+      } catch (err) {
+        console.warn("[sync] battery state not applied, config unavailable:", err instanceof Error ? err.message : err);
+        return;
+      }
       if (!cfg.pauseOnBattery) return;
       // Transient pause: never persists pausedGlobally. If the app dies on
       // battery before the resume, the next launch must not come up wedged
@@ -1225,6 +1499,38 @@ if (!gotTheLock) {
       // The Sync menu's status line and pause/resume items follow the engine,
       // throttled the same way the tray is.
       syncEngine.on("status-changed", throttleTrailing(() => appMenu?.rebuild(), 1000));
+      // Windows taskbar progress, badge and jump list folders.
+      syncEngine.on("status-changed", (status: SyncStatus) => setTaskbarSync(status));
+      // A folder that starts needing the user, while no window is in front:
+      // a notification with a Review button (sync-attention.ts).
+      const attention = new AttentionTracker();
+      const attentionNotes = new Set<Notification>();
+      syncEngine.on("status-changed", (status: SyncStatus) => {
+        // Explorer's Share / Copy link show inside these folders (and the drive).
+        void refreshShellRoots(status.pairs.map((p) => p.localPath));
+        const focused = BrowserWindow.getFocusedWindow() !== null;
+        for (const n of attention.next(status.pairs, focused, Date.now())) {
+          if (!Notification.isSupported()) break;
+          const note = new Notification({
+            title: tMain("native.notificationTitle.syncNeedsAttention"),
+            body: tMain("native.message.folderNeedsAttention", {
+              folder: basename(n.pair.localPath) || n.pair.remoteFolderName,
+              workspace: n.pair.workspaceName,
+            }),
+            actions: [{ type: "button", text: tMain("native.action.review") }],
+          });
+          const open = (): void => {
+            attentionNotes.delete(note);
+            showMainWindow();
+            sendToWindow("navigate", "/sync");
+          };
+          holdNote(attentionNotes, note);
+          note.on("click", open);
+          note.on("action", open);
+          note.on("close", () => attentionNotes.delete(note));
+          note.show();
+        }
+      });
       // A window that was never shown never fires "show", so the pollers
       // would run at foreground cadence for a user who is not looking.
       if (!getWindow()) syncEngine.setAppVisible(false);
@@ -1240,6 +1546,8 @@ if (!gotTheLock) {
         syncEngine?.start().catch((err) => {
           console.error("[sync] Failed to start:", err);
         });
+        // The Windows dosya drive, when it is on (win-drive/host.ts).
+        void startDrive();
         // Battery state is reconciled as part of the same signal rather than
         // on a separate 4s timer, which used to let sync start and then
         // immediately stop again on a laptop with "pause on battery".
@@ -1286,6 +1594,7 @@ if (!gotTheLock) {
         // Logout: stop the sync engine
         console.log(`[sync] Session cookie removed (${cause}) - stopping sync engine`);
         syncEngine.stop().catch(() => {});
+        stopDrive();
         // An explicit logout is the user's own action - they already know.
         // Anything else (the fixed 30-day expiry elapsing, eviction from a
         // remote revocation) happened with no action on their part, and the
@@ -1294,11 +1603,16 @@ if (!gotTheLock) {
           const note = new Notification({
             title: tMain("native.notificationTitle.signedOutOfDosya"),
             body: tMain("native.message.yourSessionEndedAndSyncHasStoppedOpenDosya"),
+            actions: [{ type: "button", text: tMain("common.action.signIn") }],
           });
           // The body says "open dosya": clicking it should. Held until clicked
           // or closed, because a collected Notification loses its handler.
           holdNote(heldNotes, note);
           note.on("click", () => {
+            heldNotes.delete(note);
+            showMainWindow();
+          });
+          note.on("action", () => {
             heldNotes.delete(note);
             showMainWindow();
           });
@@ -1312,6 +1626,7 @@ if (!gotTheLock) {
         syncEngine.start().catch((err) => {
           console.error("[sync] Failed to start after login:", err);
         });
+        void startDrive();
       } else if (cookie.value !== lastSessionCookieValue) {
         // Re-login while the engine is running. A server-side revocation
         // never removes the cookie - the renderer just starts seeing 401s -
@@ -1472,6 +1787,41 @@ if (!gotTheLock) {
     // The tray outlives any window generation, so it gets accessors that
     // recreate a reclaimed window instead of a reference that can go stale.
     createTray({ showWindow: showMainWindow, sendToWindow }, syncEngine);
+    // Windows: the taskbar button (jump list, music buttons) and the File
+    // Explorer entries. Both no-ops elsewhere. The Explorer entries are
+    // checked a little after start, off the path to a usable window, and
+    // rewritten in the new language when it changes.
+    initTaskbar({
+      getWindow,
+      sendPlayerCommand: (command) => {
+        const wc = getWindow()?.webContents;
+        if (wc && !wc.isDestroyed()) wc.send("player:command", command);
+      },
+    });
+    // On Windows 11 a signed identity package gives dosya the top-level menu
+    // and the Share panel; the classic verbs are then removed. Without it
+    // (older Windows, unsigned build) the classic verbs stay.
+    let modernMenu = false;
+    setTimeout(() => {
+      void (async () => {
+        const dist = currentDistribution();
+        // Windows 10 gets the Share panel from it; Windows 11 also the menu.
+        const identity = await ensureIdentity(dist);
+        modernMenu = identity && hasModernMenu(windowsBuild(osRelease()));
+        // A drive that started before the package was there registers again through it (thumbnails).
+        if (identity) await reregisterDriveThroughPackage(IDENTITY_AUMID);
+        await ensureShellIntegration(dist, false, modernMenu);
+        await refreshShellRoots();
+      })().catch((err) => console.warn("[shell] setup failed:", err));
+    }, 10_000);
+    onMainLocaleChange(() => {
+      updateJumpList(true);
+      void ensureShellIntegration(currentDistribution(), true, modernMenu);
+    });
+    if (pendingShellRequest) {
+      handleShellRequest(pendingShellRequest);
+      pendingShellRequest = null;
+    }
   });
 
   // Don't quit when all windows are closed - keep running in tray for sync.
@@ -1512,6 +1862,7 @@ if (!gotTheLock) {
     const SHUTDOWN_TIMEOUT_MS = 5000;
     const shutdown = Promise.all([
       syncEngine?.stop().catch(() => {}) ?? Promise.resolve(),
+      Promise.resolve().then(stopDrive),
       // A receive in flight owns an open handle and a half-written file at a
       // path the user chose. abortAllSinks() is what removes it; nothing
       // called it before (DSK-008).

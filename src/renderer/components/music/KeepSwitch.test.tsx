@@ -96,6 +96,18 @@ const status = () => q('[data-testid="keep-status"]')?.textContent ?? null;
 const click = async (el: Element | null) => { expect(el).not.toBeNull(); await act(async () => { (el as HTMLElement).click(); }); await flush(); };
 
 describe("Keep on this Mac switch", () => {
+  it("labels the switch for the platform: Mac, PC or computer", async () => {
+    for (const [platform, label] of [["darwin", "Keep on this Mac"], ["win32", "Keep on this PC"], ["linux", "Keep on this computer"]] as const) {
+      document.documentElement.dataset.platform = platform;
+      await render();
+      expect(q("#music-keep-label")!.textContent).toBe(label);
+      act(() => root!.unmount());
+      container!.remove();
+      root = null;
+    }
+    delete document.documentElement.dataset.platform;
+  });
+
   it("on keeps every song of the list and shows N of M kept · size", async () => {
     await render();
     expect(sw().disabled).toBe(false);

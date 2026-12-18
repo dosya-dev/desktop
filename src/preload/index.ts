@@ -7,6 +7,8 @@ import type { Locale } from "../i18n/locales";
 import type { MenuAction, MenuState } from "../main/menu-template";
 import type { AppleSignInOutcome } from "../main/apple-sign-in-types";
 import type { PlayerCommand, PlayerStateMsg } from "../main/player-messages";
+import type { ShellBatch, ShellShareItem, UploadFinishedInfo } from "../main/win-shell/shell-upload-types";
+import type { DriveStatus, DriveToggleResult } from "../main/win-drive/types";
 import type { KeepItem as MusicKeepItem, KeptSong as MusicKeptSong } from "../main/music-cache-types";
 
 /** Typed API exposed to the renderer via window.electronAPI */
@@ -92,10 +94,46 @@ const electronAPI = {
   // The mini window's "back to the full window" button.
   showMainWindow: (): void => ipcRenderer.send("player:show-main"),
 
+  // ── Windows shell ──────────────────────────────────────────────
+  // The taskbar button's progress (the Upload screen's queue) and music
+  // buttons. Main ignores both off Windows.
+  setTaskbarUploadProgress: (p: { bytesTotal: number; bytesDone: number } | null): void =>
+    ipcRenderer.send("taskbar:upload-progress", p),
+  setTaskbarMedia: (m: { hasTrack: boolean; playing: boolean }): void => ipcRenderer.send("taskbar:media", m),
+  // Files handed over from File Explorer / Send To, waiting on the Upload
+  // screen. Bytes are read by token only (main/win-shell/shell-upload.ts).
+  takeShellUploads: (): Promise<ShellBatch[]> => ipcRenderer.invoke("shell-upload:take"),
+  readShellUploadRange: (token: string, start: number, end: number): Promise<Uint8Array> =>
+    ipcRenderer.invoke("shell-upload:read", token, start, end),
+  releaseShellUpload: (batchId: string): void => ipcRenderer.send("shell-upload:release", batchId),
+  onShellUploadIncoming: (cb: () => void): (() => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("shell-upload:incoming", handler);
+    return () => ipcRenderer.removeListener("shell-upload:incoming", handler);
+  },
+  // "Share with dosya…" from File Explorer: the item whose Share dialog to open.
+  takeShellShare: (): Promise<ShellShareItem | null> => ipcRenderer.invoke("shell-share:take"),
+  onShellShareIncoming: (cb: () => void): (() => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("shell-share:incoming", handler);
+    return () => ipcRenderer.removeListener("shell-share:incoming", handler);
+  },
+  // A finished Upload screen batch; main notifies while no dosya window is in front.
+  reportUploadFinished: (info: UploadFinishedInfo): void => ipcRenderer.send("upload:finished", info),
+
+  // The dosya drive (Windows): files on demand in File Explorer.
+  getDriveStatus: (): Promise<DriveStatus> => ipcRenderer.invoke("drive:status"),
+  enableDrive: (): Promise<DriveToggleResult> => ipcRenderer.invoke("drive:enable"),
+  disableDrive: (): Promise<DriveToggleResult> => ipcRenderer.invoke("drive:disable"),
+  openDrive: (): Promise<void> => ipcRenderer.invoke("drive:open"),
+
   // Window controls
   minimize: (): void => ipcRenderer.send("app:minimize"),
   maximize: (): void => ipcRenderer.send("app:maximize"),
   close: (): void => ipcRenderer.send("app:close"),
+  // Windows only: recolour the OS-drawn caption buttons to match the theme.
+  setTitleBarColors: (colors: { color: string; symbolColor: string }): void =>
+    ipcRenderer.send("app:set-titlebar-colors", colors),
   // Main emits this from win.on("show") and win.on("restore") (DSK-003): the
   // main process stops broadcasting sync:status-changed to a window that is
   // hidden or minimized, so a window reopened from the tray would otherwise

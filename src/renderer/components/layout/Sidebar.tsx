@@ -726,6 +726,15 @@ export function Sidebar() {
                   : {}),
               }}
             >
+              {/* The list scrolls on its own and the two actions below stay
+                  in view. Inline, the menu sits inside the sidebar's
+                  overflow-hidden wrapper, so without a cap a long list ran
+                  past the window bottom with no way to reach the rest. */}
+              <div
+                role="none"
+                className="overflow-y-auto overscroll-contain"
+                style={{ maxHeight: wsFlyout ? FLYOUT_MAX_H - 96 : "min(22rem, calc(100vh - 12rem))" }}
+              >
               {workspaces.map((ws) => {
                 const wsSync = wsSyncMap[ws.id];
                 return (
@@ -769,7 +778,7 @@ export function Sidebar() {
                         {wsSync.error ? (
                           <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
                         ) : wsSync.syncing ? (
-                          <RefreshCw size={10} className="animate-spin motion-reduce:animate-none text-blue-500" />
+                          <RefreshCw size={10} className="animate-spin motion-reduce:animate-none text-[var(--color-primary-text)]" />
                         ) : wsSync.paused ? (
                           <span className="h-1.5 w-1.5 rounded-full bg-gray-400" />
                         ) : (
@@ -783,6 +792,7 @@ export function Sidebar() {
                   </button>
                 );
               })}
+              </div>
               <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />
               <button
                 type="button"

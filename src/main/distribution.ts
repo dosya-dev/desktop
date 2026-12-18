@@ -9,8 +9,14 @@
  * sync with the packaging matrix, and the signals below are set by the
  * platform itself, cost nothing, and are false everywhere else.
  *
- *   ms-store  Electron sets process.windowsStore only when the app runs inside
- *             an AppX/MSIX container.
+ *   ms-store  Electron sets process.windowsStore whenever the process has a
+ *             package identity. The Store install also runs from the protected
+ *             %ProgramFiles%\WindowsApps folder; the direct build can gain an
+ *             identity too (its sparse package for the Windows 11 menu and the
+ *             Share panel, win-shell/identity.ts) while still running from its
+ *             own install folder and updating itself. So: identity AND
+ *             WindowsApps. Without an execPath (old callers) identity alone
+ *             still counts, as before.
  *   snap      snapd exports SNAP and SNAP_NAME to every process of a snap.
  *             SNAP_NAME is checked against our own name so an AppImage launched
  *             from a terminal that itself runs inside some other snap is not
@@ -30,6 +36,8 @@ export const SNAP_NAME = "dosya";
 export interface DistributionSignals {
   /** `process.windowsStore` */
   windowsStore?: boolean;
+  /** `process.execPath`: tells a Store install (under WindowsApps) from a direct one with a sparse identity. */
+  execPath?: string;
   /** `process.mas` */
   mas?: boolean;
   /** `process.env` or a test's stand-in */
@@ -37,7 +45,9 @@ export interface DistributionSignals {
 }
 
 export function detectDistribution(signals: DistributionSignals): Distribution {
-  if (signals.windowsStore === true) return "ms-store";
+  if (signals.windowsStore === true && (signals.execPath === undefined || /[\\/]WindowsApps[\\/]/i.test(signals.execPath))) {
+    return "ms-store";
+  }
   if (signals.mas === true) return "mas";
   if (signals.env.SNAP && signals.env.SNAP_NAME === SNAP_NAME) return "snap";
   return "direct";
@@ -46,6 +56,7 @@ export function detectDistribution(signals: DistributionSignals): Distribution {
 /** The subset of `process` the detection reads. Named so a test can hand in a fake. */
 export interface ProcessSignals {
   windowsStore?: boolean;
+  execPath?: string;
   mas?: boolean;
   env: Record<string, string | undefined>;
 }
@@ -57,7 +68,7 @@ export interface ProcessSignals {
 export function currentDistribution(
   proc: ProcessSignals = process as unknown as ProcessSignals,
 ): Distribution {
-  return detectDistribution({ windowsStore: proc.windowsStore, mas: proc.mas, env: proc.env });
+  return detectDistribution({ windowsStore: proc.windowsStore, execPath: proc.execPath, mas: proc.mas, env: proc.env });
 }
 
 /** True when a store, not electron-updater, delivers updates for this install. */

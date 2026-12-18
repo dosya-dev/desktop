@@ -6,6 +6,7 @@ import { useSyncStore } from "@/lib/sync-store";
 import { DeletionBanner } from "@/components/DeletionBanner";
 import { SupportChatBoot } from "@/components/support-chat/SupportChatBoot";
 import { LiveAnnouncer } from "./LiveAnnouncer";
+import { ShellShareHost } from "@/components/shell/ShellShareHost";
 import { PlayerBar } from "@/components/music/PlayerBar";
 import { MiniPlayerBridge } from "@/components/music/MiniPlayerBridge";
 import { useT } from "@/lib/i18n";
@@ -121,6 +122,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       <DeletionBanner />
       <SupportChatBoot />
       <LiveAnnouncer />
+      {/* "Share with dosya…" from File Explorer (Windows). Renders nothing until asked. */}
+      <ShellShareHost />
       <div className="flex flex-1 overflow-hidden">
         <Sidebar />
         {/* `relative` is load-bearing: MapPage lays itself out with

@@ -26,6 +26,8 @@ export interface UploadQueueItem {
   folderId: string | null;
   /** Folder path inside a folder upload ("Photos/2024"); "" for a loose file. */
   relativePath: string;
+  /** The new file's id once done (the upload-finished notification's "Copy link"). */
+  fileId?: string | null;
 }
 
 /**

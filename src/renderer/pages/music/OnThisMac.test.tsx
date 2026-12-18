@@ -67,6 +67,18 @@ const qa = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
 const click = async (el: Element | null) => { expect(el).not.toBeNull(); await act(async () => { (el as HTMLElement).click(); }); await flush(); };
 
 describe("On this Mac", () => {
+  it("heads the page for the platform: Mac, PC or computer", async () => {
+    for (const [platform, label] of [["darwin", "On this Mac"], ["win32", "On this PC"], ["linux", "On this computer"]] as const) {
+      document.documentElement.dataset.platform = platform;
+      await render();
+      expect(q("h1")!.textContent).toBe(label);
+      act(() => root!.unmount());
+      container!.remove();
+      root = null;
+    }
+    delete document.documentElement.dataset.platform;
+  });
+
   it("a kept-songs index that cannot be read shows the error state, not 'Nothing kept', and Try again reads again", async () => {
     let fail = true;
     const read = vi.fn(async () => { if (fail) throw new Error("disk"); return songs; });

@@ -19,6 +19,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildFileProvider, materializeEntitlements, resolveTeamId, DEFAULT_EXTENSION_BUNDLE_ID } from "./build-file-provider.mjs";
 import { buildFileProviderAddon, ADDON_FILE_NAME } from "./build-file-provider-addon.mjs";
+import { buildCloudFilesAddon, CLOUD_FILES_ADDON } from "./build-cloud-files-addon.mjs";
+import { buildShellIdentity, IDENTITY_MSIX, SHELL_DLL } from "./build-shell-identity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -364,7 +366,69 @@ export function embedFileProviderAddon({ appPath, identity, mustSign = false, ta
   return { embedded: true, signed: true };
 }
 
+/**
+ * Windows: the dosya drive addon (native/windows/DosyaCloudFiles) goes into
+ * resources\ next to app.asar, where win-drive/host.ts loads it. Built here,
+ * on the Windows runner, with MSVC. The Store build carries it too, for the
+ * Share panel (shareTargetFiles); the drive itself stays off there
+ * (initDrive's `allowed`). A release build must carry it, so a failed build
+ * fails the package.
+ */
+export function embedCloudFilesAddon(context) {
+  if (context.electronPlatformName !== "win32") return { embedded: false };
+  const staging = join(context.appOutDir, "..", "cloud-files-addon-build");
+  rmSync(staging, { recursive: true, force: true });
+  const built = buildCloudFilesAddon({ outDir: staging });
+  if (!built) {
+    if (process.env.CI) throw new Error("[cloud-files-addon] could not be built on the Windows release runner");
+    console.warn("[cloud-files-addon] not built: this package has no dosya drive");
+    return { embedded: false };
+  }
+  const destination = join(context.appOutDir, "resources", CLOUD_FILES_ADDON);
+  copyFileSync(built, destination);
+  rmSync(staging, { recursive: true, force: true });
+  console.log(`[cloud-files-addon] embedded ${destination}`);
+  return { embedded: true };
+}
+
+/**
+ * Windows: the Windows 11 menu handler (dosya-shell.dll, built here) and the
+ * hand-signed identity package (build/dosya-shell-identity.msix, committed
+ * once it is signed; absent until then) go into resources\. The app only
+ * registers the package when it is validly signed by DOSYA PTY LTD
+ * (win-shell/identity.ts), so a build without it simply keeps the classic
+ * menu. The Store build gets the DLL only: its own package declares the menu
+ * (build/appx-extensions.xml) and needs no identity package.
+ */
+export function embedShellIdentity(context) {
+  if (context.electronPlatformName !== "win32") return { dll: false, msix: false };
+  const targets = (context.targets ?? []).map((t) => t.name);
+  const storeOnly = targets.length > 0 && targets.every((n) => n === "appx");
+  const resources = join(context.appOutDir, "resources");
+  const staging = join(context.appOutDir, "..", "shell-identity-build");
+  rmSync(staging, { recursive: true, force: true });
+  const built = buildShellIdentity({ outDir: staging, dllOnly: true });
+  if (!built) {
+    if (process.env.CI) throw new Error("[shell-identity] dosya-shell.dll could not be built on the Windows release runner");
+    console.warn("[shell-identity] not built: this package has no Windows 11 menu");
+    return { dll: false, msix: false };
+  }
+  copyFileSync(built.dll, join(resources, SHELL_DLL));
+  rmSync(staging, { recursive: true, force: true });
+  if (storeOnly) return { dll: true, msix: false };
+  const signed = join(dirname(fileURLToPath(import.meta.url)), "..", "build", IDENTITY_MSIX);
+  const hasMsix = existsSync(signed);
+  if (hasMsix) copyFileSync(signed, join(resources, IDENTITY_MSIX));
+  else console.log("[shell-identity] no signed build/dosya-shell-identity.msix yet: classic menu only");
+  return { dll: true, msix: hasMsix };
+}
+
 export default async function afterPack(context) {
+  if (context.electronPlatformName === "win32") {
+    embedCloudFilesAddon(context);
+    embedShellIdentity(context);
+    return;
+  }
   const target = storeTarget(context);
   if (context.electronPlatformName !== "darwin" && target === null) return;
   const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);

@@ -10,8 +10,7 @@
  */
 
 import { createHash } from "crypto";
-import { createReadStream } from "fs";
-import { longPath } from "./paths";
+import { sourceReadStream } from "./source-pin";
 
 /**
  * Compute MD5 hash of a file by streaming (no full file in memory).
@@ -21,8 +20,10 @@ export function hashFile(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = createHash("md5");
     // Windows: >260-char paths need the "\\?\" prefix (see paths.longPath),
-    // or createReadStream throws ENOENT and the file looks perpetually "changed".
-    const stream = createReadStream(longPath(filePath));
+    // or the read throws ENOENT and the file looks perpetually "changed";
+    // sourceReadStream adds it (and reads a pinned upload source through its
+    // checked descriptor, see source-pin.ts).
+    const stream = sourceReadStream(filePath);
     stream.on("data", (chunk) => hash.update(chunk));
     stream.on("end", () => resolve(hash.digest("hex")));
     stream.on("error", reject);
@@ -37,7 +38,7 @@ export function hashFileDigests(filePath: string): Promise<{ md5: string; sha256
   return new Promise((resolve, reject) => {
     const md5 = createHash("md5");
     const sha256 = createHash("sha256");
-    const stream = createReadStream(longPath(filePath));
+    const stream = sourceReadStream(filePath);
     stream.on("data", (chunk) => { md5.update(chunk); sha256.update(chunk); });
     stream.on("end", () => resolve({ md5: md5.digest("hex"), sha256: sha256.digest("hex") }));
     stream.on("error", reject);

@@ -32,6 +32,8 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
+  // main.tsx stamps process.platform on <html>; these tests run "on a Mac".
+  document.documentElement.dataset.platform = "darwin";
   // The intro has its own tests (MusicIntro.test.tsx): here it has been seen.
   localStorage.setItem("dosya.music.introSeen:ws_1", "1");
   music.state = "on";
@@ -89,6 +91,17 @@ describe("MusicLayout tabs", () => {
     ]);
     expect(current()).toEqual(["music-tab-listen"]);
     expect(q('[data-testid="page"]')!.textContent).toBe("listen:/music/listen");
+  });
+
+  it("names the offline tab for the platform: Mac, PC or computer", async () => {
+    for (const [platform, label] of [["darwin", "On this Mac"], ["win32", "On this PC"], ["linux", "On this computer"]] as const) {
+      document.documentElement.dataset.platform = platform;
+      await mount("/music/listen");
+      expect(q('[data-testid="music-tab-offline"]')!.textContent?.trim()).toBe(label);
+      act(() => root!.unmount());
+      container!.remove();
+      root = null;
+    }
   });
 
   it("navigates between tabs and moves the lit tab", async () => {

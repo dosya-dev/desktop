@@ -45,6 +45,7 @@ export const ENGINE_RPC_METHODS = [
   "notifyNetworkOnline",
   "notifySessionRefreshed",
   "getFolderTree",
+  "lookupRemote",
   "retryFileErrors",
   "clearFileErrors",
   "confirmPendingDeletion",

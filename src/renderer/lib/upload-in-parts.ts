@@ -64,8 +64,18 @@ export interface Transport {
   partConcurrency?(): number;
 }
 
+/**
+ * What an upload reads from: a browser File/Blob, or a file handed over from
+ * File Explorer whose bytes come from main a range at a time
+ * (lib/shell-upload.ts), which is why slice() may be async.
+ */
+export interface UploadSource {
+  readonly size: number;
+  slice(start: number, end: number): Blob | Promise<Blob>;
+}
+
 export interface UploadRequest {
-  file: Blob;
+  file: UploadSource;
   fileName: string;
   mimeType: string;
   workspaceId: string;
@@ -187,9 +197,10 @@ export async function uploadFileInParts(req: UploadRequest, transport: Transport
 }
 
 async function uploadSingle(req: UploadRequest, path: string, transport: Transport): Promise<UploadOutcome> {
+  const body = req.file instanceof Blob ? req.file : await req.file.slice(0, req.file.size);
   const res = await transport.put({
     path,
-    body: req.file,
+    body,
     headers: { "Content-Type": req.mimeType || "application/octet-stream", ...sourceMtimeHeaders(req.lastModifiedMs) },
     signal: req.signal,
     onProgress: req.onProgress,
@@ -221,7 +232,7 @@ async function uploadParts(
 
   const sendPart = async (n: number): Promise<void> => {
     const start = (n - 1) * partSize;
-    const chunk = req.file.slice(start, Math.min(start + partSize, size));
+    const chunk = await req.file.slice(start, Math.min(start + partSize, size));
     await withRetry(
       () => {
         inFlight.set(n, 0);

@@ -1,7 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import { copyFile, link, lstat, mkdir, realpath, rename, stat, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
-import { hasProtectedSegment, windowsUnsafePath } from "./ignore-rules";
+import { hasProtectedSegment, SYNC_TRASH_DIR, windowsUnsafePath } from "./ignore-rules";
 import { isPathWithinRoot } from "./paths";
 
 export class UnsafeSyncPathError extends Error {
@@ -60,7 +60,36 @@ export async function prepareSafeSyncPath(
   }
   const windowsReason = windowsUnsafePath(relPath);
   if (windowsReason) throw new UnsafeSyncPathError(relPath, windowsReason);
+  return walkWithoutLinks(syncRoot, relPath, options);
+}
 
+/**
+ * The path of `relPath` inside the sync root's own trash folder
+ * (SYNC_TRASH_DIR), with every folder on the way created or checked exactly
+ * as prepareSafeSyncPath does: a symbolic link or junction at any step,
+ * the trash folder itself included, is refused (bounty report 2026-12-18,
+ * ct_K2QK). prepareSafeSyncPath itself refuses every path through the
+ * trash folder, which sync never writes to.
+ */
+export async function prepareSyncTrashPath(
+  syncRoot: string,
+  relPath: string,
+  options: { createParents: boolean },
+): Promise<string> {
+  if (!isPathWithinRoot(syncRoot, relPath)) {
+    throw new UnsafeSyncPathError(relPath, "outside the sync root or invalid relative path");
+  }
+  const trashRel = `${SYNC_TRASH_DIR}/${relPath}`;
+  const out = await walkWithoutLinks(syncRoot, trashRel, { kind: "file", createParents: options.createParents });
+  if (out === null) throw new UnsafeSyncPathError(trashRel, `missing ${SYNC_TRASH_DIR} folder`);
+  return out;
+}
+
+async function walkWithoutLinks(
+  syncRoot: string,
+  relPath: string,
+  options: { kind: "file" | "directory"; createParents: boolean; allowMissingParents?: boolean },
+): Promise<string | null> {
   let root: string;
   try {
     root = await realpath(syncRoot);

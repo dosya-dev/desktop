@@ -10,6 +10,40 @@ import { LanguageMenu } from "@/components/LanguageMenu";
 import { NavButtons } from "@/components/layout/NavButtons";
 import { useT } from "@/lib/i18n";
 
+/** Any CSS colour (hex, rgb, oklch...) as #rrggbb, the only form titleBarOverlay takes. */
+function toHex(css: string): string | null {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx || !css) return null;
+  ctx.fillStyle = "#000";
+  ctx.fillStyle = css;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Windows draws the caption buttons (minimize, maximize, close) itself, in
+ * colours fixed when the window opened. Send it the title bar's colours now
+ * and on every theme or light/dark change, which land on <html> as the
+ * data-theme attribute and the .dark class.
+ */
+function useWindowsCaptionColors(enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) return;
+    const root = document.documentElement;
+    const sync = () => {
+      const css = getComputedStyle(root);
+      const color = toHex(css.getPropertyValue("--color-bg-secondary").trim());
+      const symbolColor = toHex(css.getPropertyValue("--color-text").trim());
+      if (color && symbolColor) window.electronAPI.setTitleBarColors({ color, symbolColor });
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    return () => observer.disconnect();
+  }, [enabled]);
+}
+
 export function TitleBar() {
   const t = useT();
   const [platform, setPlatform] = useState<string>("darwin");
@@ -23,6 +57,8 @@ export function TitleBar() {
   useEffect(() => {
     ipc.getPlatform().then(setPlatform);
   }, []);
+
+  useWindowsCaptionColors(platform === "win32");
 
   const toggleSync = () => {
     if (syncPaused) {
@@ -80,7 +116,9 @@ export function TitleBar() {
         syncPaused
           ? "bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)] hover:bg-black/5"
           : syncSyncing
-            ? "bg-blue-50 text-blue-600"
+            // Theme tokens, not fixed blue: a light-blue pill stayed light in
+            // dark mode and ignored the colour themes.
+            ? "bg-[var(--color-primary)]/15 text-[var(--color-primary-text)]"
             : "bg-[var(--color-primary)]/10 text-[var(--color-primary-text)] hover:bg-[var(--color-primary)]/20"
       }`}
       title={syncPaused ? t("navigation.action.resumeSync") : t("navigation.action.pauseSync")}

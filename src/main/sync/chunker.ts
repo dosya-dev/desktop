@@ -16,9 +16,8 @@
  * (≤ maxSize) plus the current read buffer, never the whole file.
  */
 
-import { createReadStream } from "fs";
 import { createHash } from "crypto";
-import { longPath } from "./paths";
+import { sourceReadStream } from "./source-pin";
 
 export interface Chunk {
   /** Byte offset of this chunk within the file. */
@@ -112,7 +111,7 @@ export function chunkBuffer(buf: Uint8Array, opts?: ChunkOptions): Chunk[] {
 export function chunkFile(path: string, opts?: ChunkOptions): Promise<Chunk[]> {
   const { min, avg, max, maskS, maskL } = resolveParams(opts);
   return new Promise((resolve, reject) => {
-    const stream = createReadStream(longPath(path));
+    const stream = sourceReadStream(path);
     const chunks: Chunk[] = [];
 
     let fp = 0 >>> 0;

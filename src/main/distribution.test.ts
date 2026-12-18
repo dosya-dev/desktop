@@ -86,3 +86,14 @@ test("currentDistribution defaults to the real process", () => {
   // In this test process nothing is set, so it is a direct build.
   assert.equal(currentDistribution(), "direct");
 });
+
+test("a direct install with a sparse package identity stays direct; only WindowsApps is the Store", () => {
+  assert.equal(
+    detectDistribution({ windowsStore: true, execPath: "C:\\Users\\a\\AppData\\Local\\Programs\\dosya\\dosya.exe", env: {} }),
+    "direct",
+  );
+  assert.equal(
+    detectDistribution({ windowsStore: true, execPath: "C:\\Program Files\\WindowsApps\\DOSYA.dosya_3.2.1.0_x64__abc\\app\\dosya.exe", env: {} }),
+    "ms-store",
+  );
+});

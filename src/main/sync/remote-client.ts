@@ -4,6 +4,7 @@ import { lstat, open, stat, readFile, rename as fsRename, unlink as fsUnlink } f
 import { basename, extname } from "path";
 import { Transform, type Readable } from "stream";
 import { longPath } from "./paths";
+import { SourceMovedError, sourceReadStream, sourceStat } from "./source-pin";
 import { md5FromEtag } from "./etag";
 import { UnsafeSyncPathError } from "./filesystem-safety";
 import type { EnvProvider } from "./env-provider";
@@ -1101,7 +1102,7 @@ export class RemoteClient {
   }> {
     const fileName = basename(localPath);
     localPath = longPath(localPath);
-    const fileStat = await stat(localPath);
+    const fileStat = await sourceStat(localPath);
     const ext = extname(fileName).slice(1).toLowerCase();
     const mimeType = MIME_MAP[ext] || "application/octet-stream";
     // Contract 2: the file's own mtime rides on the byte-carrying request.
@@ -1319,7 +1320,7 @@ export class RemoteClient {
    * whole uploadFile so the reconciler retries from a fresh init.
    */
   private async assertUnchanged(localPath: string, startSize: number, startMtimeMs: number): Promise<void> {
-    const s = await stat(localPath).catch(() => null);
+    const s = await sourceStat(localPath).catch((err) => { if (err instanceof SourceMovedError) throw err; return null; });
     if (!s) throw new Error("File disappeared during upload - restarting");
     if (s.size !== startSize || s.mtimeMs !== startMtimeMs) {
       throw new Error(
@@ -1388,7 +1389,7 @@ export class RemoteClient {
       req.on("error", reject);
 
       // Stream the byte range directly from disk - no intermediate Buffer
-      const stream = createReadStream(filePath, { start, end: start + length - 1 });
+      const stream = sourceReadStream(filePath, { start, end: start + length - 1 });
       let read = 0;
       stream.on("data", (c: string | Buffer) => { read += typeof c === "string" ? Buffer.byteLength(c) : c.length; });
       stream.on("error", (err) => { req.destroy(); reject(err); });
@@ -1491,7 +1492,7 @@ export class RemoteClient {
         }, { once: true });
       }
 
-      const stream = createReadStream(filePath);
+      const stream = sourceReadStream(filePath);
       let transferred = 0;
 
       stream.on("data", (chunk: string | Buffer) => {
@@ -1944,7 +1945,7 @@ export class RemoteClient {
       });
       counter.on("error", (err) => { req.destroy(); reject(err); });
 
-      const stream = createReadStream(filePath);
+      const stream = sourceReadStream(filePath);
       stream.on("error", (err) => { req.destroy(); reject(err); });
       this.throttle(stream, this.uploadBucket).pipe(counter).pipe(req);
       }).catch(reject);
@@ -2098,7 +2099,7 @@ export class RemoteClient {
         });
         counter.on("error", (err) => { req.destroy(); reject(err); });
 
-        const stream = createReadStream(filePath, { start: offset, end: offset + size - 1 });
+        const stream = sourceReadStream(filePath, { start: offset, end: offset + size - 1 });
         stream.on("error", (err) => { req.destroy(); reject(err); });
         this.throttle(stream, this.uploadBucket).pipe(counter).pipe(req);
       }).catch(reject);
@@ -2216,6 +2217,36 @@ export class RemoteClient {
       version: Number(f.current_version),
       updatedAt: Number(f.updated_at),
     };
+  }
+
+  /**
+   * A JSON API call through this client's session, proxy, retries and rate
+   * budget, for callers outside the engine that need a route the engine has
+   * no method for (the Windows drive, main/win-drive/api.ts). Throws
+   * SESSION_EXPIRED on 401; any other status comes back to the caller.
+   */
+  async requestJson(
+    path: string,
+    opts: { method?: string; body?: unknown } = {},
+  ): Promise<{ status: number; data: any }> {
+    const res = await this.fetch(path, {
+      method: opts.method ?? "GET",
+      ...(opts.body !== undefined
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.body) }
+        : {}),
+    });
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, data };
+  }
+
+  /** A small binary GET (a thumbnail): null unless 200 and at most `maxBytes`. */
+  async requestBytes(path: string, maxBytes: number): Promise<Buffer | null> {
+    const res = await this.fetch(path);
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    if (res.status !== 200) return null;
+    const buf = await res.buffer();
+    return buf.length <= maxBytes ? buf : null;
   }
 
   async getWorkspaceRegion(workspaceId: string): Promise<string> {

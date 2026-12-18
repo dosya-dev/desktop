@@ -21,7 +21,7 @@ import {
   type EngineRpcMethod,
   type HostMethod,
 } from "./engine-protocol";
-import type { SyncConfig, SyncPair, SyncStatus, SyncConflict, RemoteFolderInfo, ConflictPage, ConflictPageQuery, ConflictResolution } from "./types";
+import type { SyncConfig, SyncPair, SyncStatus, SyncConflict, RemoteFolderInfo, ConflictPage, ConflictPageQuery, ConflictResolution, DosyaItemRef } from "./types";
 import { pinBelowCritical, type ResourceBudget } from "../resource-budget";
 import { engineExecArgv } from "../resource-monitor-core";
 import { PARKED_MESSAGE, OOM_PARKED_MESSAGE } from "../engine-parked";
@@ -65,6 +65,7 @@ export interface SyncEngineHandle {
   notifyNetworkOnline(): void;
   notifySessionRefreshed(): void;
   getFolderTree(workspaceId: string): Promise<RemoteFolderInfo[]>;
+  lookupRemote(absPath: string): Promise<DosyaItemRef | null>;
   retryFileErrors(pairId: string): Promise<void>;
   clearFileErrors(pairId: string): Promise<void>;
   confirmPendingDeletion(pairId: string): Promise<void>;
@@ -850,7 +851,18 @@ export class SyncEngineHost extends EventEmitter implements SyncEngineHandle {
       await this.snapshotReady;
       if (!this.child && this.configSnapshot) return this.configSnapshot;
     }
-    const cfg = (await this.rpc("getConfig", [])) as SyncConfig;
+    let cfg: SyncConfig;
+    try {
+      cfg = (await this.rpc("getConfig", [])) as SyncConfig;
+    } catch (err) {
+      // An engine still opening its index (or busy) can miss the RPC
+      // deadline. The config is a read of the file the snapshot mirrors, and
+      // every write through this host refreshes the snapshot, so the last
+      // known config is a correct answer rather than an error the caller has
+      // to survive (Sentry 167941153: "did not answer getConfig in time").
+      if (this.configSnapshot) return this.configSnapshot;
+      throw err;
+    }
     this.configSnapshot = cfg;
     return cfg;
   }
@@ -951,6 +963,10 @@ export class SyncEngineHost extends EventEmitter implements SyncEngineHandle {
 
   async getFolderTree(workspaceId: string): Promise<RemoteFolderInfo[]> {
     return (await this.rpc("getFolderTree", [workspaceId])) as RemoteFolderInfo[];
+  }
+
+  async lookupRemote(absPath: string): Promise<DosyaItemRef | null> {
+    return (await this.rpc("lookupRemote", [absPath])) as DosyaItemRef | null;
   }
 
   async retryFileErrors(pairId: string): Promise<void> {

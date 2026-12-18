@@ -3,7 +3,7 @@ import { access, lstat, readdir, stat, statfs, unlink, mkdir } from "fs/promises
 import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
-import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, SensitiveSyncPathError, UnsafeSyncPathError } from "./filesystem-safety";
+import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, prepareSyncTrashPath, SensitiveSyncPathError, UnsafeSyncPathError } from "./filesystem-safety";
 import { sensitiveDownloadPathReason } from "./sensitive-path";
 import { isProtectedName, isRemotePathIgnored, isSyncTrashName, REMOTE_FOLDS_CASE, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
@@ -43,6 +43,7 @@ import { FOLDS_CASE, isCaseCollisionError } from "./case-collisions";
 import { syncDirectory } from "./dir-sync";
 import { syncRootProblem, SyncRootUnavailableError } from "./sync-root-check";
 import { hashFile, hashFileDigests } from "./hash";
+import { pinUploadSource, sourceStat, unpinSource, type PinToken } from "./source-pin";
 import { chunkFile } from "./chunker";
 import { markRenameCandidates as markRenameCandidatesIn, selectRenameCandidates, pairRenamesAfterWalk } from "./rename-candidates";
 import { blockTrackingApplies, shouldAttemptDelta, deltaIsWorthIt } from "./delta-eligibility";
@@ -74,6 +75,7 @@ import type {
   ConflictPage,
   ConflictPageQuery,
   ConflictResolution,
+  DosyaItemRef,
 } from "./types";
 
 // ── Constants ───────��────────────────────────────────���──────────────
@@ -1484,14 +1486,21 @@ export class SyncEngine extends EventEmitter {
    * Same volume as the file, so this is a rename: no bytes are copied.
    */
   private async quarantineLocalFile(rt: PairRuntime, absPath: string, relPath: string): Promise<void> {
-    const trashRoot = join(rt.pair.localPath, SYNC_TRASH_DIR);
-    const target = join(trashRoot, relPath);
-    await mkdir(longPath(dirname(target)), { recursive: true });
-    const dot = basename(target).lastIndexOf(".");
-    const stem = dot > 0 ? target.slice(0, target.length - (basename(target).length - dot)) : target;
-    const ext = dot > 0 ? basename(target).slice(dot) : "";
+    // Every folder on the way, .dosya-trash itself included, is created or
+    // checked by prepareSafeSyncPath, which refuses a symbolic link or
+    // junction at any step (bounty report 2026-12-18, ct_K2QK). A plain
+    // mkdir -p and join followed a .dosya-trash planted as a link (the
+    // scanner ignores that folder), and the quarantine move then carried a
+    // synced file out of the sync folder, for example into a login-items
+    // or Startup folder. Each candidate name is checked again just before
+    // its move.
+    await prepareSyncTrashPath(rt.pair.localPath, relPath, { createParents: true });
+    const dot = basename(relPath).lastIndexOf(".");
+    const stemRel = dot > 0 ? relPath.slice(0, relPath.length - (basename(relPath).length - dot)) : relPath;
+    const ext = dot > 0 ? basename(relPath).slice(dot) : "";
     for (let n = 0; n < 1000; n++) {
-      const candidate = n === 0 ? target : `${stem} (${n})${ext}`;
+      const candidateRel = n === 0 ? relPath : `${stemRel} (${n})${ext}`;
+      const candidate = await prepareSyncTrashPath(rt.pair.localPath, candidateRel, { createParents: false });
       try {
         await moveNoReplace(longPath(absPath), longPath(candidate));
         return;
@@ -4185,6 +4194,20 @@ export class SyncEngine extends EventEmitter {
     smallFiles: UploadEntry[],
     largeFiles: UploadEntry[],
   ): Promise<void> {
+    const pinTokens: PinToken[] = [];
+    try {
+      await this.uploadSmallFilesPinned(rt, smallFiles, largeFiles, pinTokens);
+    } finally {
+      for (const t of pinTokens) unpinSource(t);
+    }
+  }
+
+  private async uploadSmallFilesPinned(
+    rt: PairRuntime,
+    smallFiles: UploadEntry[],
+    largeFiles: UploadEntry[],
+    pinTokens: PinToken[],
+  ): Promise<void> {
     const { pair, state } = rt;
     const MANIFEST_BATCH = 5000; // files per manifest request (Worker CPU limit)
     const COMMIT_BATCH = 5000; // files per commit request
@@ -4212,9 +4235,17 @@ export class SyncEngine extends EventEmitter {
           largeFiles.push(f);
           continue;
         }
-        // Replaced by a symlink since the scan: never followed (the scan's
-        // walk already refused symlinked folders above it).
-        if ((await lstat(longPath(f.absPath)).catch(() => null))?.isSymbolicLink()) continue;
+        // Replaced by a symlink since the scan, or a folder above it swapped
+        // for one: never followed. Pinned before the manifest request waits
+        // on the network, so every later read must find this same file
+        // (source-pin.ts, bounty report 2026-12-18; this door used to check
+        // only the last path component).
+        const pinToken = await pinUploadSource(pair.localPath, f.relPath, f.absPath);
+        pinTokens.push(pinToken);
+        if (!pinToken.pin.identity) {
+          this.log(pair.id, `Skipped "${f.relPath}" - ${pinToken.pin.why}`);
+          continue;
+        }
         const parentRelPath = f.relPath.split("/").slice(0, -1).join("/");
         // A parent with no recorded remote id means folder creation failed or
         // was skipped for it. This used to fall back to the PAIR ROOT, which
@@ -4298,7 +4329,7 @@ export class SyncEngine extends EventEmitter {
         if (!entry) return;
 
         try {
-          const pre = await stat(longPath(entry.absPath));
+          const pre = await sourceStat(entry.absPath);
           preStats.set(upload.relPath, pre);
           const put = await this.client.uploadToPresignedUrl(
             upload.url,
@@ -5648,6 +5679,7 @@ export class SyncEngine extends EventEmitter {
     // semaphore's capacity hit zero and every upload worker blocked on
     // acquire() forever, freezing the pair at "syncing" with no more uploads.
     let transfer: ActiveTransfer | null = null;
+    let pinToken: PinToken | null = null;
     try {
       if (this.stopped) return;
       // Watcher events (chokidar reports symlinks as files) and queued
@@ -5658,9 +5690,13 @@ export class SyncEngine extends EventEmitter {
         this.log(rt.pair.id, `Skipped "${relPath}" - symbolic links are not synced`);
         return;
       }
+      // Bind every read of this upload to the file checked here, before the
+      // delta probe and upload/init wait on the network (source-pin.ts,
+      // bounty report 2026-12-18). A refused source fails its stat below.
+      pinToken = await pinUploadSource(rt.pair.localPath, relPath, absPath);
 
       const fileName = relPath.split("/").pop()!;
-      let s = await stat(longPath(absPath));
+      let s = await sourceStat(absPath);
 
       // The remote folder this file belongs in. An unknown parent used to
       // resolve to the PAIR ROOT, so a large file under a directory whose
@@ -5877,6 +5913,7 @@ export class SyncEngine extends EventEmitter {
 
       this.dropError(rt, relPath);
     } finally {
+      unpinSource(pinToken);
       if (transfer) this.activeTransfers.delete(transfer);
       this.transferSemaphore.release();
       this.emitStatus();
@@ -6793,6 +6830,34 @@ export class SyncEngine extends EventEmitter {
    */
   async getFolderTree(workspaceId: string): Promise<import("./types").RemoteFolderInfo[]> {
     return this.client.getFolderTree(workspaceId);
+  }
+
+  /**
+   * The dosya file or folder a path inside a synced folder stands for, from
+   * the index (File Explorer's "Share with dosya" / "Copy dosya link"). Null
+   * when the path is in no synced folder or has not been synced yet.
+   */
+  async lookupRemote(absPath: string): Promise<DosyaItemRef | null> {
+    if (typeof absPath !== "string" || !absPath) return null;
+    const key = absKey(absPath).replace(/[\\/]+$/, "");
+    for (const pair of this.config?.pairs ?? []) {
+      const rootKey = absKey(pair.localPath).replace(/[\\/]+$/, "");
+      if (key !== rootKey && !key.startsWith(rootKey + sep)) continue;
+      const name = basename(absPath);
+      const relPath = key === rootKey ? "" : toRelPath(pair.localPath, absPath);
+      if (relPath.startsWith("..")) return null;
+      if (!relPath) {
+        return pair.remoteFolderId
+          ? { workspaceId: pair.workspaceId, kind: "folder", id: pair.remoteFolderId, name: pair.remoteFolderName || name }
+          : null;
+      }
+      const file = this.index.getFileByPath(pair.id, relPath);
+      if (file) return { workspaceId: pair.workspaceId, kind: "file", id: file.remoteId, name };
+      const folder = this.index.getFolder(pair.id, relPath);
+      if (folder) return { workspaceId: pair.workspaceId, kind: "folder", id: folder.remoteId, name };
+      return null;
+    }
+    return null;
   }
 
   /**

@@ -1,4 +1,5 @@
 import type { MessageKey } from "../../../i18n/keys";
+import { deviceKind, type DeviceKind } from "../../lib/device-kind";
 
 /**
  * The Music tabs, in order: MusicLayout's tab bar, the only navigation inside
@@ -14,6 +15,18 @@ export const MUSIC_TABS: { id: string; to: string; labelKey: MessageKey; also?: 
   { id: "songs", to: "/music/songs", labelKey: "music.label.songs" },
   { id: "offline", to: "/music/offline", labelKey: "music.label.onThisMac" },
 ];
+
+/** "On this Mac" as the platform says it: the offline tab and its page heading. */
+export const ON_THIS_DEVICE: Record<DeviceKind, MessageKey> = {
+  mac: "music.label.onThisMac",
+  pc: "music.label.onThisPc",
+  computer: "music.label.onThisComputer",
+};
+
+/** MUSIC_TABS with the offline tab named for this platform (On this Mac / PC / computer). */
+export function musicTabs(kind: DeviceKind = deviceKind()): typeof MUSIC_TABS {
+  return MUSIC_TABS.map((tab) => (tab.id === "offline" ? { ...tab, labelKey: ON_THIS_DEVICE[kind] } : tab));
+}
 
 /** Which tab a /music path lights (its id), or null for a path no tab owns. */
 export function activeMusicTab(pathname: string): string | null {

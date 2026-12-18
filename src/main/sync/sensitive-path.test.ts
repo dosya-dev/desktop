@@ -22,7 +22,7 @@ test("flags every path the desktop sync report named", () => {
 
 test("leaves ordinary files alone", () => {
   for (const p of [
-    "report.pdf", "notes/vimrc.txt", "src/index.ts", ".env", ".gitignore", "project/.eslintrc",
+    "report.pdf", "notes/vimrc.txt", "src/index.ts", ".env.example", ".gitignore", "project/.eslintrc",
     "bunfig.toml.example", "Documents/PowerShell/build.ps1", "Library/Books/a.epub", "library/scripts.md",
   ]) {
     assert.equal(sensitiveDownloadPathReason(p), null, p);
@@ -96,6 +96,24 @@ test("refuses the 2026-12-15 auto-run names", () => {
     assert.notEqual(sensitiveDownloadPathReason(p), null, JSON.stringify(p));
   }
   for (const p of ["notes.txt", "src/index.ts", "workflows.md", ".github/ISSUE_TEMPLATE/bug.md", "package.json"]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});
+
+// Bounty report 2026-12-16 (ct_8VtS): JVM build launchers and editors that
+// read a per-workspace file, and every `.env.<suffix>` spelling.
+test("refuses the 2026-12-16 build-launcher and editor names", () => {
+  for (const p of [
+    ".bazelrc", "project/.bazelrc", ".bsp/sbt.json", ".helix/languages.toml", ".sbtopts", ".sbtrc",
+    ".jvmopts", ".mill-jvm-opts", ".jj/repo/config.toml", ".dir-locals.el",
+    ".env.prod", ".env.vault", "api/.env.dev", ".BAZELRC", ".bsp\u200B/sbt.json", ".helix.",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, JSON.stringify(p));
+  }
+  for (const p of [".bsp", ".helix"]) {
+    assert.notEqual(sensitiveDownloadPathReason(p, { directory: true }), null, p);
+  }
+  for (const p of ["notes.txt", "README.md", "src/.env.example", ".env.sample", ".env.template", "build.sbt", "bsp/notes.txt"]) {
     assert.equal(sensitiveDownloadPathReason(p), null, p);
   }
 });

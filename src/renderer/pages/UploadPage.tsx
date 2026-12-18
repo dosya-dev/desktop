@@ -20,6 +20,8 @@ import {
 import { api, ApiError, apiRequest } from "@/lib/api-client";
 import { uploadFileInParts } from "@/lib/upload-in-parts";
 import { uploadTransport } from "@/lib/upload-transport";
+import { batchesToTree, batchFileCount } from "@/lib/shell-upload";
+import type { ShellBatch } from "../../main/win-shell/shell-upload-types";
 import { LIBRARY_QUERY_ROOT } from "@/lib/library-request";
 import { useWorkspace } from "@/lib/workspace-context";
 import { useResourceBudget } from "@/lib/resource-budget";
@@ -201,7 +203,7 @@ export function UploadPage() {
     try {
       // Small files go up as one PUT; anything over 50 MB goes through the
       // resumable part API - the edge refuses any single body over 100 MB.
-      await uploadFileInParts(
+      const outcome = await uploadFileInParts(
         {
           file: item.file,
           fileName: item.file.name,
@@ -218,7 +220,7 @@ export function UploadPage() {
         uploadTransport,
       );
 
-      updateItem(item.id, { status: "done", progress: 100, bytesUploaded: item.file.size });
+      updateItem(item.id, { status: "done", progress: 100, bytesUploaded: item.file.size, fileId: outcome?.fileId ?? null });
     } catch (err: unknown) {
       if (controller.signal.aborted) {
         updateItem(item.id, { status: "pending", progress: 0, bytesUploaded: 0 });
@@ -426,6 +428,39 @@ export function UploadPage() {
     setTimeout(() => processQueue(), 50);
   }, [processQueue, active, selectedFolder.id, createFolder, queryClient, t]);
 
+  // ── From File Explorer ("Upload to dosya", Send To) ──────────────
+  // Main hands the files over; they wait here until the user says where and
+  // presses Upload. Nothing starts on its own.
+  const [shellBatches, setShellBatches] = useState<ShellBatch[]>([]);
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.takeShellUploads) return;
+    let alive = true;
+    const take = () => {
+      Promise.resolve(api.takeShellUploads())
+        .then((b) => {
+          if (alive && Array.isArray(b) && b.length > 0) setShellBatches((prev) => [...prev, ...b]);
+        })
+        .catch(() => { /* nothing waiting */ });
+    };
+    take();
+    const off = api.onShellUploadIncoming?.(take);
+    return () => {
+      alive = false;
+      if (typeof off === "function") off();
+    };
+  }, []);
+  const shellCount = batchFileCount(shellBatches);
+  const uploadShellBatches = () => {
+    const { tree } = batchesToTree(shellBatches, (token, start, end) => window.electronAPI.readShellUploadRange(token, start, end));
+    setShellBatches([]);
+    void enqueueTree(tree);
+  };
+  const dismissShellBatches = () => {
+    for (const b of shellBatches) window.electronAPI.releaseShellUpload?.(b.id);
+    setShellBatches([]);
+  };
+
   const onDragOver = (e: DragEvent) => { e.preventDefault(); setDragging(true); };
   const onDragLeave = (e: DragEvent) => {
     // Leaving for a child element is not leaving the zone.
@@ -516,6 +551,32 @@ export function UploadPage() {
   const totalFiles = queue.length;
   const { doneCount, errorCount, uploadingCount, pendingCount, totalBytes, uploadedBytes } = stats;
   const overallPct = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
+  // The Windows taskbar button fills with the queue (main ignores it elsewhere).
+  // Only while something is left to do; a finished or empty queue clears it.
+  const taskbarActive = uploadingCount > 0 || (pendingCount > 0 && !paused);
+  useEffect(() => {
+    window.electronAPI?.setTaskbarUploadProgress?.(taskbarActive ? { bytesTotal: totalBytes, bytesDone: uploadedBytes } : null);
+  }, [taskbarActive, totalBytes, uploadedBytes]);
+  useEffect(() => () => window.electronAPI?.setTaskbarUploadProgress?.(null), []);
+
+  // When the queue settles, tell main what finished: it shows "Upload finished"
+  // with "Copy link" while no dosya window is in front. Each file is reported once.
+  const reportedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (uploadingCount > 0 || pendingCount > 0 || doneCount === 0) return;
+    const byWorkspace = new Map<string, { fileIds: string[]; names: string[] }>();
+    for (const q of queueRef.current) {
+      if (q.status !== "done" || reportedRef.current.has(q.id)) continue;
+      reportedRef.current.add(q.id);
+      const group = byWorkspace.get(q.workspaceId) ?? { fileIds: [], names: [] };
+      if (q.fileId) group.fileIds.push(q.fileId);
+      group.names.push(q.file.name);
+      byWorkspace.set(q.workspaceId, group);
+    }
+    for (const [workspaceId, g] of byWorkspace) {
+      window.electronAPI?.reportUploadFinished?.({ workspaceId, fileIds: g.fileIds, names: g.names });
+    }
+  }, [uploadingCount, pendingCount, doneCount]);
   const isActive = uploadingCount > 0;
   const counts = { doneCount, totalFiles, uploadedBytes: formatBytes(uploadedBytes), totalBytes: formatBytes(totalBytes) };
 
@@ -568,6 +629,41 @@ export function UploadPage() {
               : t("upload.description.filesAreEncryptedInTransitTLS13They")}
           </p>
         </div>
+
+        {shellBatches.length > 0 && (
+          <div
+            role="region"
+            aria-label={t("upload.heading.itemsFromFileExplorer", { count: shellCount })}
+            className="flex flex-wrap items-center gap-3 rounded-xl border p-4"
+            style={{ borderColor: "var(--color-primary)", background: "color-mix(in srgb, var(--color-primary) 6%, transparent)" }}
+            data-testid="shell-upload-banner"
+          >
+            <FolderUp size={18} className="shrink-0 text-[var(--color-primary-text)]" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">{t("upload.heading.itemsFromFileExplorer", { count: shellCount })}</p>
+              <p className="break-words text-xs text-[var(--color-text-muted)]">
+                {t("upload.description.shellItemsDestination", { destination: selectedFolder.id ? selectedFolder.name : active?.name ?? "" })}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={dismissShellBatches}
+              className="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-bg-secondary)]"
+              style={{ borderColor: "var(--color-border)" }}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={uploadShellBatches}
+              disabled={!active}
+              className="rounded-lg bg-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary-fg)] hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
+              data-testid="shell-upload-start"
+            >
+              {t("common.action.upload")}
+            </button>
+          </div>
+        )}
 
         {/* Drop Zone. The pickers sit OUTSIDE it: a hidden input's click
             bubbles, and inside the zone it would also fire the zone's own

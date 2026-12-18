@@ -19,6 +19,8 @@ import { useT } from "@/lib/i18n";
 import type { MusicItem } from "@/lib/music-api";
 import { clearKept, keptSongs, onKeptChange, type KeptSong } from "@/lib/music-keep";
 import { useWorkspace } from "@/lib/workspace-context";
+import { deviceKind } from "@/lib/device-kind";
+import { ON_THIS_DEVICE } from "./tabs";
 import { useMusicPlayer, type QueueTrack } from "@/stores/music-player";
 
 function toItem(s: KeptSong, position: number): MusicItem {
@@ -92,7 +94,7 @@ export function OnThisMacPage() {
     <div className={PAGE} data-music-page="offline">
       <header className="flex flex-wrap items-end gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h1 className="text-3xl font-bold tracking-tight">{t("music.label.onThisMac")}</h1>
+          <h1 className="text-3xl font-bold tracking-tight">{t(ON_THIS_DEVICE[deviceKind()])}</h1>
           {songs.length > 0 && (
             <p className="text-sm text-[var(--color-text-secondary)] tabular-nums" data-testid="offline-meta">
               {`${t("music.label.countSongs", { count: songs.length })} · ${formatBytes(bytes)}`}

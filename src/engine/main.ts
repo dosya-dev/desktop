@@ -17,7 +17,7 @@
  */
 import * as Sentry from "@sentry/electron/utility";
 import { getHeapStatistics } from "v8";
-import { scrubEvent } from "../main/telemetry-config";
+import { prepareEvent } from "../main/telemetry-config";
 import { SyncEngine } from "../main/sync";
 import { setSyncDataDir } from "../main/sync/config";
 import { sanitizeBudget } from "../main/resource-budget";
@@ -36,7 +36,7 @@ import type { SyncConfig, SyncPair, ConflictPageQuery, ConflictResolution } from
 // main applies its own enabled/DSN rules before anything leaves the machine.
 // Uncaught exceptions here are captured and then still kill the process, so
 // the engine host's restart policy is unchanged.
-Sentry.init({ dataCollection: { userInfo: false, httpBodies: [] }, beforeSend: scrubEvent });
+Sentry.init({ dataCollection: { userInfo: false, httpBodies: [] }, beforeSend: prepareEvent });
 
 type Resolver = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 
@@ -98,6 +98,7 @@ function buildHandlers(e: SyncEngine): Record<EngineRpcMethod, (args: unknown[])
     notifyNetworkOnline: () => e.notifyNetworkOnline(),
     notifySessionRefreshed: () => e.notifySessionRefreshed(),
     getFolderTree: (a) => e.getFolderTree(a[0] as string),
+    lookupRemote: (a) => e.lookupRemote(a[0] as string),
     retryFileErrors: (a) => e.retryFileErrors(a[0] as string),
     clearFileErrors: (a) => e.clearFileErrors(a[0] as string),
     confirmPendingDeletion: (a) => e.confirmPendingDeletion(a[0] as string),

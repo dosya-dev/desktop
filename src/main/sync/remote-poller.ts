@@ -171,6 +171,24 @@ export class RemotePoller extends EventEmitter {
     }
   }
 
+  /**
+   * Hand a poll failure to the engine, if anyone is still listening.
+   *
+   * The engine's stop paths call removeAllListeners() and then stop(), but a
+   * poll already in flight keeps running. When it then fails - typically
+   * SESSION_EXPIRED, because the stop was the session cookie expiring - a bare
+   * emit("error") with no listener makes EventEmitter THROW the error, from
+   * inside poll()'s catch block. Every caller fires poll() without awaiting
+   * it, so that became an unhandled rejection that killed the sync-engine
+   * utility process ("'Utility' process exited with 'abnormal-exit'", Sentry
+   * 168783970) and reported SESSION_EXPIRED as a crash (Sentry 165388967), both
+   * on 3.2.1 right after "Session cookie removed (expired) - stopping sync
+   * engine". A stopped poller's failure has nobody to tell, so it is dropped.
+   */
+  private emitError(err: unknown): void {
+    if (this.listenerCount("error") > 0) this.emit("error", err);
+  }
+
   private async poll(): Promise<void> {
     // A poll requested while one is in flight isn't dropped - record it and
     // re-run once in finally, so a watcher/user trigger during a long poll
@@ -231,7 +249,7 @@ export class RemotePoller extends EventEmitter {
       // Rate limit errors: use the Retry-After value as backoff instead of generic exponential.
       // Also propagate the error so the sync engine can pause the pair.
       if (err instanceof RateLimitError) {
-        this.emit("error", err);
+        this.emitError(err);
         if (this.timer) {
           clearInterval(this.timer);
           const backoffMs = Math.max(err.retryAfterMs, this.pair.pollIntervalMs);
@@ -240,7 +258,7 @@ export class RemotePoller extends EventEmitter {
           this.backedOff = true;
         }
       } else {
-        this.emit("error", err);
+        this.emitError(err);
 
         // Generic exponential backoff with jitter after repeated failures
         if (this.consecutiveErrors >= 3 && this.timer) {

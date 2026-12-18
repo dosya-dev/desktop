@@ -409,3 +409,11 @@ export type SyncAction =
       name: string;
     }
   | { type: "conflict"; conflict: SyncConflict };
+
+/** A dosya file or folder that a local path stands for (File Explorer's Share / Copy link). */
+export interface DosyaItemRef {
+  workspaceId: string;
+  kind: "file" | "folder";
+  id: string;
+  name: string;
+}
