@@ -229,10 +229,24 @@ export function sanitizeMarkup(markup: string, type: string): { markup: string; 
   }
   if (!doc) doc = parser.parseFromString(markup, "text/html");
   sanitizeDocument(doc);
-  const serialized = outType === "text/html"
-    ? "<!DOCTYPE html>" + doc.documentElement.outerHTML
-    : new XMLSerializer().serializeToString(doc);
-  return { markup: serialized, type: outType };
+  if (outType !== "text/html") return { markup: new XMLSerializer().serializeToString(doc), type: outType };
+
+  // Mutation XSS (bounty report 2026-12-19, ct_QUSj): HTML serialisation is
+  // not a round trip. `<form><math><mtext></form><form><mglyph><style>` puts
+  // markup inside a <style> that is raw text in the tree this walk saw, and
+  // live elements (<meta http-equiv=refresh>, <img onerror>) once the iframe
+  // parses the serialised string again. So the output is parsed and cleaned
+  // again until a pass changes nothing: what the frame parses is then exactly
+  // a tree this walk has already cleaned. A chapter that never settles is
+  // not served at all.
+  let serialized = "<!DOCTYPE html>" + doc.documentElement.outerHTML;
+  for (let pass = 0; pass < 4; pass++) {
+    const again = sanitizeDocument(parser.parseFromString(serialized, "text/html"));
+    const next = "<!DOCTYPE html>" + again.documentElement.outerHTML;
+    if (next === serialized) return { markup: serialized, type: outType };
+    serialized = next;
+  }
+  return { markup: EMPTY_SECTION, type: "text/html" };
 }
 
 /** The empty page a section gets when its content cannot be made safe. */

@@ -1049,6 +1049,14 @@ export class RemoteClient {
                       return;
                     }
                   }
+                  // Again, with nothing awaited between this check and the
+                  // rename (bounty report 2026-12-20): marking the file and
+                  // the beforeReplace hook both yield, and a folder on the
+                  // way swapped for a symbolic link in that gap sent the
+                  // rename (and the downloaded bytes) outside the sync root.
+                  // A refusal leaves the temp file where it is: unlinking it
+                  // by path would go through the same link.
+                  await assertSafe();
                   await fsRename(tmpPath, localPath);
                   // The parent directory is fsynced by the sync engine once
                   // per directory per batch (dir-sync.ts), not here per file.

@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteClient } from "./remote-client";
 import { NULL_ENV } from "./env-provider";
+import { prepareSafeSyncPath } from "./filesystem-safety";
 
 describe("RemoteClient download sidecars", () => {
   let base: string;
@@ -71,5 +72,31 @@ describe("RemoteClient download sidecars", () => {
     expect(await readFile(target, "utf8")).toBe("ABCD");
     expect(range).toBe("bytes=2-");
     expect(ifRange).toBe('"v1"');
+  });
+
+  // Bounty report 2026-12-20: the last path check ran before the file was
+  // marked and before beforeReplace, both of which yield. A folder swapped
+  // for a symbolic link in that gap took the rename outside the sync root.
+  it.skipIf(process.platform === "win32")("re-checks the path right before the rename", async () => {
+    const root = join(base, "root");
+    await mkdir(join(root, "sub"));
+    const dest = join(root, "sub", "file.txt");
+    const moved = join(base, "outside", "moved");
+    const assertPathSafe = async () => {
+      const checked = await prepareSafeSyncPath(root, "sub/file.txt", { kind: "file", createParents: false });
+      if (checked !== join(await realpath(root), "sub", "file.txt")) {
+        throw new Error("path changed");
+      }
+    };
+    const client = new RemoteClient("https://api.example.test", NULL_ENV);
+    client.markDownloaded = async () => {};
+    const beforeReplace = async () => {
+      // The peer moves the checked folder out of the root and links to it.
+      await rename(join(root, "sub"), moved);
+      await symlink(moved, join(root, "sub"));
+    };
+    await expect(client.downloadFromPresignedUrl(url, dest, 4, undefined, assertPathSafe, beforeReplace)).rejects.toThrow();
+    // Nothing landed outside the root under the final name.
+    expect(await readdir(moved)).not.toContain("file.txt");
   });
 });

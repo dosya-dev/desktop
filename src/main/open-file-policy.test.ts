@@ -164,3 +164,20 @@ test("no extension is on both lists, and the denylist wins if one ever is", () =
     assert.equal(OPEN_POLICY_LISTS.document.has(e), false, e);
   }
 });
+
+// Bounty report 2026-12-19 (ct_8jvB): a name that is only a dot and an
+// extension is dispatched by Windows through that extension, stem or not.
+test("a bare '.exe'-style name is judged by its extension", () => {
+  for (const n of [".exe", ".bat", ".cmd", ".lnk", ".url", ".hta", ".vbs", ".msi", ".reg", ".scr", ".EXE"]) {
+    assert.equal(openDecision(n), "program", n);
+    assert.equal(opensAsProgram(n), true, n);
+    assert.equal(needsOpenConfirmation(n), true, n);
+  }
+  assert.equal(openDecision(".zzz"), "unknown");
+  assert.equal(needsOpenConfirmation(".zzz"), true);
+  for (const n of [".bashrc", ".env", ".gitignore", ".pdf", "README", ".tmux.conf"]) {
+    assert.equal(needsOpenConfirmation(n), false, n);
+  }
+  // Every program extension, written as "." + ext.
+  for (const ext of OPEN_POLICY_LISTS.program) assert.equal(openDecision(`.${ext}`), "program", ext);
+});

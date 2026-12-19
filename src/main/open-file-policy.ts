@@ -113,8 +113,32 @@ export function finalExtension(name: string): string {
  * the stronger warning. Whether to ask at all is openDecision's call.
  */
 export function opensAsProgram(name: string): boolean {
-  return PROGRAM_EXTENSIONS.has(finalExtension(name));
+  return PROGRAM_EXTENSIONS.has(finalExtension(name)) || PROGRAM_EXTENSIONS.has(bareDotExtension(name));
 }
+
+/**
+ * The extension Windows sees in a name that is ONLY a dot and an extension
+ * (".exe", ".bat", ".lnk"), lower-cased; "" for any other name. finalExtension
+ * follows the Unix dotfile rule and calls ".exe" extensionless, but the shell
+ * looks for the last dot with no stem required, so ".exe" dispatches through
+ * HKCR\.exe exactly like "x.exe" (bounty report 2026-12-19, ct_8jvB).
+ */
+export function bareDotExtension(name: string): string {
+  return name.length > 1 && name.lastIndexOf(".") === 0 ? name.slice(1).toLowerCase() : "";
+}
+
+/**
+ * Bare dotfiles that are ordinary text, opened silently as before. Any other
+ * ".<something>" name is judged by <something> as an extension: a program
+ * type asks with the program warning, an unrecognised one asks as unknown.
+ */
+const PLAIN_DOTFILES: ReadonlySet<string> = new Set([
+  "bashrc", "bash_profile", "bash_logout", "bash_aliases", "profile", "zshrc", "zshenv", "zprofile",
+  "env", "envrc", "gitignore", "gitattributes", "gitmodules", "gitconfig", "gitkeep", "editorconfig",
+  "npmrc", "nvmrc", "yarnrc", "prettierrc", "prettierignore", "eslintrc", "eslintignore", "babelrc",
+  "dockerignore", "npmignore", "vimrc", "inputrc", "tmux.conf", "htaccess", "ds_store", "keep",
+  "python-version", "node-version", "ruby-version", "tool-versions", "browserslistrc", "stylelintrc",
+]);
 
 /**
  * Extensions whose handler shows or plays the file and does nothing else.
@@ -167,8 +191,9 @@ const KNOWN_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
  * Fails closed: the denylist is consulted first and wins, then anything not
  * on the document list asks.
  *
- * A name with NO extension ("README", "Makefile", ".bashrc") stays a
- * document, as it was. The shells dispatch on the extension: without one
+ * A name with NO extension ("README", "Makefile") stays a document, as it
+ * was. A bare dotfile is judged by what follows the dot (see
+ * bareDotExtension): ".exe" is a program, ".bashrc" a plain dotfile. The shells dispatch on the extension: without one
  * Windows shows its own "How do you want to open this file?" chooser, and on
  * macOS and Linux a program would need the execute bit, which file:open never
  * sets (the download is written 0600). Asking about every README would teach
@@ -177,6 +202,12 @@ const KNOWN_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
 export type OpenDecision = "document" | "program" | "unknown";
 
 export function openDecision(name: string): OpenDecision {
+  const bare = bareDotExtension(name);
+  if (bare) {
+    if (PROGRAM_EXTENSIONS.has(bare)) return "program";
+    if (KNOWN_DOCUMENT_EXTENSIONS.has(bare) || PLAIN_DOTFILES.has(bare)) return "document";
+    return "unknown";
+  }
   const ext = finalExtension(name);
   if (PROGRAM_EXTENSIONS.has(ext)) return "program";
   if (ext === "" || KNOWN_DOCUMENT_EXTENSIONS.has(ext)) return "document";

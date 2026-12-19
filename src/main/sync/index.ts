@@ -4,7 +4,7 @@ import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
 import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, prepareSyncTrashPath, SensitiveSyncPathError, UnsafeSyncPathError } from "./filesystem-safety";
-import { sensitiveDownloadPathReason } from "./sensitive-path";
+import { sensitiveDownloadPathReason, sensitiveRootReason } from "./sensitive-path";
 import { isProtectedName, isRemotePathIgnored, isSyncTrashName, REMOTE_FOLDS_CASE, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
 import type { SyncIndex, PairMeta } from "./index-db";
@@ -1585,7 +1585,10 @@ export class SyncEngine extends EventEmitter {
    */
   private sensitiveWriteRefusal(rt: PairRuntime, relPath: string, isDirectory: boolean): SensitiveSyncPathError | null {
     if (rt.pair.allowSensitive === true) return null;
-    const reason = sensitiveDownloadPathReason(relPath, { directory: isDirectory });
+    // The pair's root counts too: a root of ~/.ssh makes a plain
+    // `authorized_keys` the live login list (bounty report 2026-12-19).
+    const reason = sensitiveRootReason(rt.pair.localPath)
+      ?? sensitiveDownloadPathReason(relPath, { directory: isDirectory });
     return reason ? new SensitiveSyncPathError(relPath, reason) : null;
   }
 
@@ -1622,6 +1625,12 @@ export class SyncEngine extends EventEmitter {
     const absPath = await prepareSafeSyncPath(rt.pair.localPath, relPath, {
       kind: "file", createParents: true,
     });
+    // The folder the file goes into, pinned by device and inode (bounty
+    // report 2026-12-20). prepareSafeSyncPath refuses a symbolic link at any
+    // step; this also refuses a folder that was moved away and replaced by
+    // another one during the download.
+    const parent = dirname(absPath);
+    const pinned = await lstat(parent, { bigint: true });
     return {
       absPath,
       assertPathSafe: async () => {
@@ -1630,6 +1639,10 @@ export class SyncEngine extends EventEmitter {
         });
         if (checked !== absPath) {
           throw new UnsafeSyncPathError(relPath, "sync root changed during download");
+        }
+        const now = await lstat(parent, { bigint: true }).catch(() => null);
+        if (!now || now.isSymbolicLink() || now.dev !== pinned.dev || now.ino !== pinned.ino) {
+          throw new UnsafeSyncPathError(relPath, "destination folder was replaced during download");
         }
       },
     };

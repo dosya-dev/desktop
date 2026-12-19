@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sensitiveDownloadPathReason } from "./sensitive-path.ts";
+import { sensitiveDownloadPathReason, sensitiveRootReason } from "./sensitive-path.ts";
 
 // Bounty report 2026-12-13 (ct_4zjE): the names the report planted in a
 // desktop sync root, all of which used to be written silently.
@@ -116,4 +116,19 @@ test("refuses the 2026-12-16 build-launcher and editor names", () => {
   for (const p of ["notes.txt", "README.md", "src/.env.example", ".env.sample", ".env.template", "build.sbt", "bsp/notes.txt"]) {
     assert.equal(sensitiveDownloadPathReason(p), null, p);
   }
+});
+
+// Bounty reports 2026-12-19/20: more auto-loaded names, and the root itself.
+test("names reported 2026-12-19/20 are refused", () => {
+  for (const p of [".pylintrc", "pylintrc", ".mkshrc", ".yashrc", ".wezterm.lua", ".alacritty.toml", ".claude.json",
+    "authorized_keys", "lefthook.yaml", "Jenkinsfile", ".drone.yml", ".hammerspoon/init.lua", ".stack/config.yaml", ".opam/x"]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+});
+
+test("a sync root inside a sensitive folder is itself sensitive", () => {
+  assert.notEqual(sensitiveRootReason("/home/u/.ssh"), null);
+  assert.notEqual(sensitiveRootReason("C:\\Users\\u\\.ssh"), null);
+  assert.equal(sensitiveRootReason("/Users/u/dosya"), null);
+  assert.equal(sensitiveRootReason("C:\\Users\\u\\dosya"), null);
 });
