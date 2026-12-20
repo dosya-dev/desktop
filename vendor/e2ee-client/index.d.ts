@@ -1,5 +1,6 @@
 export * from "./api.js";
 export * from "./session.js";
+export * from "./oprf-pin.js";
 export * from "./workspace.js";
 export * from "./transport.js";
 export * from "./file.js";

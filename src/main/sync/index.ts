@@ -4,7 +4,8 @@ import { join, resolve, sep, basename, dirname } from "path";
 import { toRelPath, normalizeRel, pathKey, absKey, longPath } from "./paths";
 import { baselineFor, baselineFromStat, localMatchesRecord, LocalChangedDuringDownloadError, updateMayReplace } from "./download-guard";
 import { moveNoReplace, occupiedByOtherFile, prepareSafeSyncPath, prepareSyncTrashPath, SensitiveSyncPathError, UnsafeSyncPathError } from "./filesystem-safety";
-import { sensitiveDownloadPathReason, sensitiveRootReason } from "./sensitive-path";
+import { sensitiveDownloadPathReason } from "./sensitive-path";
+import { sensitiveRootLocation } from "./sensitive-root";
 import { isProtectedName, isRemotePathIgnored, isSyncTrashName, REMOTE_FOLDS_CASE, SYNC_TRASH_DIR } from "./ignore-rules";
 import { loadConfig, saveConfig, loadPairState, deletePairState, openSyncIndex, syncStateDir, setSyncDataDir } from "./config";
 import type { SyncIndex, PairMeta } from "./index-db";
@@ -1587,7 +1588,7 @@ export class SyncEngine extends EventEmitter {
     if (rt.pair.allowSensitive === true) return null;
     // The pair's root counts too: a root of ~/.ssh makes a plain
     // `authorized_keys` the live login list (bounty report 2026-12-19).
-    const reason = sensitiveRootReason(rt.pair.localPath)
+    const reason = sensitiveRootLocation(rt.pair.localPath)
       ?? sensitiveDownloadPathReason(relPath, { directory: isDirectory });
     return reason ? new SensitiveSyncPathError(relPath, reason) : null;
   }

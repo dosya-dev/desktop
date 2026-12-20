@@ -47,7 +47,7 @@ const INVISIBLE = /[\x00-\x1f\x7f-\x9f؜᠎​-‏‪-‮⁠-⁯﻿￹-￻]/g;
 const WINDOWS_SPECIAL = /[<>:"|?*]/g;
 
 /** CON, PRN, AUX, NUL, COM0-9, LPT0-9 (also with superscript digits), with or without an extension. */
-const RESERVED_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
+const RESERVED_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
 
 /**
  * The name file:open writes, or null when nothing usable remains. Always a

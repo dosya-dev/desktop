@@ -1,27 +1,71 @@
 // src/api.ts
-import { toB64, fromB64 } from "@dosya-dev/e2ee-core";
+import { toB64 as toB642, fromB64 as fromB642 } from "@dosya-dev/e2ee-core";
+
+// src/oprf-pin.ts
+import { fromB64, toB64 } from "@dosya-dev/e2ee-core";
+var PRODUCTION_API_ORIGIN = "https://api.dosya.dev";
+var PRODUCTION_OPRF_PUBLIC_KEYS = Object.freeze([
+  "5Jvv2s1GJk3zQ2vf4JU5uj3u8xQ3NZgMC5kWWtoNFz4="
+]);
+var OPRF_PIN_MISMATCH = "e2ee: the server's OPRF public key is not a pinned key";
+function defaultOprfPublicKeyPins(baseUrl) {
+  let origin;
+  try {
+    origin = new URL(baseUrl).origin;
+  } catch {
+    return void 0;
+  }
+  return origin === PRODUCTION_API_ORIGIN ? PRODUCTION_OPRF_PUBLIC_KEYS : void 0;
+}
+function normalizeOprfPublicKeyPins(pins) {
+  if (pins.length === 0) throw new Error("e2ee: an OPRF public-key pin list must not be empty");
+  return Object.freeze(
+    pins.map((p) => {
+      let bytes;
+      try {
+        bytes = fromB64(p.trim());
+      } catch {
+        throw new Error("e2ee: an OPRF public-key pin is not valid base64");
+      }
+      if (bytes.length !== 32) throw new Error("e2ee: an OPRF public-key pin is not a 32-byte key");
+      return toB64(bytes);
+    })
+  );
+}
+function assertPinnedOprfPublicKey(publicKey, pins) {
+  if (pins === void 0) return;
+  const got = toB64(publicKey);
+  for (const pin of pins) {
+    if (pin === got) return;
+  }
+  throw new Error(OPRF_PIN_MISMATCH);
+}
+
+// src/api.ts
 function createFetchApiClient(opts) {
   const { baseUrl, authHeaders, fetchFn = fetch } = opts;
+  const oprfPublicKeyPins = opts.oprfPublicKeyPins ? normalizeOprfPublicKeyPins(opts.oprfPublicKeyPins) : defaultOprfPublicKeyPins(baseUrl);
   async function headers() {
     const auth = authHeaders ? await authHeaders() : {};
     return { "Content-Type": "application/json", ...auth };
   }
   return {
+    oprfPublicKeyPins,
     async oprfPublicKey() {
       const res = await fetchFn(`${baseUrl}/api/e2ee/oprf-public-key`, { headers: await headers() });
       if (!res.ok) throw new Error(`e2ee: oprf-public-key request failed (${res.status})`);
       const body = await res.json();
-      return fromB64(body.publicKey);
+      return fromB642(body.publicKey);
     },
     async oprfEvaluate(blinded) {
       const res = await fetchFn(`${baseUrl}/api/e2ee/oprf-evaluate`, {
         method: "POST",
         headers: await headers(),
-        body: JSON.stringify({ blinded: toB64(blinded) })
+        body: JSON.stringify({ blinded: toB642(blinded) })
       });
       if (!res.ok) throw new Error(`e2ee: oprf-evaluate request failed (${res.status})`);
       const body = await res.json();
-      return fromB64(body.evaluated);
+      return fromB642(body.evaluated);
     },
     async getUserKeys() {
       const res = await fetchFn(`${baseUrl}/api/e2ee/user-keys`, { headers: await headers() });
@@ -177,14 +221,15 @@ import {
   utf8,
   toHex,
   fromHex,
-  toB64 as toB642,
-  fromB64 as fromB642
+  toB64 as toB643,
+  fromB64 as fromB643
 } from "@dosya-dev/e2ee-core";
 var FMT = 1;
 var IDENTITY_AD_USER_ID = "self";
 var ARGON_TIER = "interactive";
 async function hardenPassphrase(api, passphrase) {
   const publicKey = await api.oprfPublicKey();
+  assertPinnedOprfPublicKey(publicKey, api.oprfPublicKeyPins);
   const { blindedElement, finalize } = await oprfBlind(utf8(passphrase), publicKey);
   const evaluated = await api.oprfEvaluate(blindedElement);
   return finalize(evaluated);
@@ -217,9 +262,9 @@ async function setupIdentity(api, passphrase) {
   const record = {
     x25519Pub: toHex(identity.x25519.publicKey),
     ed25519Pub: toHex(identity.ed25519.publicKey),
-    wrappedPriv: toB642(wrappedPriv),
-    recoveryWrapped: toB642(recoveryWrapped),
-    argonSalt: toB642(salt),
+    wrappedPriv: toB643(wrappedPriv),
+    recoveryWrapped: toB643(recoveryWrapped),
+    argonSalt: toB643(salt),
     argonParams: JSON.stringify({ tier: ARGON_TIER })
   };
   await api.putUserKeys(record);
@@ -228,12 +273,12 @@ async function setupIdentity(api, passphrase) {
 async function unlock(api, passphrase) {
   const record = await api.getUserKeys();
   if (!record) throw new Error("e2ee: unlock failed");
-  const salt = fromB642(record.argonSalt);
+  const salt = fromB643(record.argonSalt);
   const tier = parseArgonTier(record.argonParams);
   const hardened = await hardenPassphrase(api, passphrase);
   const kek = await deriveKEK(hardened, salt, tier);
   try {
-    const identity = await unwrapIdentityBundle(fromB642(record.wrappedPriv), kek, FMT, IDENTITY_AD_USER_ID);
+    const identity = await unwrapIdentityBundle(fromB643(record.wrappedPriv), kek, FMT, IDENTITY_AD_USER_ID);
     return { kek, identity };
   } catch {
     throw new Error("e2ee: unlock failed");
@@ -255,10 +300,10 @@ async function unlockWithRecoveryKey(api, recoveryKey) {
   } catch {
     throw new Error("e2ee: unlock failed");
   }
-  const salt = fromB642(record.argonSalt);
+  const salt = fromB643(record.argonSalt);
   try {
     const identity = await unwrapIdentityBundleForRecovery(
-      fromB642(record.recoveryWrapped),
+      fromB643(record.recoveryWrapped),
       keyBytes,
       salt,
       FMT,
@@ -289,8 +334,8 @@ import {
   fromUtf8,
   toHex as toHex2,
   fromHex as fromHex2,
-  toB64 as toB645,
-  fromB64 as fromB645,
+  toB64 as toB646,
+  fromB64 as fromB646,
   sealGrant,
   openGrant,
   verifyGrantSignature,
@@ -304,43 +349,43 @@ import {
 } from "@dosya-dev/e2ee-core";
 
 // src/grant-codec.ts
-import { toB64 as toB643, fromB64 as fromB643 } from "@dosya-dev/e2ee-core";
+import { toB64 as toB644, fromB64 as fromB644 } from "@dosya-dev/e2ee-core";
 function serializeGrant(g) {
   if (g.granterSigV2 === void 0) {
-    return JSON.stringify({ enc: toB643(g.sealed.enc), ct: toB643(g.sealed.ciphertext), sig: toB643(g.granterSig) });
+    return JSON.stringify({ enc: toB644(g.sealed.enc), ct: toB644(g.sealed.ciphertext), sig: toB644(g.granterSig) });
   }
   return JSON.stringify({
     v: 2,
-    enc: toB643(g.sealed.enc),
-    ct: toB643(g.sealed.ciphertext),
-    sig: toB643(g.granterSig),
-    sig2: toB643(g.granterSigV2)
+    enc: toB644(g.sealed.enc),
+    ct: toB644(g.sealed.ciphertext),
+    sig: toB644(g.granterSig),
+    sig2: toB644(g.granterSigV2)
   });
 }
 function deserializeGrant(s) {
   const o = JSON.parse(s);
-  const grant = { sealed: { enc: fromB643(o.enc), ciphertext: fromB643(o.ct) }, granterSig: fromB643(o.sig) };
+  const grant = { sealed: { enc: fromB644(o.enc), ciphertext: fromB644(o.ct) }, granterSig: fromB644(o.sig) };
   if (o.v !== void 0 && o.v !== 2) throw new Error("grant: unknown grant format");
   if (o.v === 2 || o.sig2 !== void 0) {
     if (typeof o.sig2 !== "string") throw new Error("grant: v2 grant without a v2 signature");
-    grant.granterSigV2 = fromB643(o.sig2);
+    grant.granterSigV2 = fromB644(o.sig2);
   }
   return grant;
 }
 
 // src/membership-codec.ts
-import { toB64 as toB644, fromB64 as fromB644 } from "@dosya-dev/e2ee-core";
+import { toB64 as toB645, fromB64 as fromB645 } from "@dosya-dev/e2ee-core";
 function serializeSignedEntry(e) {
   const wire = {
     fmt: e.entry.fmt,
     workspaceId: e.entry.workspaceId,
     seq: e.entry.seq,
-    prevHash: toB644(e.entry.prevHash),
+    prevHash: toB645(e.entry.prevHash),
     op: e.entry.op,
     subjectId: e.entry.subjectId,
-    subjectPubkey: toB644(e.entry.subjectPubkey),
+    subjectPubkey: toB645(e.entry.subjectPubkey),
     actorId: e.entry.actorId,
-    actorSig: toB644(e.actorSig)
+    actorSig: toB645(e.actorSig)
   };
   return JSON.stringify(wire);
 }
@@ -350,13 +395,13 @@ function deserializeSignedEntry(s) {
     fmt: wire.fmt,
     workspaceId: wire.workspaceId,
     seq: wire.seq,
-    prevHash: fromB644(wire.prevHash),
+    prevHash: fromB645(wire.prevHash),
     op: wire.op,
     subjectId: wire.subjectId,
-    subjectPubkey: fromB644(wire.subjectPubkey),
+    subjectPubkey: fromB645(wire.subjectPubkey),
     actorId: wire.actorId
   };
-  return { entry, actorSig: fromB644(wire.actorSig) };
+  return { entry, actorSig: fromB645(wire.actorSig) };
 }
 
 // src/workspace.ts
@@ -507,7 +552,7 @@ async function getVerifiedHead(api, session, ws) {
   if (!signer) throw new Error("e2ee: root not signed by any current member");
   await checkRootBindsLog(fields.membershipHeadHash, entries, logHeadHash, signer);
   const servedMerkleRoot = await folderMerkleRootOf(
-    head.folderIndexes.map((f) => ({ folderId: f.folderId, ciphertext: fromB645(f.ciphertext) }))
+    head.folderIndexes.map((f) => ({ folderId: f.folderId, ciphertext: fromB646(f.ciphertext) }))
   );
   if (toHex2(servedMerkleRoot) !== toHex2(fields.folderMerkleRoot)) {
     throw new Error("e2ee: folder indexes do not match the signed root");
@@ -563,7 +608,7 @@ async function confirmWorkspaceKey(ws, verified, grantIsV2, selfGrant) {
   ws.unconfirmedKey = void 0;
   try {
     await decryptFolderIndex(
-      fromB645(root.ciphertext),
+      fromB646(root.ciphertext),
       ws.wk,
       FMT2,
       ws.workspaceId,
@@ -584,7 +629,7 @@ async function folderIndexFromHead(verified, folderId, ws) {
   const ref = verified.head.folderIndexes.find((f) => f.folderId === folderId);
   if (!ref) return { state: /* @__PURE__ */ new Map(), name: null };
   const plaintext = await decryptFolderIndex(
-    fromB645(ref.ciphertext),
+    fromB646(ref.ciphertext),
     ws.wk,
     FMT2,
     ws.workspaceId,
@@ -635,7 +680,7 @@ async function initialiseWorkspace(api, session, workspaceId, name) {
     expectedPrev: null,
     signedRoot,
     rootHash,
-    changedFolderIndexes: [{ folderId: ROOT_FOLDER_ID, indexVersion, ciphertext: toB645(ciphertext) }],
+    changedFolderIndexes: [{ folderId: ROOT_FOLDER_ID, indexVersion, ciphertext: toB646(ciphertext) }],
     fileManifests: [],
     addedChunkRefs: [],
     removedChunkRefs: [],
@@ -845,7 +890,7 @@ async function computeRotation(api, session, ws, args) {
   for (const ref of head.folderIndexes) {
     const folderId = ref.folderId;
     const plaintext = await decryptFolderIndex(
-      fromB645(ref.ciphertext),
+      fromB646(ref.ciphertext),
       ws.wk,
       FMT2,
       ws.workspaceId,
@@ -862,7 +907,7 @@ async function computeRotation(api, session, ws, args) {
       }
       const record = JSON.parse(rawRecord);
       const manifest = await decryptFileManifest(
-        fromB645(record.manifestCiphertext),
+        fromB646(record.manifestCiphertext),
         ws.wk,
         FMT2,
         ws.workspaceId,
@@ -871,7 +916,7 @@ async function computeRotation(api, session, ws, args) {
         folderId,
         ws.wkVersion
       );
-      const dek = await unwrapDek(fromB645(record.wrappedDek), ws.wk, FMT2, ws.workspaceId, ws.wkVersion);
+      const dek = await unwrapDek(fromB646(record.wrappedDek), ws.wk, FMT2, ws.workspaceId, ws.wkVersion);
       const newManifestCiphertext = await encryptFileManifest(
         manifest,
         wk2,
@@ -884,8 +929,8 @@ async function computeRotation(api, session, ws, args) {
       );
       const newWrappedDek = await wrapDek(dek, wk2, FMT2, ws.workspaceId, newWkVersion);
       const newRecord = {
-        manifestCiphertext: toB645(newManifestCiphertext),
-        wrappedDek: toB645(newWrappedDek),
+        manifestCiphertext: toB646(newManifestCiphertext),
+        wrappedDek: toB646(newWrappedDek),
         version: record.version,
         fileId: record.fileId
       };
@@ -893,7 +938,7 @@ async function computeRotation(api, session, ws, args) {
       fileManifests.push({
         fileId: record.fileId,
         version: record.version,
-        ciphertext: toB645(newManifestCiphertext)
+        ciphertext: toB646(newManifestCiphertext)
       });
     }
     const newIndexVersion = ref.indexVersion + 1;
@@ -908,7 +953,7 @@ async function computeRotation(api, session, ws, args) {
       newIndexVersion,
       newWkVersion
     );
-    changedFolderIndexes.push({ folderId, indexVersion: newIndexVersion, ciphertext: toB645(newCiphertext) });
+    changedFolderIndexes.push({ folderId, indexVersion: newIndexVersion, ciphertext: toB646(newCiphertext) });
     newFolderCiphertexts.push({ folderId, ciphertext: newCiphertext });
   }
   const folderMerkleRoot = await folderMerkleRootOf(newFolderCiphertexts);
@@ -1098,7 +1143,7 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       newIndexVersion,
       ws.wkVersion
     );
-    const otherFolders = priorFolderIndexes.filter((f) => f.folderId !== folderId).map((f) => ({ folderId: f.folderId, ciphertext: fromB645(f.ciphertext) }));
+    const otherFolders = priorFolderIndexes.filter((f) => f.folderId !== folderId).map((f) => ({ folderId: f.folderId, ciphertext: fromB646(f.ciphertext) }));
     const folderMerkleRoot = await folderMerkleRootOf([...otherFolders, { folderId, ciphertext }]);
     const membershipHeadHash = priorHead?.logHeadHash ?? await personalMembershipHeadHash(session);
     const fields = {
@@ -1126,7 +1171,7 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       expectedPrev: currentVersion,
       signedRoot,
       rootHash,
-      changedFolderIndexes: [{ folderId, indexVersion: newIndexVersion, ciphertext: toB645(ciphertext) }],
+      changedFolderIndexes: [{ folderId, indexVersion: newIndexVersion, ciphertext: toB646(ciphertext) }],
       fileManifests: fileExtras?.fileManifests ?? [],
       addedChunkRefs,
       removedChunkRefs
@@ -1224,8 +1269,8 @@ import {
   decryptFileManifest as decryptFileManifest2,
   chunkBoundaries,
   toHex as toHex3,
-  fromB64 as fromB646,
-  toB64 as toB646,
+  fromB64 as fromB647,
+  toB64 as toB647,
   concat
 } from "@dosya-dev/e2ee-core";
 var FMT3 = 1;
@@ -1273,8 +1318,8 @@ async function uploadFileStreaming(deps, folderId, name, source) {
     );
     const wrappedDek = await wrapDek2(dek, ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
     const record = {
-      manifestCiphertext: toB646(manifestCiphertext),
-      wrappedDek: toB646(wrappedDek),
+      manifestCiphertext: toB647(manifestCiphertext),
+      wrappedDek: toB647(wrappedDek),
       version: manifest.version,
       fileId
     };
@@ -1289,7 +1334,7 @@ async function uploadFileStreaming(deps, folderId, name, source) {
     };
     try {
       await commitFolderOps(api, session, ws, folderId, [{ type: "put", entry }], {
-        fileManifests: [{ fileId, version: manifest.version, ciphertext: toB646(manifestCiphertext) }],
+        fileManifests: [{ fileId, version: manifest.version, ciphertext: toB647(manifestCiphertext) }],
         chunkRefDeltas: [{ entryId: fileId, added: uploadedChunkIds, removed: [] }]
       });
       return { fileId };
@@ -1320,7 +1365,7 @@ async function updateFile(deps, folderId, fileId, bytes) {
   const oldRecord = decodeFileRecord(entry);
   const cryptoFileId = oldRecord.fileId;
   const oldManifest = await decryptFileManifest2(
-    fromB646(oldRecord.manifestCiphertext),
+    fromB647(oldRecord.manifestCiphertext),
     ws.wk,
     FMT3,
     ws.workspaceId,
@@ -1329,7 +1374,7 @@ async function updateFile(deps, folderId, fileId, bytes) {
     folderId,
     ws.wkVersion
   );
-  const dek = await unwrapDek2(fromB646(oldRecord.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+  const dek = await unwrapDek2(fromB647(oldRecord.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
   const newVersion = oldManifest.version + 1;
   const { manifest, newChunks } = await computeDelta({
     dek,
@@ -1360,8 +1405,8 @@ async function updateFile(deps, folderId, fileId, bytes) {
     );
     const wrappedDek = await wrapDek2(dek, ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
     const record = {
-      manifestCiphertext: toB646(manifestCiphertext),
-      wrappedDek: toB646(wrappedDek),
+      manifestCiphertext: toB647(manifestCiphertext),
+      wrappedDek: toB647(wrappedDek),
       version: manifest.version,
       fileId: cryptoFileId
     };
@@ -1373,7 +1418,7 @@ async function updateFile(deps, folderId, fileId, bytes) {
     };
     try {
       await commitFolderOps(api, session, ws, folderId, [{ type: "put", entry: updatedEntry }], {
-        fileManifests: [{ fileId: cryptoFileId, version: manifest.version, ciphertext: toB646(manifestCiphertext) }],
+        fileManifests: [{ fileId: cryptoFileId, version: manifest.version, ciphertext: toB647(manifestCiphertext) }],
         chunkRefDeltas: [
           { entryId: updatedEntry.id, added: newChunks.map((c) => toHex3(c.chunkId)), removed: removedChunkRefs }
         ],
@@ -1399,7 +1444,7 @@ async function downloadFileTo(deps, folderId, fileId, sink, opts) {
   }
   const record = decodeFileRecord(entry);
   const manifest = await decryptFileManifest2(
-    fromB646(record.manifestCiphertext),
+    fromB647(record.manifestCiphertext),
     ws.wk,
     FMT3,
     ws.workspaceId,
@@ -1408,7 +1453,7 @@ async function downloadFileTo(deps, folderId, fileId, sink, opts) {
     folderId,
     ws.wkVersion
   );
-  const dek = await unwrapDek2(fromB646(record.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+  const dek = await unwrapDek2(fromB647(record.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
   await decryptFileStreaming({
     dek,
     fmt: FMT3,
@@ -1439,7 +1484,7 @@ async function deleteEntry(deps, folderId, entryId) {
   if (entry.kind === "file") {
     const record = decodeFileRecord(entry);
     const manifest = await decryptFileManifest2(
-      fromB646(record.manifestCiphertext),
+      fromB647(record.manifestCiphertext),
       ws.wk,
       FMT3,
       ws.workspaceId,
@@ -1514,7 +1559,11 @@ function createHighWaterPersistence(store) {
 }
 export {
   MAX_SPACE_NAME_LENGTH,
+  OPRF_PIN_MISMATCH,
+  PRODUCTION_API_ORIGIN,
+  PRODUCTION_OPRF_PUBLIC_KEYS,
   WorkspaceRekeyedError,
+  assertPinnedOprfPublicKey,
   commitFolderOps,
   computeRotation,
   createFetchApiClient,
@@ -1524,6 +1573,7 @@ export {
   createWorkspace,
   decodeHighWater,
   decodeSignedRoot,
+  defaultOprfPublicKeyPins,
   deleteEntry,
   deserializeGrant,
   deserializeSignedEntry,
@@ -1535,6 +1585,7 @@ export {
   listFolderAt,
   listMembers,
   normaliseSpaceName,
+  normalizeOprfPublicKeyPins,
   openHeadSnapshot,
   openWorkspace,
   readWorkspaceName,

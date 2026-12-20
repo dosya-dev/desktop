@@ -7,6 +7,13 @@
 export interface ApiClient {
     /** GET /api/e2ee/oprf-public-key - no auth required, cacheable. */
     oprfPublicKey(): Promise<Uint8Array>;
+    /**
+     * The OPRF public keys (base64) this client accepts from `oprfPublicKey()`.
+     * When set, `setupIdentity` / `unlock` refuse any other key before the
+     * passphrase is blinded (see oprf-pin.ts). Undefined = no pinning.
+     * `createFetchApiClient` fills this in for the production API by default.
+     */
+    readonly oprfPublicKeyPins?: readonly string[];
     /** POST /api/e2ee/oprf-evaluate - session-authed. */
     oprfEvaluate(blinded: Uint8Array): Promise<Uint8Array>;
     /** GET /api/e2ee/user-keys - resolves null on a 404 (no identity set up yet). */
@@ -305,6 +312,13 @@ export type FetchApiClientOptions = {
     authHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
     /** Injectable for tests; defaults to the ambient global `fetch`. */
     fetchFn?: typeof fetch;
+    /**
+     * OPRF public keys (base64) to pin, replacing the default. Omitted: the
+     * built-in production pins when `baseUrl` is https://api.dosya.dev, and no
+     * pinning for any other base (local dev, the test harness). A given list
+     * must be non-empty.
+     */
+    oprfPublicKeyPins?: readonly string[];
 };
 /** Fetch-based `ApiClient` against a real (or test-harness) apps/api server. */
 export declare function createFetchApiClient(opts: FetchApiClientOptions): ApiClient;

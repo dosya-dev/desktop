@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
 import { buildE2eeClient, normalizeRecoveryKey } from "./client";
 import { primeApiBase } from "@/lib/api-client";
+import { PRODUCTION_OPRF_PUBLIC_KEYS } from "@dosya-dev/e2ee-client";
 
 // A valid base64 encoding of 32 zero bytes - it only has to decode cleanly so
 // oprfPublicKey() resolves; the key material is irrelevant here.
@@ -42,6 +43,26 @@ describe("buildE2eeClient", () => {
 
     const [, init] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit | undefined];
     expect(init?.credentials).toBeUndefined();
+  });
+});
+
+describe("OPRF public-key pin (ct_BJ9K)", () => {
+  async function primeWith(base: string): Promise<void> {
+    (window as unknown as { electronAPI: unknown }).electronAPI = { getApiBase: async () => base };
+    await primeApiBase();
+  }
+
+  it("the packaged app's production base pins the production key", async () => {
+    await primeWith("https://api.dosya.dev");
+    try {
+      expect(buildE2eeClient().api.oprfPublicKeyPins).toEqual(PRODUCTION_OPRF_PUBLIC_KEYS);
+    } finally {
+      await primeWith("http://api.test");
+    }
+  });
+
+  it("a dev base (localhost / test) is not pinned", () => {
+    expect(buildE2eeClient().api.oprfPublicKeyPins).toBeUndefined();
   });
 });
 
