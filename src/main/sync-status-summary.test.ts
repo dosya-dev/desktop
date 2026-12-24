@@ -203,6 +203,25 @@ test("offline outranks files that failed to sync - the network is why they faile
   );
 });
 
+// ── A pair the server asked to wait is not synced either ────────────
+
+test("a pair that waits for the server reads as Waiting, as its own row does", () => {
+  assert.equal(summarizeSyncStatus(status({ pairs: [{ status: "rate-limited" }] })), "Waiting");
+  assert.equal(summarizeSyncStatus(status({ pairs: [{ status: "rate-limited" }, { status: "idle" }] })), "Waiting");
+  assert.equal(summarizeSyncStatus(status({ pairs: [{ status: "rate-limited" }, { status: "paused" }] })), "Waiting");
+  assert.equal(summarizeWith(status({ pairs: [{ status: "rate-limited" }] }), trT), "Bekliyor");
+});
+
+test("what needs the user, what moves and what failed is said before a wait that ends by itself", () => {
+  const waiting = { status: "rate-limited" };
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting, { status: "error" }] })), "1 error");
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting, { status: "offline" }] })), "1 offline");
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting, { status: "needs-confirmation" }] })), "1 folder needs attention");
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting, { status: "syncing" }], activeTransfers: [{}] })), "Syncing 1 file…");
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting], fileErrorCount: 2 })), "2 files not synced");
+  assert.equal(summarizeSyncStatus(status({ pairs: [waiting], globalPaused: true })), "Paused");
+});
+
 // ── Platform switches: a maintenance pause outranks everything ──────
 
 test("maintenance outranks everything", () => {

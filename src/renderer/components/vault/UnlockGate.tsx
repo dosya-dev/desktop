@@ -97,6 +97,12 @@ export function UnlockGate({ workspaceId }: { workspaceId?: string | null } = {}
   );
 }
 
+/**
+ * Only for a new Vault, and the same on every app. Never check it where a Vault
+ * is opened: one with a shorter passphrase has to open as before.
+ */
+const MIN_PASSPHRASE = 8;
+
 /** The Vault setup form (also on the Personas first run, components/personas/FirstRun). */
 export function SetupCard({ error }: { error: string | null }) {
   const t = useT();
@@ -106,7 +112,9 @@ export function SetupCard({ error }: { error: string | null }) {
   const [confirm, setConfirm] = useState("");
   const [confirmTouched, setConfirmTouched] = useState(false);
   const mismatch = confirmTouched && confirm.length > 0 && pass !== confirm;
-  const canSubmit = pass.length > 0 && pass === confirm && !busy;
+  const [passTouched, setPassTouched] = useState(false);
+  const long = [...pass].length >= MIN_PASSPHRASE;
+  const canSubmit = long && pass === confirm && !busy;
 
   return (
     <VaultCard>
@@ -123,7 +131,11 @@ export function SetupCard({ error }: { error: string | null }) {
         <div>
           <VaultLabel htmlFor="vault-setup-pass">{t("vault.label.passphrase")}</VaultLabel>
           <VaultInput id="vault-setup-pass" type="password" autoComplete="new-password" value={pass}
-            onChange={(e) => setPass(e.target.value)} placeholder={t("vault.placeholder.enterAStrongPassphrase")} disabled={busy} />
+            onChange={(e) => setPass(e.target.value)} onBlur={() => setPassTouched(true)}
+            placeholder={t("vault.placeholder.enterAStrongPassphrase")} disabled={busy} />
+          {passTouched && pass.length > 0 && !long && (
+            <p className="mt-1 text-xs text-[var(--color-danger)]">{t("file-security.description.useAtLeastMinLockPasswordLengthCharacters", { minLockPasswordLength: MIN_PASSPHRASE })}</p>
+          )}
         </div>
         <div>
           <VaultLabel htmlFor="vault-setup-confirm">{t("vault.label.confirmPassphrase")}</VaultLabel>

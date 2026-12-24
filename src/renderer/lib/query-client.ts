@@ -39,6 +39,10 @@ export const queryClient = new QueryClient({
     },
     mutations: {
       retry: false,
+      // An action runs now or fails now. Held back while offline (the default),
+      // it would run by itself later, at a moment nobody chose, and until then
+      // the screen says nothing.
+      networkMode: "always",
     },
   },
 });

@@ -256,18 +256,22 @@ describe("SyncEngine keeps refused remote deletes and moves visible", () => {
     expect(moves).toBe(1);
   });
 
-  it("a transient move failure still goes back on the queue", async () => {
+  it("a transient move failure is listed and left to the next scan, not put back in the queue being emptied", async () => {
     const { engine, pair, rt } = withEngine();
     engine.index.upsertFile(pair.id, record("f1", "old.txt"));
     // Same folder, new name: only the rename call is made.
     engine.client.renameFile = async () => { throw new Error("socket hang up"); };
+    (engine.client as any).getWorkspaceRegion = async () => "eu"; // only this one call broke
     const op = { kind: "move-remote", fromRelPath: "old.txt", toRelPath: "new.txt", remoteId: "f1" };
 
     engine.index.enqueueOps(pair.id, [{ kind: op.kind, payload: op }], Date.now());
     await engine.executeQueuedOps(rt, engine.index.popPendingOps(pair.id, 10, Date.now()));
 
-    expect(engine.index.countOpsByState(pair.id, "pending")).toBe(1);
-    expect(engine.index.getError(pair.id, "new.txt")).toBeUndefined();
+    expect(engine.index.countOpsByState(pair.id, "pending")).toBe(0);
+    expect(engine.index.getError(pair.id, "new.txt")).toMatchObject({ error: "socket hang up", permanent: false });
+    // The base row still says where the server has it: that is what the next
+    // scan recognises the rename by.
+    expect(engine.index.getFileById(pair.id, "f1")!.localPath).toBe("old.txt");
   });
 });
 
@@ -533,6 +537,7 @@ describe("the deletion gate: only never-written errors keep a cloud copy", () =>
     writeFileSync(abs, "edited!!!!");
     engine.index.upsertFile(pair.id, { ...record("f1", "a.txt"), localMtimeMs: 1_700_000_000_000 });
     gate.uploadLocalFile = async () => { throw new Error("Upload timed out"); };
+    engine.client.getWorkspaceRegion = async () => "auto"; // the server itself answers
     await gate.handleLocalChanges(pair.id, [{ type: "change", path: abs }]);
     expect(engine.index.getError(pair.id, "a.txt")?.kind).toBe("upload");
     unlinkSync(abs);

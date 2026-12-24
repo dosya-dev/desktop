@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isPlayerPlaying, onPlayerHoldChange, onPlayerPlayingChange, playerHoldsWindow, setMiniPlayerOpen, setPlayerPlaying } from "./player-state.ts";
+import { isPlayerPlaying, onPlayerHoldChange, onPlayerPlayingChange, playerHoldsWindow, setMiniPlayerOpen, setPlayerPlaying, setUploadsRunning } from "./player-state.ts";
 
 /** Run with `npm run test:unit`. The flag ipc.ts writes and index.ts forwards to the reclaimer. */
 
@@ -31,4 +31,18 @@ test("an open mini window holds the reclaim while paused; it lets go only when n
   setMiniPlayerOpen(false);
   off();
   assert.deepEqual(heard, [true, false, true, false]);
+});
+
+test("running uploads hold the reclaim too, and let go when they end", () => {
+  const heard: boolean[] = [];
+  const off = onPlayerHoldChange((h) => heard.push(h));
+  setUploadsRunning(true);
+  assert.equal(playerHoldsWindow(), true);
+  assert.equal(isPlayerPlaying(), false);
+  setPlayerPlaying(true);
+  setUploadsRunning(false);
+  assert.equal(playerHoldsWindow(), true); // the music still plays
+  setPlayerPlaying(false);
+  off();
+  assert.deepEqual(heard, [true, false]);
 });

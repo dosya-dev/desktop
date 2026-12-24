@@ -1,8 +1,9 @@
 import chokidar, { type FSWatcher } from "chokidar";
 import { EventEmitter } from "events";
-import { CHOKIDAR_IGNORED, shouldIgnoreEntry, userPatternsToGlobs } from "./ignore-rules";
+import { pathIgnoreTest, shouldIgnoreEntry } from "./ignore-rules";
 import { FOLDS_CASE } from "./case-collisions";
 import { NativeRecursiveWatcher, nativeRecursiveWatchSupported, type MissingDescription } from "./native-watcher";
+import { toRelPath } from "./paths";
 
 // The shared ignore rules live in ignore-rules.ts (electron-free so plain
 // `node --test` can load them); re-exported here because the scanner and
@@ -136,13 +137,7 @@ export class LocalWatcher extends EventEmitter {
       this.degrade("file-cap");
       return;
     }
-    // Merge built-in ignores with user-configured patterns
-    const ignored = [
-      ...CHOKIDAR_IGNORED,
-      ...userPatternsToGlobs(this.userExcludedPatterns),
-    ];
-
-    this.watcher = this.openWatcher(ignored);
+    this.watcher = this.openWatcher();
 
     const handle = (type: WatchEvent["type"], path: string) => {
       this.pendingEvents.set(path, { type, path });
@@ -163,6 +158,15 @@ export class LocalWatcher extends EventEmitter {
     });
     if (this.backendKind() === "chokidar" && (this.options.maxWatchedDirs || this.options.maxWatchedFiles)) {
       this.armDirCap(this.watcher, this.options.maxWatchedDirs ?? Infinity, this.options.maxWatchedFiles ?? Infinity);
+    }
+    if (this.backendKind() === "chokidar") {
+      // chokidar takes everything it finds while it starts as known, and that
+      // is after the engine's own walk: a file saved in between was seen by
+      // neither. Ask for another walk now that watching is live. After the cap
+      // check above: a tree given up on is rescanned from time to time anyway.
+      this.watcher.on("ready", () => {
+        if (!this.degraded) this.emit("overflow", "lost");
+      });
     }
     this.watcher.on("error", (errUnknown: unknown) => {
       const err = errUnknown instanceof Error ? errUnknown : new Error(String(errUnknown));
@@ -282,11 +286,11 @@ export class LocalWatcher extends EventEmitter {
    * watcher whose `close()` rejects, which is the case `stop()`'s contract
    * below is about and which a real watcher will not reproduce on demand.
    */
-  protected openWatcher(ignored: string[]): WatchBackend {
+  protected openWatcher(): WatchBackend {
+    const patterns = this.userExcludedPatterns;
     if (this.backendKind() === "native") {
-      const patterns = this.userExcludedPatterns;
       const native = new NativeRecursiveWatcher(this.localPath, {
-        isIgnored: (name, isDir, abs) => shouldIgnoreEntry(name, isDir, patterns, abs),
+        isIgnored: (name, isDir, abs) => shouldIgnoreEntry(name, isDir, patterns, abs, false, toRelPath(this.localPath, abs)),
         describeMissing: this.options.describeMissing,
         foldsCase: FOLDS_CASE,
         maxRawPaths: this.options.nativeMaxRawPaths,
@@ -296,9 +300,13 @@ export class LocalWatcher extends EventEmitter {
       native.start();
       return native;
     }
+    const leftOut = pathIgnoreTest(this.localPath, patterns);
     return chokidar.watch(this.localPath, {
       ignoreInitial: true,
-      ignored,
+      // A function, not globs: chokidar 4 compares strings exactly, so globs
+      // left nothing out. It asks once before it has looked (no stats) and
+      // again after, and never reads a folder that is left out.
+      ignored: (path, stats) => leftOut(toRelPath(this.localPath, path), stats?.isDirectory()) !== null,
       persistent: true,
       followSymlinks: false,
       // NOTE: chokidar v4 REMOVED fsevents (its only dep is readdirp), so on

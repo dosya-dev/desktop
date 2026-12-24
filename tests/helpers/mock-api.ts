@@ -81,12 +81,13 @@ export async function startMockServer(
   const musicPlays: unknown[] = [];
   const mockUser = { ...data.mockUser, ...userOverrides };
 
-  // Test-only instrumentation: counts POST /api/upload/init calls so specs
-  // can assert no *new* upload activity happens after a given point (e.g.
-  // after a workspace switch should have canceled the queue). Scoped to this
-  // server instance, so it resets per test.
+  // Test-only instrumentation: counts the first request of every upload (PUT
+  // /api/upload/file for a small file, POST /api/upload/init for a larger one)
+  // so specs can assert no *new* upload activity happens after a given point
+  // (e.g. after a workspace switch should have canceled the queue). Scoped to
+  // this server instance, so it resets per test.
   let uploadInitCount = 0;
-  /** Every upload init's file name and destination folder, in order. */
+  /** Every upload's file name and destination folder, in order. */
   const uploadInits: { file_name: string; folder_id: string | null }[] = [];
 
   // Test-only folder store: POST /api/folders and /api/folders/batch persist
@@ -188,7 +189,9 @@ export async function startMockServer(
       // the queue emptied instantly, and two upload specs failed for reasons
       // that had nothing to do with what they test.
       "Access-Control-Allow-Headers":
-        "Content-Type, Cookie, Range, Authorization, X-Dosya-Sync, X-Dosya-Client, X-Dosya-Device, X-Dosya-Source-Mtime, X-Dosya-Source-Ctime, X-Dosya-Sha256, If-None-Match, X-File-Name, X-File-Size, X-Uploader-Name, X-Recipient-Token, X-Turnstile-Token, X-D1-Bookmark",
+        "Content-Type, Cookie, Range, Authorization, X-Dosya-Sync, X-Dosya-Client, X-Dosya-Device, X-Dosya-Source-Mtime, X-Dosya-Source-Ctime, X-Dosya-Sha256, X-Dosya-Idempotency-Key, If-None-Match, X-File-Name, X-File-Size, X-Uploader-Name, X-Recipient-Token, X-Turnstile-Token, X-D1-Bookmark",
+      // The two answer headers a small upload is judged by.
+      "Access-Control-Expose-Headers": "Retry-After, X-Dosya-Upload",
       "Vary": "Origin",
     };
 
@@ -650,9 +653,9 @@ export async function startMockServer(
     // ── LAN Transfer signalling ───────────────────────────
     // Field names mirror apps/api exactly (roomCode/hostSecret/guestSecret,
     // not snake_case): reading the wrong one is what left the room card
-    // showing an empty 6-digit code.
+    // showing an empty code.
     if (path === "/api/lan-transfer/create" && method === "POST") {
-      return json({ ok: true, roomCode: "482917", hostSecret: "host-secret-mock" });
+      return json({ ok: true, roomCode: "K7MPX4QR2B", hostSecret: "host-secret-mock" });
     }
     if (path === "/api/lan-transfer/join" && method === "POST") {
       return json({ ok: true, guestSecret: "guest-secret-mock" });
@@ -668,6 +671,14 @@ export async function startMockServer(
     }
 
     // ── Upload ────────────────────────────────────────────
+    // A file of up to 8 MB: one request, its body is the file and the rest is
+    // in the query.
+    if (path === "/api/upload/file" && method === "PUT") {
+      const file = { id: `file_up_${++uploadInitCount}`, name: url.searchParams.get("file_name") ?? "", version: 1 };
+      uploadInits.push({ file_name: file.name, folder_id: url.searchParams.get("folder_id") });
+      setTimeout(() => json({ ok: true, file }, 201, { "X-Dosya-Upload": "one-shot" }), uploadDelayMs);
+      return;
+    }
     if (path === "/api/upload/init" && method === "POST") {
       uploadInitCount++;
       readBody(req).then((body) => {

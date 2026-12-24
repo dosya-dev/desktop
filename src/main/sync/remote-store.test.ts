@@ -384,6 +384,57 @@ describe("SqliteRemoteStore: review round 1", () => {
   });
 });
 
+describe("SqliteRemoteStore: folders that are left out because they are locked", () => {
+  const folders: RemoteFolderInfo[] = [
+    { id: "d1", name: "Docs", parent_id: ROOT, file_count: 0 }, { id: "d2", name: "In", parent_id: "d1", file_count: 0 },
+  ];
+  const locked = new Set(["d1"]);
+  const reopened = (root = ROOT) => new SqliteRemoteStore(db, "p", root);
+  const nothing = { files: [], deletedFiles: [], deletedFolders: [] };
+  const listed = (store: SqliteRemoteStore, list: RemoteFolderInfo[], withheld?: ReadonlySet<string>): void => {
+    store.beginFull(); store.fullFolders(list); store.endFull(withheld);
+  };
+
+  test("are remembered from the first answer that leaves them out until a full listing has them", () => {
+    const store = reopened();
+    listed(store, folders);
+    store.applyDelta({ ...nothing, folders: [], foldersComplete: true, withheld: locked });
+    expect([store.isWithheld("d2"), reopened().isWithheld("d2")]).toEqual([true, true]);
+    listed(store, [], locked);
+    expect([store.isWithheld("d2"), reopened().isWithheld("d2")]).toEqual([true, true]);
+
+    store.beginFull();
+    store.fullFolders(folders);
+    store.abortFull();
+    expect(store.isWithheld("d2")).toBe(true);
+    listed(store, folders, new Set());
+    expect([store.isWithheld("d2"), reopened().isWithheld("d2")]).toEqual([false, false]);
+  });
+
+  test("a write that fails forgets nothing and remembers nothing", () => {
+    const store = reopened();
+    listed(store, folders);
+    const bad = { id: null, name: "x" } as unknown as RemoteFileInfo;
+    expect(() => store.applyDelta({ ...nothing, files: [bad], folders: [], foldersComplete: true, withheld: locked })).toThrow();
+    expect(store.isWithheld("d2")).toBe(false);
+    // The next answer says it again.
+    store.applyDelta({ ...nothing, folders: [], foldersComplete: true, withheld: locked });
+    expect(store.isWithheld("d2")).toBe(true);
+  });
+
+  test("another server folder starts without them", () => {
+    const store = reopened();
+    listed(store, folders);
+    listed(store, [], locked);
+    expect(reopened("other").isWithheld("d2")).toBe(false);
+    const again = reopened();
+    listed(again, folders);
+    listed(again, [], locked);
+    again.discard();
+    expect(again.isWithheld("d2")).toBe(false);
+  });
+});
+
 describe("schema 5: remote_files_by_pair", () => {
   test("iterating a pair's listing in rowid order needs no temp b-tree, on a new or an upgraded file", () => {
     const plan = (raw: DatabaseSync) => (raw.prepare("EXPLAIN QUERY PLAN SELECT * FROM remote_files WHERE pair_id = ? ORDER BY rowid").all("p") as { detail: string }[])
@@ -400,7 +451,7 @@ describe("schema 5: remote_files_by_pair", () => {
     expect(plan(again)).toContain("remote_files_by_pair");
     expect(plan(again)).not.toContain("TEMP B-TREE");
     again.close();
-    expect(db.getMeta("schema_version")).toBe("9");
+    expect(db.getMeta("schema_version")).toBe("10");
   });
 });
 
@@ -438,7 +489,7 @@ describe("schema 4 migration", () => {
       INSERT INTO meta VALUES ('schema_version', '3');`);
     old.close();
     const upgraded = SyncIndex.open(path);
-    expect(upgraded.getMeta("schema_version")).toBe("9");
+    expect(upgraded.getMeta("schema_version")).toBe("10");
     upgraded.close();
     // Downgrade: the older build's own statements still run (it never names
     // the remote tables) and leave them untouched for the next upgrade.

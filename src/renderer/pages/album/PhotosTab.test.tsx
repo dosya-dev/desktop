@@ -48,7 +48,7 @@ vi.mock("@/components/files/FileViewer", () => ({
 }));
 vi.mock("@/components/files/ShareModal", () => ({ ShareModal: () => null }));
 vi.mock("@/components/files/FilePreviewImage", () => ({ FilePreviewImage: () => null }));
-vi.mock("@/lib/resource-budget", () => ({ useResourceBudget: () => ({ maxListPages: 5 }) }));
+vi.mock("@/lib/resource-budget", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/resource-budget")>()), useResourceBudget: () => ({ maxListPages: 5 }) }));
 
 const { PhotosTab } = await import("./PhotosTab");
 
@@ -179,7 +179,7 @@ describe("PhotosTab", () => {
     expect(sentence).toBe("Are you sure you want to delete a.jpg?");
     expect(sentence).not.toContain("{name}");
     await click($("[data-confirm-delete]"));
-    expect(api.delete).toHaveBeenCalledWith("/api/files/a");
+    expect(api.delete).toHaveBeenCalledWith("/api/files/a?trash_only=1");
     expect($('[data-tile="a"]')).toBeNull();
   });
 

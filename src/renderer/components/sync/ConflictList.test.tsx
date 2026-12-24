@@ -55,12 +55,12 @@ function conflicts(n: number): SyncConflict[] {
 /** Let the page request resolve and React commit it. */
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-async function render(n: number) {
+async function render(n: number, props: { uploadOnly?: boolean } = {}) {
   all = conflicts(n);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<ConflictList pairIds={["p1"]} total={all.length} />));
+  act(() => root!.render(<ConflictList pairIds={["p1"]} total={all.length} {...props} />));
   await flush();
 }
 
@@ -126,6 +126,15 @@ describe("ConflictList", () => {
     await click(button("Keep all remote"));
     await click(button("Resolve all"));
     expect(resolveSyncConflicts).toHaveBeenCalledWith(["p1"], "keep-remote");
+  });
+
+  it("does not announce renamed files for a pair that only uploads", async () => {
+    await render(300, { uploadOnly: true });
+    await click(button("Keep both for all"));
+    expect(container!.textContent).toContain("Keep both copies");
+    expect(container!.textContent).not.toContain("Rename this device's versions");
+    await click(button("Resolve all"));
+    expect(resolveSyncConflicts).toHaveBeenCalledWith(["p1"], "keep-both");
   });
 
   it("a failed first page shows the error state, and Try again re-requests it", async () => {

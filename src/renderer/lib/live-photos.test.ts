@@ -1,6 +1,6 @@
 // Ported from apps/web/src/lib/live-photos.test.ts - keep in sync
 import { describe, it, expect } from 'vitest';
-import { isLiveStill, isLiveTwin, collapseLiveTwins, twinsUnderStills, liveTwinIds, liveTwinOf, twinDeleteEndpoint } from './live-photos';
+import { isLiveStill, isLiveTwin, collapseLiveTwins, twinsUnderStills, liveTwinIds, liveTwinOf, liveTwinIdOf, twinDeleteEndpoint } from './live-photos';
 
 const still = { id: 's1', live_video_id: 'v1', live_photo_id: null };
 const twin = { id: 'v1', live_video_id: null, live_photo_id: 's1' };
@@ -47,9 +47,9 @@ describe('live-photos helpers', () => {
   });
 
   it('twinDeleteEndpoint pins the still-delete-takes-its-twin behaviour', () => {
-    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, withTwin: true })).toBe('/api/files/v1');
+    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, withTwin: true })).toBe('/api/files/v1?trash_only=1');
     // withTwin undefined means "not asked yet" (dialog defaults the checkbox on) - still deletes the twin.
-    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' } })).toBe('/api/files/v1');
+    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' } })).toBe('/api/files/v1?trash_only=1');
     // Unchecking the box is the only way to skip the twin.
     expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, withTwin: false })).toBeNull();
     expect(twinDeleteEndpoint({ type: 'file', twin: null })).toBeNull();
@@ -62,6 +62,23 @@ describe('live-photos helpers', () => {
   it('a permanent delete never takes the twin along', () => {
     expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, withTwin: true, permanent: true })).toBeNull();
     expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, permanent: true })).toBeNull();
-    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, permanent: false })).toBe('/api/files/v1');
+    expect(twinDeleteEndpoint({ type: 'file', twin: { id: 'v1' }, permanent: false })).toBe('/api/files/v1?trash_only=1');
+  });
+});
+
+describe('liveTwinIdOf', () => {
+  const photo = { id: 'p', name: 'IMG_1.HEIC', mime_type: 'image/heic' };
+  it('asks for the record only when the row cannot say whether the photo has a video', async () => {
+    const asked: string[] = [];
+    const record = async (id: string) => { asked.push(id); return { file: { id, live_video_id: 'v' } }; };
+    expect(await liveTwinIdOf({ ...photo, live_video_id: 'x' }, record)).toBe('x');
+    expect(await liveTwinIdOf({ ...photo, live_video_id: null }, record)).toBeNull();
+    expect(await liveTwinIdOf({ ...photo, mime_type: 'video/mp4' }, record)).toBeNull();
+    expect(asked).toEqual([]);
+    expect(await liveTwinIdOf(photo, record)).toBe('v');
+    expect(asked).toEqual(['p']);
+  });
+  it('a record that cannot be read leaves the photo without a video', async () => {
+    expect(await liveTwinIdOf(photo, () => Promise.reject(new Error('offline')))).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import {
   buildUploadInitBody,
   buildChunksCommitBody,
   buildCommitEntry,
+  buildOneShotPath,
   collectEntryVersionConflicts,
   expectedVersionFor,
   shouldSendVersionGuard,
@@ -62,9 +63,14 @@ function sendThroughEveryDoor(t: FakeTransport, baseVersion: number | null, file
       contentType: "text/plain", ext: "txt", sourceModifiedAt: 1_725_000_000, expectedVersion,
     })],
   });
+  // This one's body is the file itself, so its fields travel in the address.
+  const oneShot = new URL(buildOneShotPath({
+    workspaceId: "ws1", fileName: "a.txt", folderId: "fo1", fileId, expectedVersion,
+  }), "https://api.test");
+  t.post(oneShot.pathname, Object.fromEntries(oneShot.searchParams));
 }
 
-const DOORS = ["/api/upload/init", "/api/sync/chunks/commit", "/api/sync/commit"];
+const DOORS = ["/api/upload/init", "/api/sync/chunks/commit", "/api/sync/commit", "/api/upload/file"];
 
 test("an UPDATE carries expected_version through every upload door", () => {
   const t = new FakeTransport();
@@ -75,6 +81,7 @@ test("an UPDATE carries expected_version through every upload door", () => {
   const entry = (t.bodyFor("/api/sync/commit").files as Record<string, unknown>[])[0];
   assert.equal(entry.expected_version, 4);
   assert.equal(entry.source_modified_at, 1_725_000_000);
+  assert.equal(t.bodyFor("/api/upload/file").expected_version, "4");
 });
 
 test("a CREATE carries no expected_version at any door", () => {

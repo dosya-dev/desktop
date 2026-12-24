@@ -33,9 +33,9 @@ interface Grant {
 const grants = new Map<string, Grant>();
 const pending: ShellBatch[] = [];
 
-/** Walk the paths into one batch. Unreadable entries and links are left out. */
+/** Walk the paths into one batch. Links are left out; what cannot be read is named. */
 export async function buildShellBatch(paths: readonly string[]): Promise<ShellBatch> {
-  const batch: ShellBatch = { id: randomUUID(), files: [], dirs: [], hadDirectory: false, skipped: 0 };
+  const batch: ShellBatch = { id: randomUUID(), files: [], dirs: [], hadDirectory: false, skipped: 0, unreadable: [] };
   const addFile = (abs: string, size: number, mtime: number, rel: string) => {
     if (batch.files.length >= MAX_SHELL_FILES) {
       batch.skipped++;
@@ -52,6 +52,7 @@ export async function buildShellBatch(paths: readonly string[]): Promise<ShellBa
     try {
       names = await readdir(absDir);
     } catch {
+      batch.unreadable.push(rel);
       return;
     }
     names.sort((a, b) => a.localeCompare(b));
@@ -59,6 +60,7 @@ export async function buildShellBatch(paths: readonly string[]): Promise<ShellBa
       if (JUNK.has(n.toLowerCase())) continue;
       const abs = join(absDir, n);
       const st = await lstat(abs).catch(() => null);
+      if (!st) batch.unreadable.push(`${rel}/${n}`);
       if (!st || st.isSymbolicLink()) continue;
       if (st.isDirectory()) await walk(abs, `${rel}/${n}`);
       else if (st.isFile()) addFile(abs, st.size, st.mtimeMs, rel);
@@ -70,6 +72,7 @@ export async function buildShellBatch(paths: readonly string[]): Promise<ShellBa
     if (seen.has(key)) continue;
     seen.add(key);
     const st = await lstat(p).catch(() => null);
+    if (!st) batch.unreadable.push(basename(p));
     if (!st || st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       batch.hadDirectory = true;

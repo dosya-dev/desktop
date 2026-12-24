@@ -26,6 +26,28 @@ test("one card per (pair, path), insertion order kept, removal by id", () => {
   assert.equal(s.size, 1);
 });
 
+test("a card that waits for a save is replaced once the local file is another one, and only then", () => {
+  const s = new ConflictStore();
+  s.add(c("1", "p", "/a"));
+  s.add(c("2", "p", "/b"));
+  s.askAgainOnceSaved("1");
+  assert.equal(s.add(c("3", "p", "/a")), false); // the same file as before
+  assert.equal(s.add({ ...c("4", "p", "/a"), localMtimeMs: 2 }), true);
+  assert.equal(s.add({ ...c("5", "p", "/a"), localMtimeMs: 3 }), false); // the new card waits for nothing
+  assert.equal(s.add({ ...c("6", "p", "/b"), localMtimeMs: 2 }), false);
+  assert.deepEqual(s.list().map((x) => x.id), ["2", "4"]);
+});
+
+test("the card of a file that is gone from its path goes by path", () => {
+  const s = new ConflictStore();
+  s.add(c("1", "p", "/a"));
+  s.add(c("2", "q", "/a"));
+  s.removePath("p", "/a");
+  s.removePath("p", "/never");
+  assert.deepEqual(s.list().map((x) => x.id), ["2"]);
+  assert.equal(s.add(c("3", "p", "/a")), true);
+});
+
 test("10,000 adds and removals stay fast (no per-call scan)", () => {
   const s = new ConflictStore();
   const t0 = process.hrtime.bigint();

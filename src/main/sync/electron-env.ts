@@ -3,6 +3,7 @@ import type { EnvProvider } from "./env-provider";
 import { HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE } from "../session-cookie";
 import { acquireFolderAccess } from "./bookmarks";
 import { currentDistribution } from "../distribution";
+import { proxyFromChromium } from "./proxy-list";
 
 /**
  * The Electron-backed EnvProvider - the only place the transport's host
@@ -31,14 +32,8 @@ export function createElectronEnv(): EnvProvider {
 
     async resolveProxy(url: string): Promise<string | null> {
       try {
-        // "DIRECT" | "PROXY host:port" | "HTTPS host:port". Chromium has
-        // already applied PAC files and NO_PROXY rules by this point.
-        const info = await session.defaultSession.resolveProxy(url);
-        if (!info || info === "DIRECT") return null;
-        const match = info.match(/^(PROXY|HTTPS)\s+(.+)$/i);
-        if (!match) return null;
-        const scheme = match[1].toUpperCase() === "HTTPS" ? "https" : "http";
-        return `${scheme}://${match[2]}`;
+        // Chromium has already applied PAC files and NO_PROXY rules by this point.
+        return proxyFromChromium((await session.defaultSession.resolveProxy(url)) ?? "");
       } catch {
         return null;
       }

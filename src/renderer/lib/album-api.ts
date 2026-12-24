@@ -65,6 +65,9 @@ export interface AlbumMember {
   added_at?: number;
 }
 
+/** A member row as PUT /api/albums/:id/members takes it. */
+export type AlbumMemberEntry = Pick<AlbumMember, 'principal_type' | 'principal_id' | 'role'>;
+
 export type HomeFolderState = 'ok' | 'trashed' | 'missing';
 export type HomeFolderReason = null | 'role' | 'permission' | 'out_of_scope' | 'trashed';
 
@@ -181,12 +184,19 @@ export async function removeAlbumItems(ws: string, albumId: string, fileIds: str
   return removed;
 }
 
+/**
+ * Replaces the member list. With `base`, the list the edit was made on, the
+ * server applies only the difference to the list it has. Answers the stored
+ * list, or null when the answer carries none.
+ */
 export async function setAlbumMembers(
   ws: string,
   albumId: string,
-  members: Array<Pick<AlbumMember, 'principal_type' | 'principal_id' | 'role'>>,
-): Promise<void> {
-  await api.put(`/api/albums/${id(albumId)}/members`, { workspace_id: ws, members });
+  members: AlbumMemberEntry[],
+  base?: AlbumMemberEntry[],
+): Promise<AlbumMember[] | null> {
+  const data = await api.put<{ ok: boolean; members?: AlbumMember[] }>(`/api/albums/${id(albumId)}/members`, { workspace_id: ws, members, base });
+  return data.members ?? null;
 }
 
 /** The album's upload target: its home folder, made anew when the old one is trashed or gone. */

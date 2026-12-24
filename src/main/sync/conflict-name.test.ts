@@ -113,3 +113,69 @@ test("a path kept-both within the cooldown waits for the user instead", () => {
   assert.equal(mayAutoKeepBoth({ fileName: "p777.jpg", lastAutoAt: now - 1000, now }), false);
   assert.equal(mayAutoKeepBoth({ fileName: "p777.jpg", lastAutoAt: now - AUTO_KEEP_BOTH_COOLDOWN_MS, now }), true);
 });
+
+// The label of this device, as it stands in the names below.
+const LABEL = "(conflict copy 2026-08-21 14-33-05 from MacBook)";
+const LONGEST = 255;
+/** The longest base that still has room for the label and ".txt". */
+const ROOM = LONGEST - ` ${LABEL}.txt`.length;
+const copyOf = (fileName: string, more: Partial<Parameters<typeof conflictCopyName>[0]> = {}): string =>
+  conflictCopyName({ fileName, at: AT, device: "MacBook", taken: never, ...more });
+
+test("a name with room for the label is not shortened", () => {
+  const base = "n".repeat(ROOM);
+  assert.equal(copyOf(`${base}.txt`), `${base} ${LABEL}.txt`);
+  assert.equal(copyOf(`${base}.txt`).length, LONGEST);
+});
+
+test("a longer name is shortened to make room, and keeps its label and extension", () => {
+  for (const length of [ROOM + 1, 236, LONGEST - 4]) {
+    const copy = copyOf(`${"n".repeat(length)}.txt`);
+    assert.equal(copy, `${"n".repeat(ROOM)} ${LABEL}.txt`, `${length} characters`);
+    assert.equal(isConflictCopyName(copy), true);
+  }
+  assert.equal(copyOf("n".repeat(LONGEST)), `${"n".repeat(ROOM + 4)} ${LABEL}`);
+});
+
+test("a shortened name that is taken makes room for its number too", () => {
+  const taken = new Set<string>();
+  for (let i = 0; i < 12; i++) {
+    const copy = copyOf(`${"n".repeat(251)}.txt`, { taken: (c) => taken.has(c) });
+    assert.equal(taken.has(copy), false);
+    assert.ok(copy.length <= LONGEST, `${copy.length} characters`);
+    assert.match(copy, i === 0 ? /MacBook\)\.txt$/ : new RegExp(`MacBook\\) #${i + 1}\\.txt$`));
+    taken.add(copy);
+  }
+});
+
+test("a character is never cut in half", () => {
+  // Two code units each, so half of these lengths end inside one.
+  for (let i = 0; i < 4; i++) {
+    const copy = copyOf(`${"x".repeat(i)}${"\u{1F600}".repeat(125)}.txt`);
+    assert.ok(copy.length <= LONGEST && copy.length > LONGEST - 3, `${copy.length} characters`);
+    assert.doesNotThrow(() => encodeURIComponent(copy)); // it does for half a character
+  }
+  assert.doesNotThrow(() => encodeURIComponent(copyOf("a.txt", { device: `${"M".repeat(39)}\u{1F600}` })));
+});
+
+test("the disk has the last word on what fits", () => {
+  // Linux counts bytes: 60 of these letters are 180 of them.
+  const fits = (name: string): boolean => Buffer.byteLength(name) <= LONGEST;
+  assert.equal(copyOf(`${"\u65e5".repeat(60)}.txt`, { fits }), `${"\u65e5".repeat(60)} ${LABEL}.txt`);
+  const copy = copyOf(`${"\u65e5".repeat(83)}.txt`, { fits });
+  assert.ok(fits(copy) && !fits(`\u65e5${copy}`), `${Buffer.byteLength(copy)} bytes`);
+  assert.match(copy, /^\u65e5+ \(conflict copy .*\)\.txt$/);
+});
+
+test("a name that is nearly all extension still gets its label", () => {
+  const copy = copyOf(`a.${"e".repeat(253)}`);
+  assert.ok(copy.length <= LONGEST, `${copy.length} characters`);
+  assert.equal(isConflictCopyName(copy), true);
+  assert.match(copy, /^a\.e+ \(conflict copy/);
+  // Where there is room the name is made as it always was.
+  assert.equal(copyOf(`a.${"e".repeat(100)}`), `a ${LABEL}.${"e".repeat(100)}`);
+});
+
+test("a cut that ends in a space leaves only one before the label", () => {
+  assert.equal(copyOf(`${"n".repeat(ROOM - 1)} ${"n".repeat(20)}.txt`), `${"n".repeat(ROOM - 1)} ${LABEL}.txt`);
+});

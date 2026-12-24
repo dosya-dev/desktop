@@ -38,7 +38,7 @@ test("Windows network and device paths are refused before the filesystem is touc
     "\\\\.\\pipe\\x",
     "//host@SSL@443/dav", // WebDAV redirector
     "\\\\host@80\\dav",
-    // Encoded forms collapse to the same thing before the check.
+    // Refused in every encoding, whoever would decode them again.
     "%2F%2F10.255.255.1%2Fshare",
     "%5C%5C10.255.255.1%5Cshare",
     "%255C%255C10.255.255.1%255Cshare",
@@ -57,7 +57,7 @@ test("Windows local folders still pass, resolved", async () => {
     "C:\\Users\\me\\Documents",
   );
   assert.equal(
-    await validateSyncDeepLinkPath("C:/Users/me/My%20Photos", probe.isDirectory, "win32"),
+    await validateSyncDeepLinkPath("C:/Users/me/My Photos", probe.isDirectory, "win32"),
     "C:\\Users\\me\\My Photos",
   );
   assert.equal(
@@ -92,7 +92,6 @@ test("traversal, control characters, relative and malformed input are refused", 
       "C:\\Users\\..\\Windows",
       "/Users/john\u0000/../etc",
       "/Users/%00john",
-      "/Users/%E0%A4%A",
       "/" + "a".repeat(1001),
     ];
     for (const raw of cases) {
@@ -138,4 +137,12 @@ test("probeDirectory answers from stat and never waits past its deadline", async
   const started = Date.now();
   assert.equal(await probeDirectory("/hang", () => new Promise(() => {}), 50), false);
   assert.ok(Date.now() - started < 1000);
+});
+
+test("a percent sign in a folder's name is part of the name", async () => {
+  for (const path of ["/Users/john/50% done", "/Users/john/a%20b", "/Users/john/report%2520final"]) {
+    const probe = recordingProbe();
+    assert.equal(await validateSyncDeepLinkPath(path, probe.isDirectory, "darwin"), path);
+    assert.deepEqual(probe.seen, [path]);
+  }
 });

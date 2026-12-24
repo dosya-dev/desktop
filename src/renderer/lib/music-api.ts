@@ -50,6 +50,9 @@ export interface MusicMember {
   added_at?: number;
 }
 
+/** A member row as PUT /api/music/lists/:id/members takes it. */
+export type MusicMemberEntry = Pick<MusicMember, 'principal_type' | 'principal_id' | 'role'>;
+
 export type MusicHomeFolderState = 'ok' | 'trashed' | 'missing';
 
 export interface MusicListDetail {
@@ -292,13 +295,19 @@ export async function getMembers(ws: string, listId: string): Promise<MusicMembe
   return data.members ?? [];
 }
 
+/**
+ * Replaces the member list. With `base`, the list the edit was made on, the
+ * server applies only the difference to the list it has. Answers the stored
+ * list, or null when the answer carries none.
+ */
 export async function setMembers(
   ws: string,
   listId: string,
-  members: Array<Pick<MusicMember, 'principal_type' | 'principal_id' | 'role'>>,
-): Promise<MusicMember[]> {
-  const data = await api.put<{ ok: boolean; members?: MusicMember[] }>(`/api/music/lists/${id(listId)}/members`, { workspace_id: ws, members });
-  return data.members ?? [];
+  members: MusicMemberEntry[],
+  base?: MusicMemberEntry[],
+): Promise<MusicMember[] | null> {
+  const data = await api.put<{ ok: boolean; members?: MusicMember[] }>(`/api/music/lists/${id(listId)}/members`, { workspace_id: ws, members, base });
+  return data.members ?? null;
 }
 
 /** A music album's upload target: its home folder, made anew when the old one is trashed or gone. */

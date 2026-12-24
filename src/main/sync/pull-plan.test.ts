@@ -7,9 +7,10 @@
 // The pull pass acts on three sets: the listed files whose base row is
 // missing or out of step, the case-colliding groups, and the base rows the
 // listing lost. Over random histories (full listings and deltas, unknown
-// parents, case twins, ignored names), the store must give exactly what the
-// pass computed from the in-memory snapshot before (the reference below is
-// that code, lifted out of SyncEngine.handleRemoteChanges).
+// parents, case twins, ignored names, rows at another path), the store must
+// give exactly what the pass computed from the in-memory snapshot before (the
+// reference below is that code, lifted out of SyncEngine.handleRemoteChanges,
+// with the paths it did not compare then).
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
@@ -66,6 +67,7 @@ function randomFolders(r: () => number, n: number): RemoteFolderInfo[] {
 /** The pass's own selection before the store, kept as the reference. */
 function reference(snapshot: { files: Map<string, RemoteFileInfo>; folders: Map<string, RemoteFolderInfo> }, base: Map<string, SyncFileRecord>) {
   const { filePathMap, unknownParent } = buildRemotePaths(snapshot.files, snapshot.folders, ROOT, normalizeRel);
+  const listedAt = new Map(filePathMap);
   const ignoredIds = new Set<string>();
   for (const [id, rel] of filePathMap) if (isIgnored(rel)) { filePathMap.delete(id); ignoredIds.add(id); }
   const collisions = findCaseCollisions([...filePathMap].map(([remoteId, relPath]) => ({ remoteId, relPath })), FOLDS_CASE);
@@ -73,7 +75,9 @@ function reference(snapshot: { files: Map<string, RemoteFileInfo>; folders: Map<
   const outOfStep: string[] = [];
   for (const [id, file] of snapshot.files) {
     const existing = base.get(id);
-    if (!existing || file.updated_at !== existing.remoteUpdatedAt || file.size_bytes !== existing.remoteSizeBytes) outOfStep.push(id);
+    const path = listedAt.get(id);
+    if (!existing || file.updated_at !== existing.remoteUpdatedAt || file.size_bytes !== existing.remoteSizeBytes
+      || (path !== undefined && pathKey(path) !== pathKey(existing.localPath))) outOfStep.push(id);
   }
   const notListed = [...base.values()].filter((b) => !snapshot.files.has(b.remoteId)).map((b) => b.remoteId);
   return {
@@ -136,13 +140,15 @@ test("store-backed pull selection equals the in-memory pass on random histories"
         for (const id of deletedFolders) mem.folders.delete(id);
         for (const d of folders) mem.folders.set(d.id, d);
       }
-      // A base that is partly in step, partly stale, partly gone remotely.
+      // A base that is partly in step, partly stale, partly at another path, partly gone remotely.
+      const { filePathMap } = buildRemotePaths(mem.files, mem.folders, ROOT, normalizeRel);
       db.transaction(() => {
         for (const f of mem.files.values()) {
           if (r() < 0.5) continue;
           db.upsertFile(pairId, {
             remoteId: f.id, remoteName: f.name, remoteFolderId: f.folder_id, remoteSizeBytes: r() < 0.8 ? f.size_bytes : f.size_bytes + 9,
-            remoteUpdatedAt: r() < 0.8 ? f.updated_at : 1, remoteVersion: 1, localPath: `x/${f.id}`, localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1,
+            remoteUpdatedAt: r() < 0.8 ? f.updated_at : 1, remoteVersion: 1, localPath: r() < 0.8 ? filePathMap.get(f.id) ?? `x/${f.id}` : `x/${f.id}`,
+            localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1,
           });
         }
         if (r() < 0.5) {
@@ -204,17 +210,19 @@ test("a delta pass selects what the full selection selects after a converged pas
     store.endFull();
     store.consumeChanges();
     // Converged: every listed file has an in-step base row.
+    const paths = new Map([...store.iterFiles()].map((f) => [f.id, f.relPath ?? `x/${f.id}`] as const));
     db.transaction(() => {
       for (const f of files) {
         db.upsertFile(pairId, { remoteId: f.id, remoteName: f.name, remoteFolderId: f.folder_id, remoteSizeBytes: f.size_bytes,
-          remoteUpdatedAt: f.updated_at, remoteVersion: 1, localPath: `x/${f.id}`, localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1 });
+          remoteUpdatedAt: f.updated_at, remoteVersion: 1, localPath: paths.get(f.id)!, localSizeBytes: 1, localMtimeMs: 1, syncedAt: 1 });
       }
     });
     let next = files.length;
     const live = new Map(files.map((f) => [f.id, f]));
     const delta = { files: [] as RemoteFileInfo[], deletedFiles: [] as string[], deletedFolders: [] as string[], folders: [] as RemoteFolderInfo[] };
     for (let i = 0, n = 1 + Math.floor(r() * 4); i < n; i++) delta.files.push(fileInfo(`r${next++}`, r, nFolders));
-    for (const f of live.values()) if (r() < 0.2) delta.files.push({ ...f, updated_at: f.updated_at + 1, name: r() < 0.4 ? pick(r, FILE_NAMES) : f.name });
+    // A rename may keep the date: it came within the same second.
+    for (const f of live.values()) if (r() < 0.2) delta.files.push({ ...f, updated_at: f.updated_at + (r() < 0.7 ? 1 : 0), name: r() < 0.4 ? pick(r, FILE_NAMES) : f.name });
     delta.deletedFiles = [...live.keys()].filter(() => r() < 0.1);
     store.applyDelta(delta);
     const base: PullBase = { getFileById: (id) => db.getFileById(pairId, id), iterFiles: () => db.iterFiles(pairId) };

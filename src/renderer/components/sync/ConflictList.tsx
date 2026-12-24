@@ -27,7 +27,13 @@ const BULK_LABELS: Record<Resolution, { button: MessageKey; confirm: MessageKey 
  * page it shows. A change in `total` (a card resolved here, a bulk run
  * draining, a new conflict) re-reads the current page.
  */
-export function ConflictList({ pairIds, total }: { pairIds: string[]; total: number }) {
+export function ConflictList({ pairIds, total, uploadOnly = false }: {
+  pairIds: string[];
+  total: number;
+  /** One of these pairs only uploads: its files here are never renamed, so
+   *  keep-both must not say they are. */
+  uploadOnly?: boolean;
+}) {
   const t = useT();
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<SyncConflict[]>([]);
@@ -84,7 +90,9 @@ export function ConflictList({ pairIds, total }: { pairIds: string[]; total: num
             <div className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 text-xs">
                 <span className="font-medium">{t(BULK_LABELS[confirming].button)} ({formatters().formatNumber(total)})?</span>{" "}
-                <span className="text-[var(--color-text-muted)]">{t(BULK_LABELS[confirming].confirm)}</span>
+                <span className="text-[var(--color-text-muted)]">
+                  {t(uploadOnly && confirming === "keep-both" ? "sync.action.keepBothCopies" : BULK_LABELS[confirming].confirm)}
+                </span>
               </p>
               <button
                 onClick={() => setConfirming(null)}

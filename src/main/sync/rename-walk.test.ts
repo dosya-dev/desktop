@@ -209,7 +209,7 @@ test("scan generations: a fresh one is above every stamp, and an older app's row
     const g2 = db.nextScanGen("p");
     assert.ok(g2 > g1);
     assert.equal(db.countUnseenHashedFilesBySize("p", 9000, g2, 5), 2);
-    assert.equal(db.getMeta("schema_version"), "9");
+    assert.equal(db.getMeta("schema_version"), "10");
     db.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

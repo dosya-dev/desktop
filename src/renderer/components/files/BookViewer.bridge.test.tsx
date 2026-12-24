@@ -38,7 +38,7 @@ function mount(): Window {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  act(() => root!.render(createElement(BookViewer, { file: { id: "b1", name: "Book.epub" } })));
+  act(() => root!.render(createElement(BookViewer, { file: { id: "b1", name: "Book.epub" }, rawUrl: "https://api.test/api/files/b1/raw?_t=2" })));
   const frame = host.querySelector('[data-testid="book-frame"]') as HTMLIFrameElement;
   return frame.contentWindow!;
 }
@@ -50,6 +50,14 @@ function send(data: unknown, source: Window | null, origin = window.location.ori
 }
 
 describe("BookViewer message bridge", () => {
+  it("reads the version it is told to", () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("book"));
+    const frame = mount();
+    Object.assign(frame, { __dosyaInit: () => {}, __dosyaChunk: () => {}, __dosyaOpen: async () => {} });
+    send({ type: "loaded" }, frame);
+    expect(fetchMock).toHaveBeenCalledWith("https://api.test/api/files/b1/raw?_t=2", { credentials: "include" });
+  });
+
   it("opens an http(s) link the reader frame hands over", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const frame = mount();

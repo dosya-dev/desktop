@@ -52,7 +52,7 @@ test("mintLinkedSession asks the route with the cookie and returns the pair", as
   });
   assert.equal(seen.url, "http://api.test/api/auth/desktop/linked-session");
   assert.equal(seen.init?.method, "POST");
-  assert.equal((seen.init?.headers as Record<string, string>).Cookie, "dosya_session=abc");
+  assert.deepEqual(seen.init?.headers, { "Content-Type": "application/json" });
   assert.deepEqual(JSON.parse(String(seen.init?.body)), { purpose: "files-macos" });
   assert.deepEqual(session, { access: "at", refresh: "rt", apiBaseUrl: "http://api.test" });
 });

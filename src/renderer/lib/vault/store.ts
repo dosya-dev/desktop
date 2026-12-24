@@ -87,6 +87,9 @@ const ipcSink: VaultSaveSink = {
   abort: (id) => window.electronAPI.vaultSaveAbort(id),
 };
 
+/** One file of an upload, for its progress card. */
+export type UploadingFile = { name: string; index: number; total: number };
+
 interface VaultState {
   status: E2eeStatus;
   error: string | null;
@@ -114,15 +117,23 @@ interface VaultState {
   activeWorkspaceId: string | null;
   entries: EncryptedEntry[];
   /**
-   * Which listing `entries` holds ("<space id>:<folder id>"). A refresh of the
-   * same listing keeps the old entries on screen while it runs; only a move to
-   * a different folder or Space empties them first (QA TC-056).
+   * Which listing `entries` holds (`listingKey`). A refresh of the same
+   * listing keeps the old entries on screen while it runs; only a move to a
+   * different folder or Space empties them first (QA TC-056).
    */
   entriesKey: string | null;
+  /** Another Space than the open one is being opened. Until it is, or fails to, neither one's files are on screen. */
+  openingSpace: boolean;
   /** A folder listing is in flight. The grid shows skeletons only while this is true AND there is nothing to show. */
   loadingFolder: boolean;
-  /** The file being encrypted and uploaded right now, for the in-grid progress card. In-memory only. */
-  uploading: { name: string; index: number; total: number } | null;
+  /** The file being encrypted and uploaded right now, for the progress card in the folder it goes into (by `listingKey`). In-memory only. */
+  uploading: Record<string, UploadingFile>;
+  /**
+   * How many uploads are running into which folder (`listingKey`), also while
+   * another page, folder or Space is on screen. `busy` cannot tell: it is
+   * about what the page on screen waits for. In-memory only.
+   */
+  sending: Record<string, number>;
   /** The currently-open workspace's members. In-memory only - cleared on lock, never persisted. */
   members: WorkspaceMember[];
   /** The last members refresh failed: the members dialog shows an error with a retry, not "No members yet". */
@@ -156,7 +167,8 @@ interface VaultState {
    */
   bindOwner(userId: string): void;
   createWorkspace(name: string): Promise<void>;
-  openWorkspace(id: string): Promise<void>;
+  /** Resolves true once `id` is the open Space, false when it did not open or another one was asked for since. */
+  openWorkspace(id: string): Promise<boolean>;
   /** Make this machine's label and the Space's own name agree. Best effort. */
   reconcileWorkspaceName(id: string): Promise<void>;
   /**
@@ -188,7 +200,8 @@ interface VaultState {
   /** Every Space shared WITH this account (`shared:true`), regardless of the active global workspace. */
   sharedSpaces(): KnownWorkspace[];
   refreshFolder(folderId?: string): Promise<void>;
-  uploadFiles(files: FileList | File[], folderId?: string): Promise<void>;
+  /** `spaceId`: the Space to upload into, when it is not simply the one open right now. */
+  uploadFiles(files: FileList | File[], folderId?: string, spaceId?: string | null): Promise<void>;
   downloadEntry(entryId: string, name: string, folderId?: string): Promise<void>;
   /** Refresh `members` from the currently-open workspace. */
   refreshMembers(): Promise<void>;
@@ -289,6 +302,40 @@ function destroyWantsEmailCode(e: unknown): boolean {
   return e instanceof Error && /emailed code|email codes for two-factor/i.test(e.message);
 }
 
+/** A folder of a Space, as one string to compare (see `entriesKey`). */
+export function listingKey(spaceId: string | null, folderId: string): string {
+  return `${spaceId ?? ""}:${folderId}`;
+}
+
+/** Whether an upload into this Space is running, into whichever of its folders. */
+export function isSending(s: Pick<VaultState, "sending">, spaceId: string | null): boolean {
+  return spaceId !== null && Object.keys(s.sending).some((key) => key.startsWith(listingKey(spaceId, "")));
+}
+
+/**
+ * The last question of each kind: which Space to open, which folder to list,
+ * the members. Only its answer counts. One that comes in after a newer
+ * question, or after a lock, belongs to a screen that is gone.
+ */
+const asked: {
+  space: object | null;
+  folder: { spaceId: string | null; folderId: string } | null;
+  members: object | null;
+} = { space: null, folder: null, members: null };
+
+/** How often the Vault was locked. An upload that began before a lock never goes on after it. */
+let locks = 0;
+
+/** The state for a Space that just opened: nothing of the one before it stays on screen. */
+function opened(s: Pick<VaultState, "activeWorkspaceId">, id: string): Partial<VaultState> {
+  asked.folder = null;
+  asked.members = null;
+  return {
+    activeWorkspaceId: id, members: [], membersFailed: false, busy: false, openingSpace: false, loadingFolder: false,
+    ...(s.activeWorkspaceId === id ? {} : { entries: [], entriesKey: null, folderFailed: false }),
+  };
+}
+
 export const useVault = create<VaultState>()(
   persist(
     (set, get) => ({
@@ -303,8 +350,10 @@ export const useVault = create<VaultState>()(
       activeWorkspaceId: null,
       entries: [],
       entriesKey: null,
+      openingSpace: false,
       loadingFolder: false,
-      uploading: null,
+      uploading: {},
+      sending: {},
       members: [],
       membersFailed: false,
       spacesFailed: false,
@@ -395,12 +444,16 @@ export const useVault = create<VaultState>()(
           // Everything the old identity described is gone with it: the
           // persisted Spaces list would otherwise point at grants that no
           // longer exist. hasIdentity=false routes the gate to Setup.
+          locks += 1;
           set({
             status: "locked",
             hasIdentity: false,
             workspaces: [],
             activeWorkspaceId: null,
             entries: [],
+            entriesKey: null,
+            uploading: {},
+            sending: {},
             members: [],
             recoveryKeyOnce: null,
             busy: false,
@@ -420,7 +473,11 @@ export const useVault = create<VaultState>()(
 
       lock() {
         get().engine.lock();
-        set({ status: "locked", entries: [], entriesKey: null, loadingFolder: false, uploading: null, activeWorkspaceId: null, members: [], error: null });
+        locks += 1;
+        asked.space = null;
+        asked.folder = null;
+        asked.members = null;
+        set({ status: "locked", entries: [], entriesKey: null, openingSpace: false, loadingFolder: false, uploading: {}, sending: {}, activeWorkspaceId: null, members: [], busy: false, error: null });
       },
 
       bindOwner(userId) {
@@ -429,39 +486,47 @@ export const useVault = create<VaultState>()(
         // A different account: nothing the previous one left in memory may
         // survive - not its Space names, not its one-time recovery key, and
         // not its answer to "does an identity exist" (the gate re-asks).
+        // An upload of theirs that is still running ends with it.
+        if (prev != null) get().lock();
         set(prev == null
           ? { ownerUserId: userId }
-          : { ownerUserId: userId, workspaces: [], activeWorkspaceId: null, entries: [], entriesKey: null, uploading: null, members: [], recoveryKeyOnce: null, hasIdentity: null });
+          : { ownerUserId: userId, workspaces: [], recoveryKeyOnce: null, hasIdentity: null });
       },
 
       async createWorkspace(name) {
-        set({ busy: true, error: null });
+        const ask = (asked.space = {});
+        set({ busy: true, openingSpace: false, error: null });
         const gw = getActiveGlobalWorkspaceId();
         const id = crypto.randomUUID();
         try {
           await get().engine.createWorkspace(id, name);
-          // P2e: record the workspace→global-workspace association right
-          // after creation - plaintext metadata, not crypto (see
-          // `setWorkspaceScope`'s doc comment). This is DISPLAY-ONLY: it
-          // never feeds `selfFounded` below.
-          if (gw) await get().engine.setWorkspaceScope(id, gw);
+          // From here on it exists and is the Space the engine works on, so
+          // the screen says so at once, whatever becomes of the call below.
           set((s) => ({
             // SECURITY: this account created `id` - it is hard-anchored,
             // selfFounded:true, forever (persisted below via `partialize`).
             // A later `refreshMyWorkspaces()` must never downgrade this.
             workspaces: [...s.workspaces, { id, name, selfFounded: true, shared: false, globalWorkspaceId: gw, stub: false }],
-            activeWorkspaceId: id,
-            busy: false,
+            ...(asked.space === ask ? { ...opened(s, id), busy: true } : {}),
           }));
+          // P2e: record the workspace→global-workspace association right
+          // after creation - plaintext metadata, not crypto (see
+          // `setWorkspaceScope`'s doc comment). This is DISPLAY-ONLY: it
+          // never feeds `selfFounded` above.
+          if (gw) await get().engine.setWorkspaceScope(id, gw);
+          if (asked.space === ask) set({ busy: false });
         } catch (e) {
-          set({ busy: false, error: errorMessage(e, "vault.error.couldNotCreateSpace") });
+          // Made, but in no storage workspace: the first upload attaches it.
+          set((s) => ({ workspaces: s.workspaces.map((w) => (w.id === id ? { ...w, globalWorkspaceId: null } : w)) }));
+          if (asked.space === ask) set({ busy: false });
+          if (asked.space) set({ error: errorMessage(e, "vault.error.couldNotCreateSpace") });
         }
       },
 
       async openWorkspace(id) {
+        const ask = (asked.space = {});
         // Another Space's files must not stay on screen while this one opens.
-        if (id !== get().activeWorkspaceId) set({ entries: [], entriesKey: null });
-        set({ busy: true, error: null });
+        set({ busy: true, openingSpace: id !== get().activeWorkspaceId, error: null });
         try {
           // SECURITY: `selfFounded` comes ONLY from our own persisted
           // `workspaces` list (client-authored - created via createWorkspace,
@@ -471,10 +536,13 @@ export const useVault = create<VaultState>()(
           // refreshMyWorkspaces should still open as TOFU, not founder.
           const known = get().workspaces.find((w) => w.id === id);
           await get().engine.openWorkspace(id, known?.selfFounded ?? false);
-          set({ activeWorkspaceId: id, members: [], membersFailed: false, busy: false });
+          if (asked.space !== ask) return false;
+          set((s) => opened(s, id));
           void get().reconcileWorkspaceName(id);
+          return true;
         } catch (e) {
-          set({ busy: false, error: errorMessage(e, "vault.error.couldNotOpenSpace") });
+          if (asked.space === ask) set({ busy: false, openingSpace: false, error: errorMessage(e, "vault.error.couldNotOpenSpace") });
+          return false;
         }
       },
 
@@ -533,7 +601,9 @@ export const useVault = create<VaultState>()(
       async renameWorkspace(id, name) {
         set({ busy: true, error: null });
         try {
-          if (get().activeWorkspaceId !== id) await get().openWorkspace(id);
+          // When it does not open, `error` says why, and the Space that is
+          // open must not get its name.
+          if (get().activeWorkspaceId !== id && !(await get().openWorkspace(id))) return;
           await get().engine.renameWorkspace(name);
           set((st) => ({
             workspaces: st.workspaces.map((w) => (w.id === id ? { ...w, name, stub: false } : w)),
@@ -591,62 +661,129 @@ export const useVault = create<VaultState>()(
       },
 
       async refreshFolder(folderId = "") {
-        const key = `${get().activeWorkspaceId ?? ""}:${folderId}`;
+        const spaceId = get().activeWorkspaceId;
+        const key = listingKey(spaceId, folderId);
+        const ask = (asked.folder = { spaceId, folderId });
         // Re-listing the folder already on screen (after an upload, say)
         // keeps its entries visible; only a different listing starts empty.
         if (key !== get().entriesKey) set({ entries: [], entriesKey: null });
         set({ busy: true, loadingFolder: true, error: null, folderFailed: false });
         try {
           const entries = await get().engine.listFolder(folderId);
-          set({ entries, entriesKey: key, busy: false, loadingFolder: false });
+          if (asked.folder === ask) set({ entries, entriesKey: key, busy: false, loadingFolder: false });
         } catch (e) {
-          set({ busy: false, loadingFolder: false, folderFailed: true, error: errorMessage(e, "vault.error.couldNotLoadFolder") });
+          if (asked.folder === ask) set({ busy: false, loadingFolder: false, folderFailed: true, error: errorMessage(e, "vault.error.couldNotLoadFolder") });
         }
       },
 
-      async uploadFiles(files, folderId = "") {
-        set({ busy: true, error: null });
+      async uploadFiles(files, folderId = "", spaceId = get().activeWorkspaceId) {
+        // Where the files go is settled here, for all of them. While they are
+        // on their way the person may open another Space or folder, switch the
+        // storage workspace, or pick more files (which empties a FileList).
         const list = Array.from(files);
+        const gw = getActiveGlobalWorkspaceId();
+        const key = listingKey(spaceId, folderId);
+        const lockedBefore = locks;
+        const onScreen = () =>
+          locks === lockedBefore && get().activeWorkspaceId === spaceId
+          && (asked.folder?.spaceId !== spaceId || asked.folder?.folderId === folderId);
+        const send = (name: string, bytes: Uint8Array) => {
+          // Also when the Vault is unlocked and the Space open again by now.
+          if (locks !== lockedBefore) throw new Error(ENGINE_LOCKED);
+          return get().engine.uploadFile(folderId, name, bytes, spaceId);
+        };
+        const card = (file: UploadingFile | null) => {
+          if (locks !== lockedBefore) return;
+          set((s) => {
+            const uploading = { ...s.uploading };
+            if (file) uploading[key] = file;
+            else delete uploading[key];
+            return { uploading };
+          });
+        };
+        const count = (by: 1 | -1) => {
+          // A lock ends the uploads and their count. What is counted now began after it.
+          if (locks !== lockedBefore) return;
+          set((s) => {
+            const { [key]: running = 0, ...others } = s.sending;
+            return { sending: running + by > 0 ? { ...others, [key]: running + by } : others };
+          });
+        };
+        if (onScreen()) set({ busy: true, error: null });
+        count(1);
+        let stored = 0;
+        const failed: string[] = [];
+        let reason: unknown = null;
         try {
           for (const [i, file] of list.entries()) {
-            set({ uploading: { name: file.name, index: i + 1, total: list.length } });
-            // One buffer per file is the floor here, not an oversight: the
-            // content-defined chunker (chunkBoundaries, FastCDC) must see the
-            // whole file to pick boundaries, and those boundaries are a
-            // cross-client dedup contract. Streaming the upload needs a
-            // streaming CDC pass in packages/e2ee-core - tracked, not done
-            // here (DSK-010). The DOWNLOAD half streams; see downloadEntry.
-            const bytes = new Uint8Array(await file.arrayBuffer());
             try {
-              await get().engine.uploadFile(folderId, file.name, bytes);
+              card({ name: file.name, index: i + 1, total: list.length });
+              // One buffer per file is the floor here, not an oversight: the
+              // content-defined chunker (chunkBoundaries, FastCDC) must see the
+              // whole file to pick boundaries, and those boundaries are a
+              // cross-client dedup contract. Streaming the upload needs a
+              // streaming CDC pass in packages/e2ee-core - tracked, not done
+              // here (DSK-010). The DOWNLOAD half streams; see downloadEntry.
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              try {
+                await send(file.name, bytes);
+              } catch (e) {
+                // A Space with no storage workspace cannot take bytes (the API
+                // answers 412 `e2ee_scope_required` from chunk-upload-url or
+                // commit). Pre-P2e Spaces and Spaces whose workspace was since
+                // deleted are in that state; attach this one to the global
+                // workspace the upload began in - where the Vault UI already
+                // lists it - and retry once. e2ee-client surfaces only the
+                // status code in its error text, so the status is what is
+                // matched.
+                if (!isScopeRequired(e) || !spaceId || !gw) throw e;
+                await get().engine.setWorkspaceScope(spaceId, gw);
+                set((s) => ({
+                  workspaces: s.workspaces.map((w) => (w.id === spaceId ? { ...w, globalWorkspaceId: gw } : w)),
+                }));
+                await send(file.name, bytes);
+              }
+              stored++;
             } catch (e) {
-              // A Space with no storage workspace cannot take bytes (the API
-              // answers 412 `e2ee_scope_required` from chunk-upload-url or
-              // commit). Pre-P2e Spaces and Spaces whose workspace was since
-              // deleted are in that state; attach this one to the active
-              // global workspace - where the Vault UI already lists it - and
-              // retry once. e2ee-client surfaces only the status code in its
-              // error text, so the status is what is matched.
-              const spaceId = get().activeWorkspaceId;
-              const gw = getActiveGlobalWorkspaceId();
-              if (!isScopeRequired(e) || !spaceId || !gw) throw e;
-              await get().engine.setWorkspaceScope(spaceId, gw);
-              set((s) => ({
-                workspaces: s.workspaces.map((w) => (w.id === spaceId ? { ...w, globalWorkspaceId: gw } : w)),
-              }));
-              await get().engine.uploadFile(folderId, file.name, bytes);
+              // The lock ended them all. Otherwise the next file has its own chance.
+              if (locks !== lockedBefore) throw e;
+              failed.push(file.name);
+              reason ??= e;
             }
           }
           // The progress card stays until the re-listed folder shows the file.
-          await get().refreshFolder(folderId);
-          set({ busy: false, uploading: null });
-          toast.success(t("common.status.uploaded"), {
-            description: files.length === 1 ? Array.from(files)[0].name : t("common.label.filecountFiles", { fileCount: files.length }),
-          });
+          if (stored > 0 && onScreen()) await get().refreshFolder(folderId);
+          if (stored > 0) {
+            toast.success(t("common.status.uploaded"), {
+              description: list.length === 1 ? list[0].name : t("common.label.filecountFiles", { fileCount: stored }),
+            });
+          }
+          if (failed.length > 0) throw reason;
+          card(null);
         } catch (e) {
+          if (locks !== lockedBefore) {
+            // The lock ended it, whatever the file on its way failed with.
+            toast.error(t("common.error.uploadFailed"), {
+              description: t("vault.error.lockedBeforeEveryFileWasUploaded", { count: list.length - stored }),
+              duration: 10_000,
+            });
+            return;
+          }
+          const said = lastSaid;
           const message = errorMessage(e, "vault.error.couldNotUploadFile");
-          set({ busy: false, uploading: null, error: message });
-          toast.error(t("common.error.uploadFailed"), { description: ownText(message) });
+          card(null);
+          // Another folder's screen is not the place for it: the toast tells,
+          // and `error` still holds what it held.
+          if (onScreen()) set({ busy: false, error: message });
+          else lastSaid = said;
+          if (list.length === 1) toast.error(t("common.error.uploadFailed"), { description: ownText(message) });
+          else {
+            toast.error(t("files.error.fileCouldNotBeUploaded", { count: failed.length }), {
+              description: `${failed.slice(0, 3).join(", ")}${failed.length > 3 ? ", …" : ""}: ${ownText(message)}`,
+            });
+          }
+        } finally {
+          count(-1);
         }
       },
 
@@ -656,7 +793,9 @@ export const useVault = create<VaultState>()(
         // chunk can be written, and that removes the window in which the whole
         // plaintext sat in two heaps while the dialog was on screen. `busy`
         // still goes up only for the decrypt, never for the dialog - the
-        // dialog is the user's time, so the grid stays interactive.
+        // dialog is the user's time, so the grid stays interactive. Another
+        // Space may be open by the time it is answered: this is the one meant.
+        const spaceId = get().activeWorkspaceId;
         set({ error: null });
         let sinkId: string | null = null;
         try {
@@ -670,7 +809,7 @@ export const useVault = create<VaultState>()(
           // Neither process ever holds the whole plaintext (DSK-010).
           await get().engine.downloadFileToSink(folderId, entryId, async (bytes, index) => {
             await get().sink.write(sinkId!, bytes, index);
-          });
+          }, spaceId);
           const { path } = await get().sink.close(sinkId);
           sinkId = null;
           set({ busy: false });
@@ -686,12 +825,13 @@ export const useVault = create<VaultState>()(
       },
 
       async refreshMembers() {
+        const ask = (asked.members = {});
         set({ busy: true, error: null });
         try {
           const members = await get().engine.listMembers();
-          set({ members, membersFailed: false, busy: false });
+          if (asked.members === ask) set({ members, membersFailed: false, busy: false });
         } catch (e) {
-          set({ busy: false, membersFailed: true, error: errorMessage(e, "vault.error.couldNotLoadMembers") });
+          if (asked.members === ask) set({ busy: false, membersFailed: true, error: errorMessage(e, "vault.error.couldNotLoadMembers") });
         }
       },
 

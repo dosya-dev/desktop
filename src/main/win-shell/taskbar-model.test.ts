@@ -108,3 +108,9 @@ test("share and copy-link flags carry one path each", () => {
   assert.equal(parseShellArgs(["x", "--dosya-copy-link"]).copyLink, null);
   assert.equal(parseShellArgs(["x", "--dosya-share", "--dosya-task=upload"]).share, null);
 });
+
+test("files that could not be synced put a badge on, unless sync is offline or paused", () => {
+  assert.equal(taskbarOverlay(sync({ fileErrorCount: 2 })), "error");
+  assert.equal(taskbarOverlay(sync({ fileErrorCount: 2, pairs: [pair("offline")] })), "offline");
+  assert.equal(taskbarOverlay(sync({ fileErrorCount: 2, globalPaused: true })), "paused");
+});

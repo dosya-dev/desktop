@@ -69,6 +69,26 @@ describe("UnlockGate", () => {
     expect(host.querySelector('[data-testid="vault-unlock"]')).toBeNull();
   });
 
+  it("asks for eight characters when the Vault is set up", async () => {
+    const setup = vi.fn(async () => ({ recoveryKeyHex: "ab12" }));
+    useVault.getState().__setEngine({ ...fakeEngine(async () => false), setup });
+    await render();
+    const type = (id: string, value: string) => act(() => {
+      const el = document.getElementById(id) as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const submit = () => act(async () => { host.querySelector('[data-testid="vault-setup"]')!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    type("vault-setup-pass", "seven77"); type("vault-setup-confirm", "seven77");
+    await submit();
+    expect(setup).not.toHaveBeenCalled();
+    act(() => { document.getElementById("vault-setup-pass")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    expect(host.textContent).toContain("Use at least 8 characters.");
+    type("vault-setup-pass", "eight888"); type("vault-setup-confirm", "eight888");
+    await submit();
+    expect(setup).toHaveBeenCalledWith("eight888");
+  });
+
   it("shows the intro before Setup the first time, and Set up Vault remembers it", async () => {
     localStorage.removeItem(VAULT_INTRO_SEEN_KEY);
     useVault.getState().__setEngine(fakeEngine(async () => false));

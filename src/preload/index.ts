@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { Locale } from "../i18n/locales";
 import type { MenuAction, MenuState } from "../main/menu-template";
 import type { AppleSignInOutcome } from "../main/apple-sign-in-types";
+import type { PhoneReceiveState } from "../main/phone-receive/types";
 import type { PlayerCommand, PlayerStateMsg } from "../main/player-messages";
 import type { ShellBatch, ShellShareItem, UploadFinishedInfo } from "../main/win-shell/shell-upload-types";
 import type { DriveStatus, DriveToggleResult } from "../main/win-drive/types";
@@ -39,6 +40,9 @@ const electronAPI = {
   // Music player: tells main whether music is playing, so a window hidden to
   // the tray is not reclaimed (destroyed) mid-song. Fire and forget.
   setPlayerPlaying: (playing: boolean): void => ipcRenderer.send("player:set-playing", playing),
+
+  // The same for uploads: they run in this window and would end with it.
+  setUploadsRunning: (running: boolean): void => ipcRenderer.send("uploads:set-running", running),
 
   // The mini player window (src/main/mini-player-window.ts). The main window
   // (the player) posts its state, null once the queue clears, and applies the
@@ -233,24 +237,39 @@ const electronAPI = {
   lanRecvAbort: (id: string): Promise<void> =>
     ipcRenderer.invoke("lan:recv-abort", { id }),
 
+  // Receive from phone (src/main/phone-receive/): main listens for the phone
+  // between start and stop and says how far it is.
+  phoneReceiveStart: (): Promise<PhoneReceiveState> => ipcRenderer.invoke("phone-receive:start"),
+  phoneReceiveStop: (): Promise<void> => ipcRenderer.invoke("phone-receive:stop"),
+  phoneReceiveChooseFolder: (): Promise<PhoneReceiveState> => ipcRenderer.invoke("phone-receive:choose-folder"),
+  phoneReceiveOpenFolder: (): Promise<void> => ipcRenderer.invoke("phone-receive:open-folder"),
+  onPhoneReceiveState: (cb: (state: PhoneReceiveState) => void): (() => void) => {
+    const handler = (_e: unknown, state: PhoneReceiveState) => cb(state);
+    ipcRenderer.on("phone-receive:state", handler);
+    return () => ipcRenderer.removeListener("phone-receive:state", handler);
+  },
+
   // `{ ok: false, reason: "cancelled" }` when the file is a program and the
   // user declined main's native warning; `kind` says what was opened.
   openFile: (
     fileId: string,
     fileName: string,
+    unlockToken?: string,
   ): Promise<{ ok: true; kind: "document" | "program" } | { ok: false; reason: "cancelled" }> =>
-    ipcRenderer.invoke("file:open", { fileId, fileName }),
+    ipcRenderer.invoke("file:open", { fileId, fileName, unlockToken }),
 
   // `archiveEntryIndex` addresses one entry inside a stored zip by its
   // central-directory index (never by name - that is what keeps traversal
-  // unreachable). Omitted, this downloads the file itself.
+  // unreachable). Omitted, this downloads the file itself. `unlockToken` is what
+  // the password of a locked file was exchanged for.
   downloadFile: (
     fileId: string,
     fileName: string,
     version?: number,
     archiveEntryIndex?: number,
+    unlockToken?: string,
   ): Promise<{ ok: boolean; canceled?: boolean; path?: string }> =>
-    ipcRenderer.invoke("file:download", { fileId, fileName, version, archiveEntryIndex }),
+    ipcRenderer.invoke("file:download", { fileId, fileName, version, archiveEntryIndex, unlockToken }),
 
   downloadArchive: (
     fileIds: string[],

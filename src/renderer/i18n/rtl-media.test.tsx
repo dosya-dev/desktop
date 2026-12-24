@@ -169,7 +169,7 @@ describe("text editor", () => {
 describe("book", () => {
   it("ArrowLeft turns to the previous page in ar", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
-    mounted = await renderInLocale(<BookViewer file={{ id: "b1", name: "book.epub" }} />, "ar");
+    mounted = await renderInLocale(<BookViewer file={{ id: "b1", name: "book.epub" }} rawUrl="https://api.test/raw" />, "ar");
     const frame = document.querySelector<HTMLIFrameElement>('[data-testid="book-frame"]')!;
     const win = frame.contentWindow as unknown as Record<string, unknown>;
     win.__dosyaOpen = vi.fn(); win.__dosyaPrev = vi.fn(); win.__dosyaNext = vi.fn();

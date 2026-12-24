@@ -1,10 +1,11 @@
 import { stat, utimes } from "fs/promises";
 import type { Stats } from "fs";
+import { oneShotPath } from "./one-shot-upload.ts";
 
 /**
  * The metadata that travels with an upload or comes back with a download,
- * kept pure (and a leaf) so `node --test` can pin the wire shapes without
- * loading the transport.
+ * kept pure (its one import of ours is pure too) so `node --test` can pin the
+ * wire shapes without loading the transport.
  *
  * Contract 1 (upload init version guard): an update names the version it is
  * overwriting as `expected_version`; the server answers 409
@@ -121,6 +122,19 @@ export function buildUploadInitBody(input: UploadInitInput): Record<string, unkn
     Object.assign(body, versionGuardField(input.expectedVersion));
   }
   return body;
+}
+
+/**
+ * Address for PUT /api/upload/file, whose body is the file. It names the
+ * upload as buildUploadInitBody does, with the same rule for expected_version.
+ * Size, type and region have no place in it: the route reads the size from
+ * Content-Length and decides the other two itself, as init does.
+ */
+export function buildOneShotPath(
+  input: Pick<UploadInitInput, "workspaceId" | "fileName" | "folderId" | "fileId" | "expectedVersion">,
+): string {
+  const guard = input.fileId ? versionGuardField(input.expectedVersion) : {};
+  return oneShotPath({ ...input, expectedVersion: guard.expected_version });
 }
 
 /**

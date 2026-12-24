@@ -110,6 +110,9 @@ const SYNC_MODES: { id: string; label: MessageKey; desc: MessageKey; note?: Mess
   { id: "pull-safe", label: "sync.label.saveToDevice", desc: "sync.description.cloudFilesAreDownloadedToThisDeviceAsThey" },
 ];
 
+/** This computer is the source: the server's files are not brought here. */
+const isUploadOnly = (mode: string): boolean => mode === "push" || mode === "push-safe";
+
 /**
  * A "1. Pick a folder..." step: the number keeps its bold styling wherever
  * the translation's leading "N." is; a translation without one renders plain.
@@ -609,7 +612,7 @@ export function SyncPage() {
                   <div key={p.pairId} className="flex items-start gap-3 rounded-xl border p-4" style={{ borderColor: "var(--color-border)" }}>
                     <AlertCircle size={16} className="mt-0.5 shrink-0 text-[var(--color-warning)]" />
                     <div className="min-w-0 flex-1">
-                      <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} className="text-sm font-medium">{folderName(p)}</p>
+                      <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} title={folderName(p)} className="truncate text-sm font-medium">{folderName(p)}</p>
                       <p className="mt-0.5 text-xs text-[var(--color-warning)]">{t("sync.description.macosNeedsPermissionToThisFolderAgain")}</p>
                       <p dir="ltr" className="ltr-value mt-1 truncate font-mono text-[11px] text-[var(--color-text-muted)]">{p.localPath}</p>
                     </div>
@@ -632,7 +635,7 @@ export function SyncPage() {
                   >
                     <AlertCircle size={16} className="mt-0.5 shrink-0 text-[var(--color-danger)]" />
                     <div className="min-w-0 flex-1">
-                      <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} className="text-sm font-medium">{folderName(p)}</p>
+                      <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} title={folderName(p)} className="truncate text-sm font-medium">{folderName(p)}</p>
                       {/* Engine text, translated where the catalog knows it. */}
                       <p dir={externalDir(p.errorMessage)} className="mt-0.5 text-xs text-[var(--color-danger)]">{translateExternal(p.errorMessage ?? "")}</p>
                       <p dir="ltr" className="ltr-value mt-1 text-[11px] text-[var(--color-text-muted)] font-mono truncate">{p.localPath}</p>
@@ -675,14 +678,15 @@ export function SyncPage() {
                     >
                       <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--color-warning)]" />
                       <div className="min-w-0 flex-1">
-                        <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} className="text-sm font-medium">{folderName(p)}</p>
+                        <p dir={folderName(p) === p.remoteFolderName ? ownDir : undefined} title={folderName(p)} className="truncate text-sm font-medium">{folderName(p)}</p>
                         {/* Engine text, translated where the catalog knows it. */}
                         <p dir={externalDir(n.message)} className="mt-0.5 text-xs text-[var(--color-text-muted)]">{translateExternal(n.message)}</p>
                         <p dir="ltr" className="ltr-value mt-1 text-[11px] text-[var(--color-text-muted)] font-mono truncate">{p.localPath}</p>
-                        {n.kind === "conflict-copy" && (
+                        {n.kind === "conflict-copy" && !isUploadOnly(p.syncMode) && (
                           // Both versions are sitting side by side on disk;
                           // the only thing left is to look at them and delete
-                          // the one you do not want.
+                          // the one you do not want. A pair that only uploads
+                          // has its copy on the server, not in this folder.
                           <button
                             onClick={() => { void window.electronAPI.openSyncFolder?.(p.pairId); }}
                             className="mt-2 rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-[var(--color-bg-secondary)]"
@@ -714,7 +718,11 @@ export function SyncPage() {
 
                 {/* File conflicts */}
                 {/* Paged: thousands of cards at once ate gigabytes of RAM. */}
-                <ConflictList pairIds={wsPairIds} total={wsConflictCount} />
+                <ConflictList
+                  pairIds={wsPairIds}
+                  total={wsConflictCount}
+                  uploadOnly={pairs.some((p) => isUploadOnly(p.syncMode) && (conflictCountByPair?.[p.pairId] ?? 0) > 0)}
+                />
               </>
             )}
           </div>
@@ -944,7 +952,7 @@ const SyncPairRow = memo(function SyncPairRow({
           <div className="flex items-center gap-2.5">
             <img src={syncIconSrc()} alt="" width={20} height={20} className="shrink-0" />
             <div className="min-w-0">
-              <p dir={folderName(pair) === pair.remoteFolderName ? ownDir : undefined} className="truncate text-sm font-medium">{folderName(pair)}</p>
+              <p dir={folderName(pair) === pair.remoteFolderName ? ownDir : undefined} title={folderName(pair)} className="max-w-[260px] truncate text-sm font-medium">{folderName(pair)}</p>
               <p dir="ltr" className="ltr-value truncate text-[11px] text-[var(--color-text-muted)] font-mono max-w-[260px]">
                 {pair.localPath}
               </p>
@@ -2099,7 +2107,7 @@ function SyncFolderTreeItem({
         <button
           type="button"
           onClick={() => onSelect(folder.id, folder.name)}
-          className={`flex flex-1 items-center gap-2 py-1.5 pe-2 text-sm ${
+          className={`flex min-w-0 flex-1 items-center gap-2 py-1.5 pe-2 text-sm ${
             isSelected ? "font-medium text-[var(--color-primary-text)]" : ""
           }`}
         >

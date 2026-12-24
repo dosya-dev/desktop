@@ -1,11 +1,18 @@
 /**
  * The LAN Transfer wire protocol.
  *
- * One WebRTC data channel carries one file at a time: a JSON control frame
- * opens it, binary frames carry the bytes, a closing control frame ends it.
+ * One WebRTC data channel carries one file at a time in each direction: a JSON
+ * frame announces it, binary frames carry the bytes, a closing frame ends it.
  * SCTP data channels are ordered and reliable by default, so the binary
  * frames need no sequence numbers and the receiver needs no reassembly
  * buffer - it can write straight through to disk as frames arrive.
+ *
+ * This is the language of the website's /lan-transfer page, whose half is
+ * src/lib/lan-transfer.ts: `file-meta`, bytes, `file-end`. Everything else is
+ * on top of it and is only sent to a peer that said `hello` first, so a page
+ * from before the answers existed still works: it never sees a frame it would
+ * have to understand. The website's unit test runs the two halves against each
+ * other; change a frame here and it has to change there.
  *
  * This module is deliberately free of WebRTC, React and Electron: it is the
  * part that decides what the bytes mean, so it stays testable without any of
@@ -35,27 +42,61 @@ export const CHUNK_BYTES = 16 * 1024;
  */
 export const IPC_WRITE_BYTES = 256 * 1024;
 
-/** Stop a peer from opening a file whose declared size is absurd. */
-export const MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024; // 64 GiB
+// ── Room codes ───────────────────────────────────────────────────────
 
-export type ControlFrame =
-  | { v: number; t: "file-start"; id: string; name: string; size: number; mime?: string }
-  | { v: number; t: "file-end"; id: string }
-  | { v: number; t: "error"; id: string; message: string };
+/** What the server draws room codes from: no I, L, O, 0 or 1. */
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+export const ROOM_CODE_LENGTH = 10;
 
-const CONTROL_TYPES = new Set(["file-start", "file-end", "error"]);
+/**
+ * The code in the form the server knows, whatever a person typed or pasted:
+ * lower case, spaces, a dash of any kind, full-width letters. Characters no
+ * code can hold are dropped.
+ */
+export function normaliseRoomCode(raw: string): string {
+  return [...raw.normalize("NFKC").toUpperCase()]
+    .filter((c) => CODE_ALPHABET.includes(c))
+    .slice(0, ROOM_CODE_LENGTH)
+    .join("");
+}
 
-export function encodeControl(frame: ControlFrame): string {
+/** The code as both devices show it: two groups of five. */
+export function formatRoomCode(code: string): string {
+  return code.length > 5 ? `${code.slice(0, 5)}-${code.slice(5)}` : code;
+}
+
+// ── Frames ───────────────────────────────────────────────────────────
+
+/** What a receiver says about one file, by the id it was announced with. */
+export type AnswerType = "file-accept" | "file-decline" | "file-saved" | "file-failed";
+
+export type Frame =
+  /** "I answer": sent by each side when the channel opens. */
+  | { type: "hello"; v: number }
+  | { type: "file-meta"; name: string; size: number; mimeType: string; id?: string }
+  | { type: "file-end"; id?: string }
+  /** The sender cannot go on with this file. */
+  | { type: "file-cancel"; id: string }
+  | { type: AnswerType; id: string }
+  /** How many bytes of the file are written. The sender paces itself by it. */
+  | { type: "file-progress"; id: string; received: number };
+
+const WITH_ID = new Set<string>(["file-cancel", "file-accept", "file-decline", "file-saved", "file-failed"]);
+
+export function encodeFrame(frame: Frame): string {
   return JSON.stringify(frame);
 }
 
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
 /**
- * Parse a control frame from the peer. Returns null for anything that is not
- * a well-formed frame of this protocol version - the peer is another copy of
- * this app, but it is still the network, so nothing here throws and nothing
- * is trusted beyond its declared shape.
+ * Parse a frame from the peer. Returns null for anything that is not a
+ * well-formed frame - the peer is another copy of this app or the website, but
+ * it is still the network, so nothing here throws and nothing is trusted
+ * beyond its declared shape. A file that is too large is NOT refused here:
+ * the sink does that, so the sender gets an answer instead of silence.
  */
-export function decodeControl(text: string): ControlFrame | null {
+export function decodeFrame(text: string): Frame | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -64,19 +105,18 @@ export function decodeControl(text: string): ControlFrame | null {
   }
   if (!parsed || typeof parsed !== "object") return null;
   const f = parsed as Record<string, unknown>;
-  if (f.v !== PROTOCOL_VERSION) return null;
-  if (typeof f.t !== "string" || !CONTROL_TYPES.has(f.t)) return null;
-  if (typeof f.id !== "string" || f.id.length === 0 || f.id.length > 64) return null;
+  const id = typeof f.id === "string" && f.id.length > 0 && f.id.length <= 64 ? f.id : undefined;
 
-  if (f.t === "file-start") {
-    if (typeof f.name !== "string" || f.name.length === 0 || f.name.length > 500) return null;
-    if (typeof f.size !== "number" || !Number.isFinite(f.size) || f.size < 0 || f.size > MAX_FILE_BYTES) return null;
-    if (f.mime !== undefined && typeof f.mime !== "string") return null;
-    return { v: PROTOCOL_VERSION, t: "file-start", id: f.id, name: f.name, size: f.size, ...(f.mime === undefined ? {} : { mime: f.mime }) };
+  if (f.type === "hello") return { type: "hello", v: isCount(f.v) ? f.v : PROTOCOL_VERSION };
+  if (f.type === "file-meta") {
+    if (typeof f.name !== "string" || !isCount(f.size)) return null;
+    return { type: "file-meta", name: f.name, size: f.size, mimeType: typeof f.mimeType === "string" ? f.mimeType : "", ...(id && { id }) };
   }
-  if (f.t === "file-end") return { v: PROTOCOL_VERSION, t: "file-end", id: f.id };
-  if (typeof f.message !== "string") return null;
-  return { v: PROTOCOL_VERSION, t: "error", id: f.id, message: f.message.slice(0, 500) };
+  if (f.type === "file-end") return { type: "file-end", ...(id && { id }) };
+  if (!id || typeof f.type !== "string") return null;
+  if (f.type === "file-progress") return isCount(f.received) ? { type: "file-progress", id, received: f.received } : null;
+  if (WITH_ID.has(f.type)) return { type: f.type as AnswerType | "file-cancel", id };
+  return null;
 }
 
 /** The byte ranges a file of `size` is sent in, in order. */
@@ -180,11 +220,12 @@ export function createWriteBatcher(
  * Strip every directory component a peer might have put in the name. The
  * receiving side hands this to a save dialog, so "../../../etc/passwd" must
  * arrive as "passwd" - the user picks the directory, the sender never does.
+ * An over-long name keeps its end, where the file type is.
  */
 export function safeFileName(name: string): string {
   const base = name.split(/[/\\]/).pop() ?? "";
   const cleaned = base.replace(/^\.+$/, "").trim();
-  return cleaned || "received-file";
+  return [...cleaned].slice(-200).join("") || "received-file";
 }
 
 /** Where received bytes go. The renderer implements this over IPC. */
@@ -197,25 +238,52 @@ export interface ReceiveSink {
 }
 
 export type ReceiveOutcome =
-  | { kind: "complete"; id: string; name: string; path: string }
-  | { kind: "declined"; id: string; name: string }
+  /** The user chose a place: the sender may start. */
+  | { kind: "accepted"; id?: string }
+  | { kind: "declined"; id?: string; name: string }
+  | { kind: "complete"; id?: string; name: string; path: string }
   | { kind: "none" };
 
+/**
+ * A file that will not arrive. `raw` is true when the message is an error's
+ * own words (the disk's, the main process's), false for a translation.
+ */
+export class ReceiveFailure extends Error {
+  readonly fileId: string | undefined;
+  readonly raw: boolean;
+  constructor(message: string, fileId: string | undefined, raw = false) {
+    super(message);
+    this.name = "ReceiveFailure";
+    this.fileId = fileId;
+    this.raw = raw;
+  }
+}
+
+const notSaved = (file: { id?: string; name: string }): ReceiveFailure =>
+  new ReceiveFailure(tl("lan-transfer.error.outcomenameWasNotSaved", { outcomeName: file.name }), file.id);
+
 interface OpenFile {
-  id: string;
+  id?: string;
   name: string;
   size: number;
   received: number;
-  sinkId: string | null; // null once declined - bytes are dropped
+  sinkId: string | null; // null once declined or failed - bytes are dropped
 }
 
 /**
  * The receiving half: a state machine over the frames above, writing through
- * to a sink instead of holding the file in memory.
+ * to a sink instead of holding the file in memory. Its calls must not overlap:
+ * the caller waits for one before it makes the next (`lan-peer.ts` queues them).
  */
 export class ReceiveAssembler {
   private current: OpenFile | null = null;
-  onProgress?: (id: string, received: number, size: number) => void;
+  /** Files whose bytes cannot be told apart, counted down by their ends. */
+  private tangled = 0;
+  private strayReported = false;
+  private closed = false;
+  onProgress?: (id: string | undefined, received: number, size: number, name: string) => void;
+  /** A file lost to something other than the frame being handled. */
+  onLost?: (failure: ReceiveFailure) => void;
 
   // Declared explicitly rather than as a constructor parameter property:
   // these tests run on node:test, which strips types without transforming
@@ -226,71 +294,132 @@ export class ReceiveAssembler {
     this.sink = sink;
   }
 
-  async handleControl(text: string): Promise<ReceiveOutcome> {
-    const frame = decodeControl(text);
-    if (!frame) return { kind: "none" };
-
-    if (frame.t === "file-start") {
-      // A second file-start while one is open means the peer lost track;
-      // drop the partial rather than interleaving two files into one sink.
-      if (this.current?.sinkId) await this.sink.abort(this.current.sinkId);
-      const name = safeFileName(frame.name);
-      const opened = await this.sink.open(name, frame.size);
-      this.current = { id: frame.id, name, size: frame.size, received: 0, sinkId: opened.ok ? opened.id ?? null : null };
-      return opened.ok ? { kind: "none" } : { kind: "declined", id: frame.id, name };
-    }
-
-    if (frame.t === "file-end") {
+  async handleFrame(frame: Frame): Promise<ReceiveOutcome> {
+    if (this.closed) return { kind: "none" };
+    if (frame.type === "file-meta") return this.start(frame);
+    if (frame.type === "file-end") return this.finish(frame.id);
+    if (frame.type === "file-cancel" && this.current?.id === frame.id) {
       const open = this.current;
       this.current = null;
-      if (!open) return { kind: "none" };
-      if (!open.sinkId) return open.id === frame.id ? { kind: "declined", id: open.id, name: open.name } : { kind: "none" };
-      // The peer's frames are network input, not the truth (Strix 2026-12-01,
-      // F50). An end for a different file must not orphan this one's
-      // destination: forgetting it without an abort left the handle open in
-      // the main process, and four of those refused every later transfer.
-      // And a file is "received" only when every declared byte arrived: a
-      // short one is removed and reported, never closed as complete.
-      if (open.id !== frame.id || open.received !== open.size) {
-        await this.sink.abort(open.sinkId);
-        throw new Error(tl("lan-transfer.error.outcomenameWasNotSaved", { outcomeName: open.name }));
-      }
-      const { path } = await this.sink.close(open.sinkId);
-      return { kind: "complete", id: open.id, name: open.name, path };
+      if (open && (await this.drop(open))) throw notSaved(open);
     }
-
-    // error: the sender gave up. Drop whatever is on disk so a partial file
-    // is never left looking like a real one.
-    const open = this.current;
-    this.current = null;
-    if (open?.sinkId) await this.sink.abort(open.sinkId);
     return { kind: "none" };
   }
 
-  async handleBinary(bytes: Uint8Array): Promise<void> {
+  private async start(frame: Extract<Frame, { type: "file-meta" }>): Promise<ReceiveOutcome> {
+    const file: OpenFile = { id: frame.id, name: safeFileName(frame.name), size: frame.size, received: 0, sinkId: null };
+    const before = this.current;
+    this.current = null;
+    if (before && (await this.drop(before))) this.onLost?.(notSaved(before));
+    // The website once announced every chosen file first and streamed them
+    // afterwards, all at once. Nothing then says which file a byte belongs to,
+    // and two of the same size pass every size check with their contents
+    // swapped. So none of them is taken until all of them have ended.
+    if (this.tangled > 0 || (before && !frame.id)) {
+      this.tangled = Math.max(this.tangled, 1) + 1;
+      throw notSaved(file);
+    }
+
+    // Set before the dialog: from here on this file's bytes are expected, and
+    // are dropped until there is somewhere to put them.
+    this.current = file;
+    let opened: { ok: boolean; id?: string };
+    try {
+      opened = await this.sink.open(file.name, file.size);
+    } catch (err) {
+      throw this.failure(file, err);
+    }
+    const sinkId = opened.ok ? opened.id ?? null : null;
+    if (this.closed && sinkId) {
+      // The session ended while the dialog was open. The answer came all the
+      // same, and with it an open file nobody is going to fill.
+      await this.sink.abort(sinkId).catch(() => {});
+      return { kind: "none" };
+    }
+    file.sinkId = sinkId;
+    return sinkId ? { kind: "accepted", id: file.id } : { kind: "declined", id: file.id, name: file.name };
+  }
+
+  private async finish(id: string | undefined): Promise<ReceiveOutcome> {
+    if (this.tangled > 0) {
+      this.tangled--;
+      return { kind: "none" };
+    }
     const open = this.current;
-    if (!open) throw new Error(tl("lan-transfer.error.lanTransferBytesArrivedWhenNoFileIsOpen"));
-    // Declined: the sender was already streaming when the user said no, so
-    // its bytes keep arriving for a moment. Dropping them is the whole
-    // handling - it is not an error on either side.
+    this.current = null;
+    // Nothing open, or a file already reported as declined or failed.
+    if (!open?.sinkId) return { kind: "none" };
+    // The peer's frames are network input, not the truth (Strix 2026-12-01,
+    // F50). An end for a different file must not orphan this one's
+    // destination: forgetting it without an abort left the handle open in
+    // the main process, and four of those refused every later transfer.
+    // And a file is "received" only when every declared byte arrived: a
+    // short one is removed and reported, never closed as complete.
+    if ((id !== undefined && open.id !== id) || open.received !== open.size) {
+      await this.drop(open);
+      throw notSaved(open);
+    }
+    try {
+      const { path } = await this.sink.close(open.sinkId);
+      return { kind: "complete", id: open.id, name: open.name, path };
+    } catch (err) {
+      await this.drop(open);
+      throw this.failure(open, err);
+    }
+  }
+
+  async handleBinary(bytes: Uint8Array): Promise<void> {
+    if (this.closed || this.tangled > 0) return;
+    const open = this.current;
+    if (!open) {
+      // Bytes nobody announced: a peer that speaks some other language. Said
+      // once, not once for each of a few thousand chunks.
+      if (this.strayReported) return;
+      this.strayReported = true;
+      throw new ReceiveFailure(tl("lan-transfer.error.lanTransferBytesArrivedWhenNoFileIsOpen"), undefined);
+    }
+    // Declined or failed: what was already on its way keeps arriving for a
+    // moment. Dropping it is the whole handling.
     if (!open.sinkId) return;
 
     if (open.received + bytes.byteLength > open.size) {
-      const sinkId = open.sinkId;
-      this.current = null;
-      await this.sink.abort(sinkId);
-      throw new Error(tl("lan-transfer.error.lanTransferPeerSentMoreBytesThanDeclared"));
+      await this.drop(open);
+      throw new ReceiveFailure(tl("lan-transfer.error.lanTransferPeerSentMoreBytesThanDeclared"), open.id);
     }
-
-    await this.sink.write(open.sinkId, bytes);
+    try {
+      await this.sink.write(open.sinkId, bytes);
+    } catch (err) {
+      await this.drop(open);
+      throw this.failure(open, err);
+    }
     open.received += bytes.byteLength;
-    this.onProgress?.(open.id, open.received, open.size);
+    this.onProgress?.(open.id, open.received, open.size, open.name);
   }
 
-  /** Drop any in-progress file, e.g. when the connection goes away. */
-  async reset(): Promise<void> {
+  /** Give the open file up; the rest of its bytes is dropped as it arrives. */
+  async giveUp(): Promise<void> {
+    const open = this.current;
+    if (open && (await this.drop(open))) throw notSaved(open);
+  }
+
+  /** The session is over: drop what is open and take nothing more. */
+  async close(): Promise<void> {
+    this.closed = true;
     const open = this.current;
     this.current = null;
-    if (open?.sinkId) await this.sink.abort(open.sinkId);
+    if (open) await this.drop(open);
+  }
+
+  /** Remove what is on disk so far. False when there was nothing to remove. */
+  private async drop(open: OpenFile): Promise<boolean> {
+    const sinkId = open.sinkId;
+    if (!sinkId) return false;
+    open.sinkId = null;
+    await this.sink.abort(sinkId).catch(() => {});
+    return true;
+  }
+
+  private failure(open: OpenFile, err: unknown): ReceiveFailure {
+    return err instanceof Error ? new ReceiveFailure(err.message, open.id, true) : notSaved(open);
   }
 }

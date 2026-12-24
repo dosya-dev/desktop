@@ -188,4 +188,16 @@ describe("the folder listing by keyboard", () => {
     expect(container!.querySelector('[role="alertdialog"]')).toBeNull();
     expect(active()).toBe(opener("a.txt"));
   });
+
+  it("keeps the keys of a dialog or menu away from the list behind it", async () => {
+    await mount();
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    await key(dialog, "a", { ctrlKey: true });
+    expect(checkbox("a.txt").checked).toBe(false);
+    dialog.remove();
+    opener("a.txt").focus();
+    await key(active(), "a", { ctrlKey: true });
+    expect(checkbox("a.txt").checked).toBe(true);
+  });
 });

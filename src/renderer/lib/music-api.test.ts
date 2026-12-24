@@ -7,7 +7,7 @@ vi.mock("@/lib/api-client", async (orig) => ({
   api: { get: vi.fn(), post: (...a: unknown[]) => post(...a), put: (...a: unknown[]) => put(...a), patch: vi.fn(), delete: vi.fn() },
 }));
 
-const { addItems, reorderItems, isMusicNotEnabled, StaleOrderError, ListFullError } = await import("./music-api");
+const { addItems, reorderItems, setMembers, isMusicNotEnabled, StaleOrderError, ListFullError } = await import("./music-api");
 const { ApiError } = await import("@/lib/api-client");
 
 beforeEach(() => { post.mockReset(); put.mockReset(); });
@@ -31,6 +31,21 @@ describe("music-api", () => {
     post.mockRejectedValue(new ApiError("full", 409, { error: "list_full", max: 5000 }));
     await expect(addItems("ws_1", "l1", ["a"])).rejects.toMatchObject({ name: "ListFullError", max: 5000 });
     expect(ListFullError).toBeDefined();
+  });
+
+  it("setMembers sends the list the edit started from only when it is given, and answers what was stored", async () => {
+    const [can, dee] = [{ principal_type: "user" as const, principal_id: "can", role: "viewer" as const }, { principal_type: "user" as const, principal_id: "dee", role: "editor" as const }];
+    const sent = (i: number) => JSON.parse(JSON.stringify(put.mock.calls[i][1])) as object;
+    put.mockResolvedValueOnce({ ok: true, members: [dee] });
+    expect(await setMembers("ws_1", "l1", [can, dee], [can])).toEqual([dee]);
+    expect(put.mock.calls[0][0]).toBe("/api/music/lists/l1/members");
+    expect(sent(0)).toEqual({ workspace_id: "ws_1", members: [can, dee], base: [can] });
+    put.mockResolvedValue({ ok: true });
+    await setMembers("ws_1", "l1", [can], []);
+    expect(sent(1)).toEqual({ workspace_id: "ws_1", members: [can], base: [] });
+    // An answer that carries no list says nothing about who is on it.
+    expect(await setMembers("ws_1", "l1", [can])).toBeNull();
+    expect("base" in sent(2)).toBe(false);
   });
 
   it("isMusicNotEnabled maps 404 data.error", () => {

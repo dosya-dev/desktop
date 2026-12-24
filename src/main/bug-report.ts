@@ -1,4 +1,5 @@
 import { open, stat } from "node:fs/promises";
+import { dropQueries } from "./renderer-log.ts";
 
 /**
  * The main-process half of a bug report: what the renderer cannot know about
@@ -50,7 +51,8 @@ export async function tailOfFile(path: string, lines: number, maxBytes: number =
       const firstBreak = text.indexOf("\n");
       text = firstBreak === -1 ? "" : text.slice(firstBreak + 1);
     }
-    return tailLines(text, lines);
+    // Older versions logged whole addresses.
+    return dropQueries(tailLines(text, lines));
   } catch {
     return "";
   } finally {

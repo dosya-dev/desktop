@@ -66,8 +66,16 @@ export function sessionCookieHeader(
 
 /** What a response's `Set-Cookie` headers say should happen to the session cookie. */
 export type SessionCookieUpdate =
-  | { action: "store"; name: string; value: string }
+  /** `maxAgeSeconds`: how long the API lets it live, null when it does not say. */
+  | { action: "store"; name: string; value: string; maxAgeSeconds: number | null }
   | { action: "clear"; name: string };
+
+/** The Max-Age of a Set-Cookie header in seconds, or null without a usable one. */
+function maxAgeOf(raw: string): number | null {
+  const attr = raw.split(";").slice(1).map((a) => a.trim()).find((a) => a.toLowerCase().startsWith("max-age="));
+  const age = attr ? Number(attr.slice("max-age=".length)) : NaN;
+  return Number.isFinite(age) ? age : null;
+}
 
 /** Case-insensitive lookup, because header casing is not guaranteed. */
 function setCookieHeaders(headers: Record<string, string[]> | undefined): string[] {
@@ -102,7 +110,10 @@ export function parseSessionCookieHeaders(
       // Keep everything after the first "=" up to the first ";" - the value may
       // itself contain "=" (base64 padding).
       const value = raw.split(";")[0].slice(name.length + 1);
-      updates.push(value ? { action: "store", name, value } : { action: "clear", name });
+      const maxAgeSeconds = maxAgeOf(raw);
+      // A cookie that is over the moment it arrives is one being taken away.
+      const over = !value || (maxAgeSeconds !== null && maxAgeSeconds <= 0);
+      updates.push(over ? { action: "clear", name } : { action: "store", name, value, maxAgeSeconds });
       break;
     }
   }
@@ -125,12 +136,10 @@ export type ChallengeCookieUpdate =
 export function parseChallengeCookieHeader(headers: Record<string, string[]> | undefined): ChallengeCookieUpdate | null {
   for (const raw of setCookieHeaders(headers)) {
     if (!raw.startsWith(`${CHALLENGE_COOKIE}=`)) continue;
-    const [pair, ...attrs] = raw.split(";");
-    const value = pair.slice(CHALLENGE_COOKIE.length + 1);
-    const maxAgeAttr = attrs.map((a) => a.trim()).find((a) => a.toLowerCase().startsWith("max-age="));
-    const maxAge = maxAgeAttr ? Number(maxAgeAttr.slice("max-age=".length)) : null;
-    if (!value || maxAge === 0) return { action: "clear" };
-    return { action: "store", value, maxAgeSeconds: Number.isFinite(maxAge) ? maxAge : null };
+    const value = raw.split(";")[0].slice(CHALLENGE_COOKIE.length + 1);
+    const maxAgeSeconds = maxAgeOf(raw);
+    if (!value || maxAgeSeconds === 0) return { action: "clear" };
+    return { action: "store", value, maxAgeSeconds };
   }
   return null;
 }

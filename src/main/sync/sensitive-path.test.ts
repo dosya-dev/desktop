@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sensitiveDownloadPathReason, sensitiveRootReason } from "./sensitive-path.ts";
+import { sensitiveDownloadPathReason, sensitiveRootReason, sensitiveStraddleReason } from "./sensitive-path.ts";
 
 // Bounty report 2026-12-13 (ct_4zjE): the names the report planted in a
 // desktop sync root, all of which used to be written silently.
@@ -123,6 +123,85 @@ test("names reported 2026-12-19/20 are refused", () => {
   for (const p of [".pylintrc", "pylintrc", ".mkshrc", ".yashrc", ".wezterm.lua", ".alacritty.toml", ".claude.json",
     "authorized_keys", "lefthook.yaml", "Jenkinsfile", ".drone.yml", ".hammerspoon/init.lua", ".stack/config.yaml", ".opam/x"]) {
     assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+});
+
+// Project configuration that a coding agent, an editor or a task runner reads
+// from the folder it is opened in, and that can start a command.
+test("refuses project config that starts a command when the folder is opened", () => {
+  for (const p of [
+    "crushrc", ".crushrc", "crush.json", ".crush.json", ".crush/plugins/x.sh",
+    "kilo.json", "app/kilo.jsonc", ".kilo/kilo.jsonc", ".kilocode/mcp.json", "opencode.jsonc", ".continuerc.json",
+    ".cline/hooks/PreToolUse", ".clinerules/hooks/PreToolUse", ".github/hooks/x.json", ".agents/plugins/x/hooks/hooks.json",
+    ".mise/config.toml", "mise.ci.toml", "_vimrc", ".lazy.lua", "CRUSH.JSON", ".KILO\\kilo.jsonc",
+    ".github/mcp.json", ".github/copilot/settings.json", ".gitlab/duo/hooks.json", ".agents/hooks.json",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+  for (const p of [".kilo", ".github/hooks", ".clinerules/hooks"]) {
+    assert.notEqual(sensitiveDownloadPathReason(p, { directory: true }), null, p);
+  }
+  for (const p of [
+    "AGENTS.md", ".goosehints", ".clinerules/style.md", ".agents/skills/x/SKILL.md", ".github/copilot-instructions.md",
+    "mcp.json", "justfile", "Taskfile.yml", "Makefile", "crush/readme.md", "kilo/readme.md", "mise/readme.md", "mise.md",
+  ]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});
+
+// Obsidian and Logseq run the plugins of a vault when it opens. Its themes,
+// snippets and other settings do not run code and are what people sync it for.
+test("refuses the plugins of a notes vault and leaves its other settings alone", () => {
+  for (const p of [
+    ".obsidian/plugins/x/main.js", ".obsidian/plugins/x/manifest.json", ".obsidian/community-plugins.json",
+    "Notes/.obsidian/community-plugins.json", ".OBSIDIAN/Community-Plugins.json", ".obsidian\\plugins\\x\\main.js",
+    ".logseq/plugins/x/index.js", ".logseq/config/plugins.edn",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+  for (const p of [".obsidian/plugins", ".obsidian/plugins/x", ".logseq/plugins"]) {
+    assert.notEqual(sensitiveDownloadPathReason(p, { directory: true }), null, p);
+  }
+  for (const p of [
+    ".obsidian/app.json", ".obsidian/workspace.json", ".obsidian/core-plugins.json", ".obsidian/themes/Minimal/theme.css",
+    ".obsidian/snippets/x.css", "community-plugins.json", "plugins/x/main.js", ".logseq/config/config.edn", "logseq/config.edn",
+  ]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+  for (const p of [".obsidian", ".obsidian/themes", ".logseq"]) {
+    assert.equal(sensitiveDownloadPathReason(p, { directory: true }), null, p);
+  }
+});
+
+// Obsidian lets people pick another settings folder, often one per device, and
+// a Logseq graph can bring a script of its own.
+test("refuses the plugins of a renamed settings folder and the script of a graph, and nothing beside them", () => {
+  for (const p of [
+    ".obsidian-mobile/plugins/x/main.js", "Notes/.obsidian_phone/plugins/x/data.json", ".Obsidian.work/community-plugins.json",
+    "logseq/custom.js", "Graph/Logseq/Custom.js",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+  assert.notEqual(sensitiveStraddleReason("/home/me/Vault/.obsidian-mobile", "plugins/x/main.js"), null);
+  assert.notEqual(sensitiveDownloadPathReason(".obsidian-mobile/plugins", { directory: true }), null);
+  for (const p of [
+    ".obsidian-mobile/app.json", ".obsidian-mobile/themes/Minimal/theme.css", ".obsidian.vimrc", "obsidian-mobile/plugins/x/main.js",
+    "logseq/config.edn", "logseq/custom.css", "src/logseq/index.js", "src/logseq/client/custom.js", "src/custom.js",
+  ]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});
+
+// The documents folder has a local name on a Windows that is not English, and
+// OneDrive keeps it under that name.
+test("knows the PowerShell folder of a translated Windows, and leaves a project called powershell alone", () => {
+  for (const documents of ["Documents", "Dokumente", "OneDrive\\Belgeler", "OneDrive - Firma GmbH\\Dokumente", "OneDrive\\Документы"]) {
+    const root = `C:\\Users\\me\\${documents}\\PowerShell`;
+    assert.notEqual(sensitiveStraddleReason(root, "Modules/x/x.psm1"), null, root);
+    assert.equal(sensitiveStraddleReason(root, "readme.md"), null, root);
+  }
+  for (const root of ["C:\\Users\\me\\source\\powershell", "C:\\Users\\me\\OneDrive\\Projekte\\powershell", "/Users/me/code/powershell"]) {
+    assert.equal(sensitiveStraddleReason(root, "Modules/x/x.psm1"), null, root);
   }
 });
 

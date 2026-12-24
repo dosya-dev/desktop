@@ -46,3 +46,31 @@ export function directConcurrencyFor(base: number, chunkMaxBytes: number, ceilin
   const c = ceiling !== undefined && Number.isFinite(ceiling) && ceiling >= 1 ? Math.floor(ceiling) : Infinity;
   return Math.max(std, Math.min(tiny, c * 2));
 }
+
+/**
+ * Parts of one large file on the line at once (remote-client.ts). A single
+ * stream over a long distance spends its time waiting; four together do not.
+ * Each holds a 64 KB read buffer, never the part itself.
+ */
+export const PARTS_PER_FILE = 4;
+
+/**
+ * After a try that failed, a file sends one part at a time until this many in
+ * a row have arrived (remote-client.ts). Four that share a slow line are each
+ * on it four times as long, so a line that drops every few minutes would never
+ * let a large file through.
+ */
+export const STEADY_AFTER_PARTS = 16;
+
+/**
+ * Parts on the line at once, over all large files together. Large files fill
+ * the line with few streams and more only add bufferbloat, so the total stays
+ * at the user's number of transfers, as when every file was one stream. Only a
+ * number below four is raised, so that a file alone can use its four parts:
+ * the default setting (3) goes from 3 streams to 4, the highest (6) stays at 6.
+ * A setting of 1, or a budget that is down to one transfer, gets two.
+ */
+export function partConcurrencyFor(base: number): number {
+  const b = Number.isFinite(base) && base >= 1 ? Math.floor(base) : 1;
+  return Math.max(b, Math.min(PARTS_PER_FILE, b * 2));
+}

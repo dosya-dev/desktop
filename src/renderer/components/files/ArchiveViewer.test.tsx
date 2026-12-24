@@ -96,12 +96,17 @@ const batchAnswer = (body: Record<string, unknown>) => ({
   })),
 });
 
-async function render(file: ViewerFile) {
+/** The file viewer names the version it shows, the newest one like any other. */
+async function render(file: ViewerFile, version = file.current_version) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  await rerender(file, version);
+}
+/** The same viewer, asked to show another version (the viewer's own version switcher). */
+async function rerender(file: ViewerFile, version = file.current_version) {
   await act(async () => {
-    root!.render(createElement(ArchiveViewer, { file, onDownload: () => {}, workspaceId: "ws_1" }));
+    root!.render(createElement(ArchiveViewer, { file, version, onDownload: () => {}, workspaceId: "ws_1" }));
     await flush();
   });
 }
@@ -194,8 +199,66 @@ describe("ArchiveViewer", () => {
     await click('[data-testid="archive-save-entry"]');
     expect(container!.textContent).toContain("Save to folder");
     await pickDest();
-    expect(posts).toEqual([{ path: "/api/files/f1/archive/save", body: { i: 7, folder_id: "fld_dest", name: "README.md" } }]);
+    expect(posts).toEqual([{ path: "/api/files/f1/archive/save?version=1", body: { i: 7, folder_id: "fld_dest", name: "README.md" } }]);
     expect(toastFns.success).toHaveBeenCalledWith("Saved to dosya", expect.objectContaining({ description: "README (2).md" }));
+  });
+
+  it("saves the entry from the older version on show, not from the newest one", async () => {
+    // The index names the version. A save that does not hands the server an
+    // entry number from one archive and lets it read that number out of another.
+    const posts = wire(INDEX, () => ({ ok: true, file_id: "file_9", name: "README.md", size_bytes: 30 }));
+    await render(zipFile({ current_version: 3 }), 2);
+    expect(get.mock.calls[0]![0]).toBe("/api/files/f1/archive?version=2");
+    await click('[data-testid="archive-entry-7"]');
+    await click('[data-testid="archive-save-entry"]');
+    await pickDest();
+    expect(posts).toEqual([
+      { path: "/api/files/f1/archive/save?version=2", body: { i: 7, folder_id: "fld_dest", name: "README.md" } },
+    ]);
+  });
+
+  it("saves a folder, and the whole archive, from the older version on show", async () => {
+    const posts = wire(INDEX, (path, body) =>
+      path === "/api/folders/batch" ? batchAnswer(body) : { ok: true, file_id: "file_x", name: "x", size_bytes: 1 });
+    await render(zipFile({ current_version: 3 }), 2);
+    await click('[data-testid="archive-save-dir-assets"]');
+    await pickDest();
+    await click('[data-testid="archive-save-all"]');
+    await pickDest();
+    const saves = posts.filter((p) => p.path.includes("/archive/save"));
+    expect(saves.map((p) => p.body.i)).toEqual([4, 4, 7]);
+    expect(saves.map((p) => p.path)).toEqual(Array(3).fill("/api/files/f1/archive/save?version=2"));
+  });
+
+  it("keeps the version an entry was picked in when another one is shown before a destination is chosen", async () => {
+    // The viewer's own Up and Down keys can switch version under the picker.
+    const posts = wire(INDEX, () => ({ ok: true, file_id: "file_9", name: "README.md", size_bytes: 30 }));
+    const file = zipFile({ current_version: 3 });
+    await render(file, 2);
+    await click('[data-testid="archive-entry-7"]');
+    await click('[data-testid="archive-save-entry"]');
+    await rerender(file);
+    await pickDest();
+    expect(posts.map((p) => p.path)).toEqual(["/api/files/f1/archive/save?version=2"]);
+  });
+
+  it("finishes a folder save from the version it started in", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const posts = wire(INDEX, async (path, body) => {
+      if (path === "/api/folders/batch") return batchAnswer(body);
+      await gate;
+      return { ok: true, file_id: "file_x", name: "x", size_bytes: 1 };
+    });
+    const file = zipFile({ current_version: 3 });
+    await render(file, 2);
+    await click('[data-testid="archive-save-all"]');
+    await pickDest();
+    await rerender(file, 1);
+    await act(async () => { release(); await flush(80); });
+    const saves = posts.filter((p) => p.path.includes("/archive/save"));
+    expect(saves).toHaveLength(2);
+    expect(new Set(saves.map((p) => p.path))).toEqual(new Set(["/api/files/f1/archive/save?version=2"]));
   });
 
   it("saves a folder: creates it through /api/folders/batch, then its files, with a progress toast", async () => {
@@ -208,7 +271,7 @@ describe("ArchiveViewer", () => {
       path: "/api/folders/batch",
       body: { workspace_id: "ws_1", folders: [{ name: "assets", parent_id: "fld_dest" }] },
     });
-    expect(posts[1]).toEqual({ path: "/api/files/f1/archive/save", body: { i: 4, folder_id: "fld_assets", name: "hero.png" } });
+    expect(posts[1]).toEqual({ path: "/api/files/f1/archive/save?version=1", body: { i: 4, folder_id: "fld_assets", name: "hero.png" } });
     expect(toastFns.loading).toHaveBeenCalled();
     expect(toastFns.success).toHaveBeenCalledWith("Saved 1 file", expect.anything());
   });
@@ -220,7 +283,7 @@ describe("ArchiveViewer", () => {
     await click('[data-testid="archive-save-all"]');
     await pickDest();
     expect((posts[0]!.body.folders as { name: string }[])[0]!.name).toBe("bundle");
-    expect(posts.filter((p) => p.path.endsWith("/archive/save"))).toHaveLength(2);
+    expect(posts.filter((p) => p.path.endsWith("/archive/save?version=1"))).toHaveLength(2);
     expect(toastFns.success).toHaveBeenCalledWith("Saved 2 files, 1 skipped", expect.anything());
   });
 

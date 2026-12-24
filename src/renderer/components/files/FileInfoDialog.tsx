@@ -39,8 +39,11 @@ export function FileInfoDialog({ target, location, onClose }: {
   if (!target) return null;
   return (
     <Modal onClose={onClose}>
-      {target.type === "file" && <FileInfo file={target.item} location={location} />}
-      {target.type === "folder" && <FolderInfo folder={target.item} location={location} />}
+      {/* The whole name and path are shown: with long ones they scroll here. */}
+      <div className="max-h-[75vh] overflow-y-auto">
+        {target.type === "file" && <FileInfo file={target.item} location={location} />}
+        {target.type === "folder" && <FolderInfo folder={target.item} location={location} />}
+      </div>
       <div className="mt-5 flex justify-end">
         <button onClick={onClose} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>
           {t("common.close")}

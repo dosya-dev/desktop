@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { copyFile, link, lstat, mkdir, realpath, rename, stat, unlink, utimes } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, open, realpath, rename, stat, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { hasProtectedSegment, SYNC_TRASH_DIR, windowsUnsafePath } from "./ignore-rules";
 import { isPathWithinRoot } from "./paths";
@@ -32,6 +32,22 @@ export class SensitiveSyncPathError extends UnsafeSyncPathError {
     this.message = `"${relPath}" was not written from the server because ${reason}. `
       + `Sync does not write files that can run code or change settings on this computer `
       + `unless the sync folder allows them (Sync > Issues > Allow these files).`;
+  }
+}
+
+/**
+ * The disk has no room for this name, or for the whole path. A subclass for the
+ * same reason as above: it is a refusal of this one path, and only another name
+ * on the server helps.
+ */
+export class NameTooLongError extends UnsafeSyncPathError {
+  constructor(relPath: string, name: string) {
+    super(relPath, "name too long");
+    this.name = "NameTooLongError";
+    // No disk minds a name of up to 255 bytes, so there it is the path.
+    this.message = Buffer.byteLength(name) > 255
+      ? `The name "${name}" is too long for this computer's disk. Rename it on the web to sync it.`
+      : `The path to "${name}" is too long for this computer's disk. Give the folders above it shorter names on the web to sync it.`;
   }
 }
 
@@ -112,6 +128,7 @@ async function walkWithoutLinks(
     try {
       entry = await lstat(current);
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") throw new NameTooLongError(relPath, segments[i]);
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw new UnsafeSyncPathError(relPath, `cannot inspect "${segments[i]}"`);
       }
@@ -169,8 +186,9 @@ export async function occupiedByOtherFile(from: string, to: string): Promise<boo
  * Move `from` to `to` without ever replacing a file at `to`. fs.rename
  * replaces silently, so a file created at the destination after the
  * occupancy check (the window between check and rename) was lost. A hard
- * link fails with EEXIST instead; where links are unsupported (FAT, exFAT,
- * some network shares) or cross devices, an exclusive copy does the same.
+ * link fails with EEXIST instead. Where links are unsupported (FAT, exFAT,
+ * some network shares) an empty file made exclusively holds the name, and
+ * the rename replaces that one; across devices an exclusive copy does it.
  * Only a case-only rename of this same file (one inode on a case-folding
  * filesystem) uses rename, since link and copy would see it as occupied.
  * Throws an error with code "EEXIST" when the destination is taken.
@@ -190,8 +208,15 @@ export async function moveNoReplace(from: string, to: string): Promise<void> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EEXIST") throw error;
-    // No hard links here: copy, refusing to overwrite, then keep the times.
     const source = await stat(from);
+    await (await open(to, "wx")).close();
+    try {
+      await rename(from, to);
+      return;
+    } catch {
+      await unlink(to).catch(() => {});
+    }
+    // Another device: copy, refusing to overwrite, then keep the times.
     await copyFile(from, to, fsConstants.COPYFILE_EXCL);
     await utimes(to, source.atime, source.mtime).catch(() => {});
   }

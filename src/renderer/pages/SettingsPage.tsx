@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useId } from "react";
-import { ErrorState } from "@/components/ErrorState";
+import { ErrorState, errorReason } from "@/components/ErrorState";
 import { useDialog } from "@/lib/use-dialog";
 import { useLocation } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -48,25 +48,79 @@ interface SettingsResponse {
     icon_image_url: string | null;
   };
   settings: {
-    max_file_size_gb: number;
-    max_total_storage_gb: number;
-    max_storage_per_member_gb: number;
+    /** null: no limit. */
+    max_file_size_gb: number | null;
+    max_total_storage_gb: number | null;
+    max_storage_per_member_gb: number | null;
     max_concurrent_uploads: number;
     allowed_extensions: string | null;
     blocked_extensions: string | null;
-    require_2fa: number;
+    /** Missing for a role that may not open the settings: the server keeps it back. */
+    require_2fa?: number;
     disable_share_links: number;
     force_share_password: number;
     share_max_expiry_days: number | null;
   } | null;
 }
 
+/**
+ * What the forms hold. A limit is the text of its field, and "" is "no limit":
+ * no number stands for it, because 0 is a value old workspaces really have.
+ */
+interface FormValues {
+  name: string;
+  icon_color: string;
+  max_file_size_gb: string;
+  max_total_storage_gb: string;
+  max_storage_per_member_gb: string;
+  max_concurrent_uploads: string;
+  require_2fa: boolean;
+  disable_share_links: boolean;
+  force_share_password: boolean;
+}
+type Edits = Partial<FormValues>;
+
+const GENERAL_FIELDS = ["name", "icon_color"] as const;
+const LIMIT_FIELDS = ["max_file_size_gb", "max_total_storage_gb", "max_storage_per_member_gb", "max_concurrent_uploads"] as const;
+const SECURITY_FIELDS = ["require_2fa", "disable_share_links", "force_share_password"] as const;
+
+/** The server's answer as the forms show it. */
+function savedValues({ workspace, settings: s }: SettingsResponse): FormValues {
+  const limit = (v: number | null | undefined) => (v == null ? "" : String(v));
+  return {
+    name: workspace.name,
+    icon_color: workspace.icon_color,
+    max_file_size_gb: limit(s?.max_file_size_gb),
+    max_total_storage_gb: limit(s?.max_total_storage_gb),
+    max_storage_per_member_gb: limit(s?.max_storage_per_member_gb),
+    max_concurrent_uploads: limit(s?.max_concurrent_uploads),
+    require_2fa: !!s?.require_2fa,
+    disable_share_links: !!s?.disable_share_links,
+    force_share_password: !!s?.force_share_password,
+  };
+}
+
+/** The edits without those that `gone` has with the same value. */
+function without(edits: Edits, gone: Edits): Edits {
+  return Object.fromEntries(Object.entries(edits).filter(([f, v]) => gone[f as keyof FormValues] !== v));
+}
+
+/** Changed fields as the server takes them: a switch is 0 or 1, an empty limit is null. */
+function toBody(edits: Edits): Record<string, string | number | null> {
+  const isLimit = (f: string) => (LIMIT_FIELDS as readonly string[]).includes(f);
+  return Object.fromEntries(Object.entries(edits).map(([f, v]) => [
+    f,
+    typeof v === "boolean" ? Number(v) : isLimit(f) ? (v.trim() === "" ? null : Number(v)) : v,
+  ]));
+}
+
 type Tab = "general" | "limits" | "security" | "ai-search" | "roles" | "danger";
 
 /**
  * What PUT /api/workspaces/:id/settings demands for the Hard limits form, per
- * field (its fieldPermMap). The form sends all four, so the server wants all
- * four; a caller holding none of them is told so here instead of by the 403.
+ * field (its fieldPermMap). Only changed limits are sent, so one of these is
+ * enough to save that one; a caller holding none is told so here instead of by
+ * the 403.
  */
 const LIMIT_PERMISSIONS = [
   "change_max_file_size",
@@ -89,11 +143,14 @@ const TABS: { id: Tab; label: MessageKey; icon: React.ReactNode }[] = [
 ];
 
 
+/**
+ * The switcher in the sidebar changes the workspace and leaves this page open.
+ * Everything on it belongs to one workspace, so the key starts it afresh for
+ * the next one: nothing typed, picked or still being saved can reach another
+ * workspace. Only the open tab carries over.
+ */
 export function SettingsPage() {
-  const fid = useId();
-  const t = useT();
   const { active } = useWorkspace();
-  const queryClient = useQueryClient();
   // `?tab=<id>` lands the user on a section.
   const location = useLocation();
   const requestedTab = new URLSearchParams(location.search).get("tab");
@@ -101,6 +158,14 @@ export function SettingsPage() {
   // not here.
   const [tab, setTab] = useState<Tab>(() => (isTab(requestedTab) ? requestedTab : "general"));
   useEffect(() => { if (isTab(requestedTab)) setTab(requestedTab); }, [requestedTab]);
+
+  return <WorkspaceSettings key={active?.id ?? "none"} workspaceId={active?.id} tab={tab} onTab={setTab} />;
+}
+
+function WorkspaceSettings({ workspaceId, tab, onTab }: { workspaceId: string | undefined; tab: Tab; onTab: (tab: Tab) => void }) {
+  const fid = useId();
+  const t = useT();
+  const queryClient = useQueryClient();
   const { can } = usePermissions();
   const canSaveLimits = LIMIT_PERMISSIONS.some((p) => can(p));
   // The security toggles are all manage_settings fields on the server.
@@ -113,93 +178,90 @@ export function SettingsPage() {
   // page rendered with blank fields, and the icon uploader's `hasImage` was
   // permanently false, which is why a successful icon upload still showed the
   // initials instead of the new image.
+  const settingsKey = ["settings", workspaceId];
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ["settings", active?.id],
-    queryFn: () => api.get<SettingsResponse>(`/api/workspaces/${active?.id}`),
-    enabled: !!active,
+    queryKey: settingsKey,
+    queryFn: () => api.get<SettingsResponse>(`/api/workspaces/${workspaceId}`),
+    enabled: !!workspaceId,
+    // Rules somebody is about to change: the cached copy may paint first, but
+    // every visit asks what the server has now.
+    staleTime: 0,
+    // Offline this fails and shows the error state, instead of waiting for the
+    // connection with neither a form nor a reason on screen. It recovers by
+    // itself once the connection is back.
+    networkMode: "always",
+    refetchOnReconnect: true,
   });
   // The workspace's own settings did not load: the forms that edit them are
   // withheld (blank fields would invite saving blanks over real values). The
   // device-side and link-out tabs do not read them and stay usable.
   const formBlocked = isError && !data;
 
-  // Local form state
-  const [wsName, setWsName] = useState("");
-  const [wsColor, setWsColor] = useState("");
-  const [maxFileSize, setMaxFileSize] = useState(0);
-  const [maxStorage, setMaxStorage] = useState(0);
-  const [maxPerMember, setMaxPerMember] = useState(0);
-  const [maxConcurrent, setMaxConcurrent] = useState(0);
-  const [require2fa, setRequire2fa] = useState(false);
-  const [disableShares, setDisableShares] = useState(false);
-  const [forceSharePassword, setForceSharePassword] = useState(false);
-
-  // Populate form when data loads
   const workspace = data?.workspace;
-  const settings = data?.settings;
 
-  if (workspace && !wsName) {
-    setWsName(workspace.name);
-    setWsColor(workspace.icon_color);
-  }
-  if (settings && maxFileSize === 0) {
-    setMaxFileSize(settings.max_file_size_gb);
-    setMaxStorage(settings.max_total_storage_gb);
-    setMaxPerMember(settings.max_storage_per_member_gb);
-    setMaxConcurrent(settings.max_concurrent_uploads);
-    setRequire2fa(!!settings.require_2fa);
-    setDisableShares(!!settings.disable_share_links);
-    setForceSharePassword(!!settings.force_share_password);
-  }
+  // Only what the person changed is kept, on top of the server's values. Those
+  // can change underneath at any time and show at once, and a save never sends
+  // a field that was merely on screen.
+  const saved = data?.workspace ? savedValues(data) : null;
+  const [edits, setEdits] = useState<Edits>({});
+  const values = saved && { ...saved, ...edits };
 
-  const saveGeneralMut = useMutation({
-    mutationFn: () =>
-      api.put(`/api/workspaces/${active!.id}`, {
-        name: wsName,
-        icon_color: wsColor,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings"] });
-      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-      toast.success(t("settings.label.workspaceUpdated"));
+  // The three saves follow the same rules.
+  const saveOptions = (part: "workspace" | "settings", done: MessageKey, failed: MessageKey) => ({
+    // Offline, a save fails at once and says so. Held back (the default) it
+    // would run by itself once the connection returns, and change a workspace
+    // rule at a moment nobody chose.
+    networkMode: "always" as const,
+    mutationFn: async (sent: Edits) => {
+      // Nothing changed: nothing to write, and the server refuses an empty
+      // body. The refetch below still brings what it has now.
+      if (Object.keys(sent).length === 0) return;
+      await api.put(`/api/workspaces/${workspaceId}${part === "settings" ? "/settings" : ""}`, toBody(sent));
     },
-    onError: (err) => {
-      toast.error(err instanceof ApiError ? autoDir(err.message) : t("settings.error.failedToSave"));
+    onSuccess: (_res: void, sent: Edits) => {
+      // What was accepted is the server's value from here on, so the fields do
+      // not fall back to the old one until the refetch answers. What was
+      // changed again while the save ran stays, as unsaved.
+      queryClient.setQueryData<SettingsResponse>(settingsKey, (d) => d && { ...d, [part]: { ...d[part], ...toBody(sent) } });
+      setEdits((now) => without(now, sent));
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      if (part === "workspace") queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      toast.success(t(done));
+    },
+    onError: (err: Error) => {
+      toast.error(err instanceof ApiError ? autoDir(err.message) : t(failed));
+      // No clear refusal: the server may have stored it before the answer got
+      // lost, and a rule must not look on from the values read before.
+      if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+        void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      }
     },
   });
+  const saveGeneralMut = useMutation(saveOptions("workspace", "settings.label.workspaceUpdated", "settings.error.failedToSave"));
+  const saveLimitsMut = useMutation(saveOptions("settings", "settings.label.limitsUpdated", "settings.error.failedToSaveLimits"));
+  const saveSecurityMut = useMutation(saveOptions("settings", "settings.label.securitySettingsUpdated", "settings.error.failedToSaveSecuritySettings"));
 
-  const saveLimitsMut = useMutation({
-    mutationFn: () =>
-      api.put(`/api/workspaces/${active!.id}/settings`, {
-        max_file_size_gb: maxFileSize,
-        max_total_storage_gb: maxStorage,
-        max_storage_per_member_gb: maxPerMember,
-        max_concurrent_uploads: maxConcurrent,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings"] });
-      toast.success(t("settings.label.limitsUpdated"));
-    },
-    onError: (err) => {
-      toast.error(err instanceof ApiError ? autoDir(err.message) : t("settings.error.failedToSaveLimits"));
-    },
-  });
+  // An edit that equals the server's value is no change any more, and must not
+  // hide or overwrite a newer one. Not while a save runs: it may be about to
+  // store the very value this edit takes back.
+  const saving = saveGeneralMut.isPending || saveLimitsMut.isPending || saveSecurityMut.isPending;
+  const unsaved = without(edits, saved ?? {});
+  if (!saving && Object.keys(unsaved).length < Object.keys(edits).length) setEdits(unsaved);
 
-  const saveSecurityMut = useMutation({
-    mutationFn: () =>
-      api.put(`/api/workspaces/${active!.id}/settings`, {
-        require_2fa: require2fa ? 1 : 0,
-        disable_share_links: disableShares ? 1 : 0,
-        force_share_password: forceSharePassword ? 1 : 0,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings"] });
-      toast.success(t("settings.label.securitySettingsUpdated"));
-    },
-    onError: (err) => {
-      toast.error(err instanceof ApiError ? autoDir(err.message) : t("settings.error.failedToSaveSecuritySettings"));
-    },
-  });
+  const edit = <F extends keyof FormValues>(field: F) => (value: FormValues[F]) =>
+    setEdits((now) => ({ ...now, [field]: value }));
+  /** The unsaved fields of one form. */
+  const changed = (fields: readonly (keyof FormValues)[]): Edits =>
+    Object.fromEntries(Object.entries(unsaved).filter(([f]) => (fields as readonly string[]).includes(f)));
+
+  const limitsRef = useRef<HTMLDivElement>(null);
+  const saveLimits = () => {
+    // "5e" in a number field reads as empty, and empty is saved as "no limit":
+    // the browser points at the field and says what is wrong instead.
+    const unreadable = [...(limitsRef.current?.querySelectorAll("input") ?? [])].find((i) => i.validity.badInput);
+    if (unreadable) unreadable.reportValidity();
+    else saveLimitsMut.mutate(changed(LIMIT_FIELDS));
+  };
 
   if (isLoading) {
     return (
@@ -226,7 +288,7 @@ export function SettingsPage() {
         {tabs.map((tb) => (
           <button
             key={tb.id}
-            onClick={() => setTab(tb.id)}
+            onClick={() => onTab(tb.id)}
             className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
               tab === tb.id
                 ? "bg-[var(--color-primary)]/10 font-medium text-[var(--color-primary-text)]"
@@ -244,15 +306,15 @@ export function SettingsPage() {
         {formBlocked && (tab === "general" || tab === "limits" || tab === "security") && (
           <ErrorState testId="settings-error" error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
         )}
-        {tab === "general" && !formBlocked && (
+        {tab === "general" && workspace && values && (
           <Section title={t("settings.tooltip.workspaceInfo")}>
             <div className="space-y-5">
               {/* Workspace icon/photo */}
               <WorkspaceIconUpload
-                workspaceId={active?.id ?? ""}
-                currentColor={wsColor}
-                currentInitials={workspace?.icon_initials ?? "?"}
-                hasImage={!!workspace?.icon_image_url}
+                workspaceId={workspace.id}
+                currentColor={values.icon_color}
+                currentInitials={workspace.icon_initials}
+                hasImage={!!workspace.icon_image_url}
               />
 
               <div>
@@ -260,8 +322,8 @@ export function SettingsPage() {
                 <input
                   id={`${fid}-name`}
                   type="text"
-                  value={wsName}
-                  onChange={(e) => setWsName(e.target.value)}
+                  value={values.name}
+                  onChange={(e) => edit("name")(e.target.value)}
                   className="w-full max-w-sm rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]"
                   style={{ borderColor: "var(--color-border)" }}
                 />
@@ -269,10 +331,10 @@ export function SettingsPage() {
               <div>
                 <label className="mb-2 block text-sm font-medium">{t("settings.label.iconColor")}</label>
                 <p className="mb-2 text-xs text-[var(--color-text-muted)]">{t("settings.label.usedWhenNoCustomPhotoIsSet")}</p>
-                <SwatchPicker value={wsColor} onChange={setWsColor} label={t("common.label.workspaceColour")} />
+                <SwatchPicker value={values.icon_color} onChange={edit("icon_color")} label={t("common.label.workspaceColour")} />
               </div>
               <button
-                onClick={() => saveGeneralMut.mutate()}
+                onClick={() => saveGeneralMut.mutate(changed(GENERAL_FIELDS))}
                 disabled={saveGeneralMut.isPending}
                 className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)]"
                 style={{ background: "var(--color-primary)" }}
@@ -291,34 +353,35 @@ export function SettingsPage() {
           </div>
         )}
 
-        {tab === "limits" && !formBlocked && (
+        {tab === "limits" && values && (
           <Section title={t("settings.label.hardLimits")}>
-            <div className="space-y-4 max-w-sm">
-              <p className="text-xs text-[var(--color-text-muted)]">
-                {t("settings.description.setAnyLimitTo0ToLeaveItUnlimited")}
-              </p>
+            <div ref={limitsRef} className="space-y-4 max-w-sm">
               <NumberInput
                 label={t("settings.label.maxUploadFileSizeGB")}
-                value={maxFileSize}
-                onChange={setMaxFileSize}
+                value={values.max_file_size_gb}
+                onChange={edit("max_file_size_gb")}
+                placeholder={t("file-requests.placeholder.unlimited")}
               />
               <NumberInput
                 label={t("settings.label.totalWorkspaceStorageCapGB")}
-                value={maxStorage}
-                onChange={setMaxStorage}
+                value={values.max_total_storage_gb}
+                onChange={edit("max_total_storage_gb")}
+                placeholder={t("file-requests.placeholder.unlimited")}
               />
               <NumberInput
                 label={t("settings.label.storagePerMemberGB")}
-                value={maxPerMember}
-                onChange={setMaxPerMember}
+                value={values.max_storage_per_member_gb}
+                onChange={edit("max_storage_per_member_gb")}
+                placeholder={t("file-requests.placeholder.unlimited")}
               />
+              {/* No "unlimited" here: the server always wants a number for it. */}
               <NumberInput
                 label={t("settings.label.maxSimultaneousUploadsPerMember")}
-                value={maxConcurrent}
-                onChange={setMaxConcurrent}
+                value={values.max_concurrent_uploads}
+                onChange={edit("max_concurrent_uploads")}
               />
               <button
-                onClick={() => saveLimitsMut.mutate()}
+                onClick={saveLimits}
                 disabled={saveLimitsMut.isPending || !canSaveLimits}
                 className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50"
                 style={{ background: "var(--color-primary)" }}
@@ -335,29 +398,32 @@ export function SettingsPage() {
           </Section>
         )}
 
-        {tab === "security" && !formBlocked && (
+        {tab === "security" && values && (
           <Section title={t("settings.label.security")}>
             <div className="space-y-4 max-w-sm">
-              <Toggle
-                label={t("settings.label.require2FAForAllMembers")}
-                description={t("settings.description.membersMustEnableTwoFactorAuthentication")}
-                checked={require2fa}
-                onChange={setRequire2fa}
-              />
+              {/* Kept back from this role: no switch, rather than one that says "off". */}
+              {data?.settings?.require_2fa !== undefined && (
+                <Toggle
+                  label={t("settings.label.require2FAForAllMembers")}
+                  description={t("settings.description.membersMustEnableTwoFactorAuthentication")}
+                  checked={values.require_2fa}
+                  onChange={edit("require_2fa")}
+                />
+              )}
               <Toggle
                 label={t("settings.label.disableShareLinks")}
                 description={t("settings.label.preventMembersFromCreatingPublicShareLinks")}
-                checked={disableShares}
-                onChange={setDisableShares}
+                checked={values.disable_share_links}
+                onChange={edit("disable_share_links")}
               />
               <Toggle
                 label={t("settings.label.forcePasswordOnShareLinks")}
                 description={t("settings.description.allShareLinksMustBePasswordProtected")}
-                checked={forceSharePassword}
-                onChange={setForceSharePassword}
+                checked={values.force_share_password}
+                onChange={edit("force_share_password")}
               />
               <button
-                onClick={() => saveSecurityMut.mutate()}
+                onClick={() => saveSecurityMut.mutate(changed(SECURITY_FIELDS))}
                 disabled={saveSecurityMut.isPending || !canSaveSecurity}
                 className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50"
                 style={{ background: "var(--color-primary)" }}
@@ -374,9 +440,9 @@ export function SettingsPage() {
           </Section>
         )}
 
-        {tab === "ai-search" && active && (
+        {tab === "ai-search" && workspaceId && (
           <Section title={t("settings.label.aiSearch")}>
-            <AiSearchSection wsId={active.id} />
+            <AiSearchSection wsId={workspaceId} />
           </Section>
         )}
 
@@ -401,7 +467,7 @@ export function SettingsPage() {
 
         {tab === "danger" && (
           <Section title={t("profile.heading.dangerZone")}>
-            <DangerZone workspaceId={active?.id ?? ""} workspaceName={workspace?.name ?? ""} />
+            <DangerZone workspaceId={workspaceId ?? ""} workspaceName={workspace?.name ?? ""} />
           </Section>
         )}
       </div>
@@ -655,14 +721,17 @@ function Section({
   );
 }
 
+/** Hands on the text as typed: turned into a number here, an emptied field became a 0. */
 function NumberInput({
   label,
   value,
   onChange,
+  placeholder,
 }: {
   label: string;
-  value: number;
-  onChange: (v: number) => void;
+  value: string;
+  onChange: (text: string) => void;
+  placeholder?: string;
 }) {
   const fid = useId();
   return (
@@ -672,8 +741,9 @@ function NumberInput({
         id={`${fid}-input`}
         type="number"
         value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        min={0}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        min={1}
         className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]"
         style={{ borderColor: "var(--color-border)" }}
       />
@@ -747,6 +817,7 @@ function WorkspaceIconUpload({
   }, []);
 
   const uploadMut = useMutation({
+    networkMode: "always",
     mutationFn: (file: File) => {
       const fd = new FormData();
       fd.append("icon", file);
@@ -762,6 +833,7 @@ function WorkspaceIconUpload({
   });
 
   const deleteMut = useMutation({
+    networkMode: "always",
     mutationFn: () => api.delete(`/api/workspaces/${workspaceId}/icon`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
@@ -769,6 +841,7 @@ function WorkspaceIconUpload({
       bumpIcon();
       toast.success(t("settings.label.iconRemoved"));
     },
+    onError: (e) => toast.error(t("common.error.deleteFailed"), { description: autoDir(errorReason(e)) }),
   });
 
   return (
@@ -821,6 +894,7 @@ function WorkspaceIconUpload({
           {hasImage && (
             <button
               onClick={() => deleteMut.mutate()}
+              disabled={deleteMut.isPending}
               className="mt-1 flex items-center gap-1.5 text-xs text-[var(--color-danger)] hover:underline"
             >
               <Trash2 size={12} />

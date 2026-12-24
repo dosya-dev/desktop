@@ -18,6 +18,7 @@ vi.mock("@/lib/workspace-context", () => ({
 vi.mock("@/lib/use-permissions", () => ({
   usePermissions: () => ({ permissions: {}, roleId: "role_member", userId: "u", can: () => true }),
 }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("@/lib/use-library", async (orig) => ({
   ...(await orig<object>()),
   useLibrary: (v: unknown) => { lib.views.push(v); return libraryResult(); },
@@ -66,7 +67,7 @@ vi.mock("@/components/files/FileViewer", () => ({
 }));
 vi.mock("@/components/files/ShareModal", () => ({ ShareModal: () => null }));
 vi.mock("@/components/files/FilePreviewImage", () => ({ FilePreviewImage: () => null }));
-vi.mock("@/lib/resource-budget", () => ({ useResourceBudget: () => ({ maxListPages: 5, virtualOverscanRows: 2 }) }));
+vi.mock("@/lib/resource-budget", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/resource-budget")>()), useResourceBudget: () => ({ maxListPages: 5, virtualOverscanRows: 2 }) }));
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: (o: { count: number }) => ({
     getTotalSize: () => o.count * 36,
@@ -359,6 +360,7 @@ describe("AlbumPage Share and Add photos", () => {
     expect(api.put).toHaveBeenCalledWith("/api/albums/al1/members", {
       workspace_id: "ws_1",
       members: [{ principal_type: "workspace", principal_id: "ws_1", role: "viewer" }],
+      base: [],
     });
   });
 

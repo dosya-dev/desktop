@@ -18,7 +18,7 @@
  */
 
 /** Split a FILE NAME into base and extension. */
-function splitExtension(fileName: string): { base: string; ext: string } {
+export function splitExtension(fileName: string): { base: string; ext: string } {
   const dotIdx = fileName.lastIndexOf(".");
   // dotIdx > 0 guards dotfiles (".env" is all base, no extension).
   if (dotIdx <= 0) return { base: fileName, ext: "" };
@@ -35,7 +35,33 @@ export function conflictStamp(at: Date): string {
 /** Strip characters that are illegal in a filename on any supported platform. */
 function safeDevice(device: string): string {
   const cleaned = device.replace(/[\\/:*?"<>|]/g, "").trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 40) : "another device";
+  // The cut may leave the first half of a character that takes two units.
+  return cleaned.length > 0 ? cleaned.slice(0, 40).replace(/[\uD800-\uDBFF]$/, "") : "another device";
+}
+
+/** The longest file name there is, on the server and on any disk. */
+const MAX_NAME_LENGTH = 255;
+
+/** What follows the last dot of a longer one is part of the name, not a file type. */
+const MAX_EXTENSION_LENGTH = 32;
+
+/** `base` with `tail` behind it, the base cut by whole characters when that is too long. */
+export function withRoomFor(tail: string, base: string, ext: string, fits: (name: string) => boolean): string {
+  if (fits(base + tail + ext)) return base + tail + ext;
+  if (ext.length > MAX_EXTENSION_LENGTH) {
+    base += ext;
+    ext = "";
+  }
+  const chars = [...base];
+  const cutTo = (n: number): string => chars.slice(0, n).join("").trimEnd() + tail + ext;
+  let fitting = 1;
+  let tooMany = chars.length;
+  while (tooMany - fitting > 1) {
+    const middle = (fitting + tooMany) >> 1;
+    if (fits(cutTo(middle))) fitting = middle;
+    else tooMany = middle;
+  }
+  return cutTo(fitting);
 }
 
 export interface ConflictNameInput {
@@ -45,30 +71,36 @@ export interface ConflictNameInput {
   device: string;
   /** True when that name is already taken in the same folder. */
   taken: (candidate: string) => boolean;
+  /** True when the place the copy goes to can hold that name. The server's limit when left out. */
+  fits?: (candidate: string) => boolean;
 }
 
 /**
  * The name for a conflict copy of `fileName`, guaranteed not to be `taken`.
  *
  * The extension is preserved so the copy still opens in the same application -
- * a conflict copy nobody can double-click is a conflict copy nobody reads.
+ * a conflict copy nobody can double-click is a conflict copy nobody reads. A
+ * long name loses its end rather than its label: without room for the label
+ * the copy could not be made at all, and the conflict would stay for good.
  */
 export function conflictCopyName(input: ConflictNameInput): string {
   const { base, ext } = splitExtension(input.fileName);
   const label = `(conflict copy ${conflictStamp(input.at)} from ${safeDevice(input.device)})`;
+  const fits = input.fits ?? ((name: string) => name.length <= MAX_NAME_LENGTH);
+  const named = (number: string): string => withRoomFor(` ${label}${number}`, base, ext, fits);
 
-  const first = `${base} ${label}${ext}`;
+  const first = named("");
   if (!input.taken(first)) return first;
 
   // Same file, same second, same device: number the copies rather than
   // overwrite one - losing an edit here would defeat the whole point.
   for (let n = 2; n < 1000; n++) {
-    const candidate = `${base} ${label} #${n}${ext}`;
+    const candidate = named(` #${n}`);
     if (!input.taken(candidate)) return candidate;
   }
   // Pathological: fall back to something unique rather than returning a name
   // known to be taken.
-  return `${base} ${label} #${Date.now()}${ext}`;
+  return named(` #${Date.now()}`);
 }
 
 /** Matches the label conflictCopyName() writes, with or without a #n tie-break. */

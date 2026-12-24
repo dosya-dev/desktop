@@ -25,16 +25,16 @@ export const OFFLINE_MESSAGE =
 export function isNetworkErrorMessage(message: string | null | undefined): boolean {
   if (!message) return false;
   return /\b(ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EPIPE|EAI_AGAIN|UND_ERR\w*|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_NAME_NOT_RESOLVED)\b/i.test(message)
-    || /\b(fetch failed|network error|socket hang up|request timed out)\b/i.test(message);
+    || /\b(fetch failed|network error|socket hang up|(?:request|redirect|download|upload) timed out)\b/i.test(message);
 }
 
 /** The same question asked of anything throwable, including a bare string. */
 export function isOfflineError(err: unknown): boolean {
-  if (err instanceof Error) return isNetworkErrorMessage(err.message);
   if (typeof err === "string") return isNetworkErrorMessage(err);
-  if (typeof err === "object" && err !== null) {
-    const m = (err as { message?: unknown }).message;
-    return typeof m === "string" && isNetworkErrorMessage(m);
-  }
-  return false;
+  if (typeof err !== "object" || err === null) return false;
+  const { message, code, errors } = err as { message?: unknown; code?: unknown; errors?: unknown };
+  if (typeof message === "string" && message !== "") return isNetworkErrorMessage(message);
+  // A name with several addresses of which none answers: the message is empty
+  // then, and only the code and the error of each address say what happened.
+  return (typeof code === "string" && isNetworkErrorMessage(code)) || (Array.isArray(errors) && errors.some(isOfflineError));
 }

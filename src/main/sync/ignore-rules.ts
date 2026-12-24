@@ -1,8 +1,8 @@
 // ── Shared ignore logic ─────────────────────────────────────────────
-// One module, three consumers: the initial scanner, the reconciler, and the
-// chokidar watcher all use these rules, so an entry is either synced
-// everywhere or skipped everywhere. Kept free of electron/chokidar imports
-// and TS-parameter-property syntax so plain `node --test` can load it.
+// One module for the initial scanner, the reconciler, both watchers and the
+// engine's own checks, so an entry is either synced everywhere or skipped
+// everywhere. Kept free of electron/chokidar imports and
+// TS-parameter-property syntax so plain `node --test` can load it.
 //
 // The engine hard-codes ONLY what is technical or a security boundary, not a
 // preference: its own temp markers, transient editor/office artifacts,
@@ -34,6 +34,19 @@ const IGNORED_PREFIXES = ["~$", ".~lock."];
  * on every Finder touch. Files only; a folder named "._x" is a real folder.
  */
 const APPLEDOUBLE_PREFIX = "._";
+
+/**
+ * The name a small ".photo.jpg.icloud" file stands for, or null. "Optimise Mac
+ * Storage" on macOS 13 and older takes a file off the disk and leaves that in
+ * its place. The file is in iCloud, not deleted, and the stand-in is not the
+ * file. A document that is a folder (.pages) gets one as well.
+ */
+export function icloudStandInFor(name: string): string | null {
+  return /^\.(.+)\.icloud$/is.exec(name)?.[1] ?? null;
+}
+
+/** The name of the file iCloud leaves behind when it takes `name` off the disk. */
+export const icloudStandInName = (name: string): string => `.${name}.icloud`;
 
 /**
  * Names sync never creates, replaces, moves into, deletes, or uploads, in
@@ -160,19 +173,25 @@ export function windowsUnsafePath(relPath: string, platform: string = process.pl
  * Exported for the scanner so skips can be logged to the Activity tab with
  * their cause; shouldIgnoreEntry below is the boolean form.
  *
+ * It judges this one entry. For a path whose folders have not been judged on
+ * the way down, use pathIgnoreTest.
+ *
  * @param name         The file/directory name (not path)
- * @param isDirectory  Whether the entry is a directory
+ * @param isDirectory  Whether the entry is a directory; undefined when nobody
+ *                     has looked yet, then the rules for one kind do not apply
  * @param userPatterns User-configured exclude patterns from the sync pair
  * @param absPath      Absolute path; enables "/bin"-style anchored patterns
  *                     and the virtual-filesystem guard
  */
 export function ignoreReason(
   name: string,
-  isDirectory: boolean,
+  isDirectory: boolean | undefined,
   userPatterns?: string[],
   absPath?: string,
   /** Compare names case-insensitively (macOS/Windows filesystems fold case). */
   foldCase = false,
+  /** Path below the synced folder (forward slashes); enables patterns with a slash. */
+  relPath?: string,
 ): string | null {
   // Our own temp/partial-download files. downloadToFile writes them as a
   // SUFFIX ("photo.jpg.dosya-sync-tmp"), so a prefix-only check misses them
@@ -184,12 +203,13 @@ export function ignoreReason(
   if (isProtectedName(name)) return "Git metadata (never synced)";
   if (isSyncTrashName(name)) return "internal trash folder";
 
-  if (!isDirectory) {
+  if (isDirectory === false) {
     for (const prefix of IGNORED_PREFIXES) {
       if (name.startsWith(prefix)) return "transient lock file";
     }
     if (name.endsWith("~")) return "editor backup file";
     if (name.startsWith(APPLEDOUBLE_PREFIX)) return "AppleDouble metadata file";
+    if (icloudStandInFor(name) !== null) return "iCloud stand-in for a file that is not on this disk";
   }
 
   if (isDirectory && absPath && VIRTUAL_FS_ROOTS.has(normalizeAbs(absPath))) {
@@ -198,17 +218,8 @@ export function ignoreReason(
 
   // User-configured patterns
   if (userPatterns && userPatterns.length > 0) {
-    for (const pattern of userPatterns) {
-      // NFC on both sides always (macOS hands back NFD names); full case
-      // folding where the filesystem folds, so an alias spelling the
-      // filesystem treats as the same entry cannot slip past an exclude.
-      if (matchesUserPattern(
-        foldCase ? foldName(name) : name.normalize("NFC"), isDirectory,
-        pattern.startsWith("/") ? pattern : (foldCase ? foldName(pattern) : pattern.normalize("NFC")), absPath,
-      )) {
-        return `excluded by pattern "${pattern}"`;
-      }
-    }
+    const pattern = matchingPattern(compiledPatterns(userPatterns), name, absPath, foldCase, relPath);
+    if (pattern !== null) return `excluded by pattern "${pattern}"`;
   }
 
   return null;
@@ -220,12 +231,48 @@ export function ignoreReason(
  */
 export function shouldIgnoreEntry(
   name: string,
-  isDirectory: boolean,
+  isDirectory: boolean | undefined,
   userPatterns?: string[],
   absPath?: string,
   foldCase = false,
+  relPath?: string,
 ): boolean {
-  return ignoreReason(name, isDirectory, userPatterns, absPath, foldCase) !== null;
+  return ignoreReason(name, isDirectory, userPatterns, absPath, foldCase, relPath) !== null;
+}
+
+/**
+ * Why a path below the synced folder is left out, or null. Every folder on the
+ * way is judged as well as the last name: what lies in an excluded folder is
+ * excluded, although its own name matches nothing. The answers for folders are
+ * kept, because they repeat for every file in them.
+ */
+export function pathIgnoreTest(
+  localRoot: string,
+  userPatterns: string[] | undefined,
+  foldCase = false,
+): (relPath: string, isDirectory: boolean | undefined) => string | null {
+  const root = localRoot.replace(/[\\/]+$/, "");
+  const folders = new Map<string, string | null>();
+  const judge = (path: string, isDirectory: boolean | undefined): string | null => {
+    const known = isDirectory ? folders.get(path) : undefined;
+    if (known !== undefined) return known;
+    const reason = ignoreReason(path.slice(path.lastIndexOf("/") + 1), isDirectory, userPatterns, `${root}/${path}`, foldCase, path);
+    if (isDirectory) folders.set(path, reason);
+    return reason;
+  };
+  return (relPath, isDirectory) => {
+    const path = /^\/|\/\/|\/$/.test(relPath) ? relPath.split("/").filter(Boolean).join("/") : relPath;
+    if (path === "") return null; // the synced folder itself
+    const cut = path.lastIndexOf("/");
+    // A folder is only kept as clear once every folder above it was clear.
+    if (cut !== -1 && folders.get(path.slice(0, cut)) !== null) {
+      for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) {
+        const reason = judge(path.slice(0, at), true);
+        if (reason) return reason;
+      }
+    }
+    return judge(path, isDirectory);
+  };
 }
 
 /**
@@ -256,38 +303,131 @@ export function isRemotePathIgnored(
   localRoot: string,
   foldCase: boolean,
 ): boolean {
-  const segments = relPath.split("/").filter(Boolean);
-  let abs = localRoot.replace(/[\\/]+$/, "");
-  for (let i = 0; i < segments.length; i++) {
-    abs = `${abs}/${segments[i]}`;
-    const segIsDir = i < segments.length - 1 || isDirectory;
-    if (shouldIgnoreEntry(segments[i], segIsDir, userPatterns, abs, foldCase)) return true;
-  }
-  return false;
+  return pathIgnoreTest(localRoot, userPatterns, foldCase)(relPath, isDirectory) !== null;
 }
 
-/** Forward slashes, no trailing slash - so "/proc/" and "\proc" both compare. */
+/** NFC, forward slashes, no trailing slash - so "/proc/" and "\proc" both compare. */
 function normalizeAbs(p: string): string {
-  const s = p.replace(/\\/g, "/");
+  const s = p.replace(/\\/g, "/").normalize("NFC");
   return s.length > 1 && s.endsWith("/") ? s.slice(0, -1) : s;
 }
 
-/**
- * Simple pattern matcher for user-configured exclude patterns.
- * Supports: exact names ("node_modules"), dotfiles (".env"),
- * wildcard extensions ("*.log"), prefix wildcards ("*.min.*"), and
- * absolute paths ("/bin"). No external dependency needed.
- */
-function matchesUserPattern(name: string, isDirectory: boolean, pattern: string, absPath?: string): boolean {
-  // Absolute-path match (e.g. "/bin", "/usr/local"): anchored to the entry's
-  // full path, so the system-directory defaults only fire at the filesystem
-  // root - a project's own bin/ or lib/ folder never matches. Matching the
-  // directory itself is enough to skip its whole subtree (the walk never
-  // descends into it).
-  if (pattern.startsWith("/")) {
-    return absPath !== undefined && normalizeAbs(absPath) === normalizeAbs(pattern);
-  }
+// ── Exclude patterns ────────────────────────────────────────────────
 
+/**
+ * Counted up when a pattern that did nothing starts to mean something: files
+ * that are left out from then on have to be forgotten by the pairs that synced
+ * them (SyncEngine.forgetExcluded).
+ */
+export const EXCLUDE_RULES_VERSION = 1;
+
+/** One exclude, read once. `written` is what the person typed. */
+type ExcludePattern = { written: string } & (
+  /** "node_modules", "*.log", "test_*": a name, at any depth. */
+  | { kind: "simple"; text: string; folded: string }
+  /** "/bin": exactly this path on the computer. */
+  | { kind: "absolute"; text: string; folded: string }
+  /** A name at any depth, with wildcards anywhere or a slash behind it. */
+  | { kind: "name"; glob: string }
+  /** "private/cache", "./x", "**\/x": a place in the synced folder, folder by folder. */
+  | { kind: "path"; globs: string[] }
+  /** The same, written with the path of the synced folder in front of it. */
+  | { kind: "full-path"; globs: string[] }
+);
+
+/** By list; a pair's list is replaced when it changes, never edited in place. */
+const compiled = new WeakMap<string[], ExcludePattern[]>();
+
+function compiledPatterns(patterns: string[]): ExcludePattern[] {
+  let list = compiled.get(patterns);
+  if (!list) {
+    list = patterns.map(compilePattern).filter((p) => p !== null);
+    compiled.set(patterns, list);
+  }
+  return list;
+}
+
+/**
+ * What a pattern means. Everything but the first two forms used to do nothing,
+ * without a word, and what it was meant to keep here was uploaded. Those new
+ * forms never look at letter case: the server's side is always compared that
+ * way, and a file that only one side leaves out is worse than one more left out.
+ *
+ * A leading slash is a path on this computer, not the top of the synced folder
+ * ("./" is), or the default "/tmp" would leave out a "tmp" of the user's own.
+ */
+function compilePattern(written: string): ExcludePattern | null {
+  if (typeof written !== "string") return null; // a list edited by hand
+  let text = written.trim().normalize("NFC");
+  const windows = process.platform === "win32";
+  if (windows) text = text.replace(/\\/g, "/");
+  // "//server/share/x" is a path of Windows, where letter case means nothing.
+  if (text.startsWith("/") && !/[*?]/.test(text) && !(windows && text.startsWith("//"))) {
+    return { written, kind: "absolute", text: normalizeAbs(text), folded: foldName(normalizeAbs(text)) };
+  }
+  if (/^(?:\*\.[^*?/]*|[^*?/]+\*?)$/.test(text)) return { written, kind: "simple", text, folded: foldName(text) };
+
+  const full = text.startsWith("/") || (windows && /^[a-z]:\//i.test(text));
+  const globs = pieces(foldName(text), full);
+  if (globs[globs.length - 1] === "**") globs.push("*"); // what is in the folder, not the folder
+  if (leavesOutAnything(globs)) return null;
+  if (full) return { written, kind: "full-path", globs };
+  return globs.length === 1 && !text.startsWith("./") ? { written, kind: "name", glob: globs[0] } : { written, kind: "path", globs };
+}
+
+/** A name no pattern was written for: one that fits it anyway fits every name. */
+const ANY_NAME = `${"\uE000".repeat(40)}.${"\uE000".repeat(40)}`;
+
+/** "*", "*.*", "**\/*", "./", "/" alone: such a pattern names nothing, so it leaves nothing out. */
+function leavesOutAnything(globs: string[]): boolean {
+  return globs.every((g) => g === "**" || nameFits(g, ANY_NAME));
+}
+
+/** The first pattern an entry matches, as it was written, or null. */
+function matchingPattern(
+  patterns: ExcludePattern[], rawName: string, absPath: string | undefined, foldCase: boolean, relPath: string | undefined,
+): string | null {
+  // NFC on both sides always (macOS hands back NFD names); full case
+  // folding where the filesystem folds, so an alias spelling the
+  // filesystem treats as the same entry cannot slip past an exclude.
+  let folded = foldCase ? foldName(rawName) : undefined;
+  const name = folded ?? rawName.normalize("NFC");
+  let abs: string | undefined;
+  let path: string[] | undefined;
+  for (const p of patterns) {
+    let hit = false;
+    switch (p.kind) {
+      case "simple":
+        hit = matchesSimplePattern(name, foldCase ? p.folded : p.text);
+        break;
+      case "absolute":
+        // Anchored to the entry's full path, so the system-directory defaults
+        // only fire at the filesystem root - a project's own bin/ or lib/
+        // folder never matches. Matching the directory itself is enough to
+        // skip its whole subtree (the walk never descends into it).
+        if (absPath === undefined) break;
+        abs ??= foldCase ? foldName(normalizeAbs(absPath)) : normalizeAbs(absPath);
+        hit = abs === (foldCase ? p.folded : p.text);
+        break;
+      case "name":
+        hit = nameFits(p.glob, (folded ??= foldName(rawName)));
+        break;
+      case "path":
+        if (relPath !== undefined) hit = pathFits(p.globs, (path ??= foldName(relPath).split("/")));
+        break;
+      case "full-path":
+        if (absPath === undefined || relPath === undefined) break;
+        path ??= foldName(relPath).split("/");
+        hit = fullPathFits(p.globs, foldName(normalizeAbs(absPath)), path);
+        break;
+    }
+    if (hit) return p.written;
+  }
+  return null;
+}
+
+/** Exact names ("node_modules", ".env"), endings ("*.log") and beginnings ("test_*"). */
+function matchesSimplePattern(name: string, pattern: string): boolean {
   // Exact name match (e.g. "node_modules", ".env", ".env.local")
   if (name === pattern) return true;
 
@@ -307,61 +447,38 @@ function matchesUserPattern(name: string, isDirectory: boolean, pattern: string,
 }
 
 /**
- * Convert user patterns to chokidar-compatible glob patterns.
+ * Whether `items` fit `pattern`, in which `star` stands for any number of them.
+ * It goes back to the last star only, which is enough, and so a pattern full of
+ * stars cannot make it slow the way a regular expression can be.
  */
-export function userPatternsToGlobs(patterns: string[]): string[] {
-  const globs: string[] = [];
-  for (const p of patterns) {
-    if (p.startsWith("/")) {
-      // Absolute path: "/bin" → itself and its subtree. Chokidar compares
-      // against absolute watched paths, so this anchors exactly like
-      // matchesUserPattern's absolute branch.
-      const abs = p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
-      globs.push(abs);
-      globs.push(`${abs}/**`);
-    } else if (p.startsWith("*.")) {
-      // Wildcard extension: "*.log" → "**/*.log"
-      globs.push(`**/${p}`);
-    } else if (p.includes("*")) {
-      // Other wildcards: pass through with prefix
-      globs.push(`**/${p}`);
-    } else if (p.startsWith(".")) {
-      // Dotfiles/dirs: ".env" → "**/.env", ".env.local" → "**/.env.local"
-      globs.push(`**/${p}`);
-    } else {
-      // Directory/file names: "node_modules" → "**/{name}" and "**/{name}/**"
-      globs.push(`**/${p}`);
-      globs.push(`**/${p}/**`);
-    }
+function fits<T>(pattern: ArrayLike<T>, items: ArrayLike<T>, star: T, same: (p: T, item: T) => boolean): boolean {
+  let p = 0;
+  let afterStar = -1;
+  let given = 0; // items the last star has taken so far end here
+  let i = 0;
+  while (i < items.length) {
+    if (p < pattern.length && pattern[p] === star) { afterStar = ++p; given = i; }
+    else if (p < pattern.length && same(pattern[p], items[i])) { p++; i++; }
+    else if (afterStar !== -1) { p = afterStar; i = ++given; }
+    else return false;
   }
-  return globs;
+  while (p < pattern.length && pattern[p] === star) p++;
+  return p === pattern.length;
 }
 
-/**
- * Chokidar glob patterns - must match shouldIgnoreEntry's TECHNICAL rules
- * only. Preference ignores (node_modules, *.tmp, /bin, ...) come from the
- * pair's excludedPatterns via userPatternsToGlobs, so the watcher and the
- * scanner read the same single source of truth.
- */
-export const CHOKIDAR_IGNORED = [
-  // Internal temp files. Match the marker anywhere in the basename: downloads
-  // are written as a SUFFIX ("photo.jpg.dosya-sync-tmp"), which the leading-dot
-  // glob alone would not catch.
-  "**/.dosya-sync-*",
-  "**/*.dosya-sync-*",
-  // Office / LibreOffice lock files
-  "**/~$*",
-  "**/.~lock.*",
-  // Editor backup files
-  "**/*~",
-  // Git metadata (see PROTECTED_NAMES). Globs are case-sensitive, so the
-  // event handler re-checks every path segment with isProtectedName.
-  "**/.git", "**/.git/**",
-  // The sync root's own trash folder (see SYNC_TRASH_DIR).
-  "**/.dosya-trash", "**/.dosya-trash/**",
-  // AppleDouble sidecars (see APPLEDOUBLE_PREFIX)
-  "**/._*",
-  // Virtual filesystems (see VIRTUAL_FS_ROOTS): absolute paths only ever
-  // match when the watched root actually contains them.
-  "/proc", "/proc/**", "/sys", "/sys/**", "/dev", "/dev/**", "/run", "/run/**",
-];
+const nameFits = (glob: string, name: string): boolean => fits<string>(glob, name, "*", (g, c) => g === "?" || g === c);
+const pathFits = (globs: string[], path: string[]): boolean => fits(globs, path, "**", nameFits);
+
+/** The path of the synced folder is taken off first: the rest says where in it. */
+function fullPathFits(globs: string[], absPath: string, path: string[]): boolean {
+  const abs = pieces(absPath, true);
+  const above = abs.length - path.length;
+  const inside = globs.slice(above);
+  return inside.length > 0 && !leavesOutAnything(inside)
+    && globs.slice(0, above).every((g, i) => g === abs[i]) && pathFits(inside, path);
+}
+
+/** A path piece by piece; the first one of a full path says where it starts ("" or "c:"). */
+function pieces(path: string, full: boolean): string[] {
+  return path.split("/").filter((p, i) => (p !== "" && p !== ".") || (full && i === 0));
+}

@@ -75,9 +75,27 @@ export interface LiveDeleteTarget {
  * permanent target could only be a leftover from the row that opened the
  * dialog - and acting on it would purge a second file for good without ever
  * having named it. The irreversible path takes exactly what was selected.
+ *
+ * `trash_only=1` for the same reason: a plain DELETE erases a twin that is
+ * in the trash already.
  */
 export function twinDeleteEndpoint(target: LiveDeleteTarget): string | null {
   if (target.type !== 'file' || !target.twin || target.withTwin === false) return null;
   if (target.permanent) return null;
-  return `/api/files/${target.twin.id}`;
+  return `/api/files/${target.twin.id}?trash_only=1`;
+}
+
+/**
+ * The video that goes along with a file. Lists made on this computer (the
+ * photos of a person) do not know it: there the file's own record is asked.
+ * When that cannot be read, the photo goes alone, as a photo without a video.
+ */
+export async function liveTwinIdOf(
+  f: LivePairFields & { mime_type?: string | null },
+  record: (id: string) => Promise<{ file?: LivePairFields }>,
+): Promise<string | null> {
+  if (isLiveStill(f)) return f.live_video_id!;
+  if (f.live_video_id !== undefined || !f.mime_type?.startsWith("image/")) return null;
+  const file = await record(f.id).then((r) => r.file, () => undefined);
+  return file && isLiveStill(file) ? file.live_video_id! : null;
 }

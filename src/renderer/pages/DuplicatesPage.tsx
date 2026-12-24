@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useDialog } from "@/lib/use-dialog";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,18 +6,23 @@ import { CopyX, Folder, Loader2, Trash2 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
 import { autoDir, useAutoDir } from "@/lib/bidi-ui";
-import { api, ApiError } from "@/lib/api-client";
+import { ApiError } from "@/lib/api-client";
 import { useWorkspace } from "@/lib/workspace-context";
 import { usePermissions } from "@/lib/use-permissions";
 import { humanSize, timeAgo } from "@/lib/file-type";
+import { leftBehind, moveFilesToTrash } from "@/lib/batch-trash";
 import {
-  allButNewest, chunk, duplicatesQueryKey, fetchDuplicates,
-  fullySelectedGroups, selectedBytes, type DuplicatesResponse,
+  allButNewest, deletionPlan, duplicatesQueryKey, fetchDuplicates,
+  fullySelectedGroups, selectedBytes, selectedIds, type DuplicatesResponse,
 } from "@/lib/duplicates";
 import { useT } from "@/lib/i18n";
 
 /** Poll while the scanner is still draining this workspace's candidates. */
 const SCAN_POLL_MS = 15_000;
+/** Long enough for a slow link, short enough that nobody waits on a dead one. */
+const CHECK_TIMEOUT_MS = 15_000;
+/** Nobody reads a question in less. A click that comes sooner was meant for the one before it. */
+const READ_MS = 500;
 
 export function DuplicatesPage() {
   const ownDir = useAutoDir();
@@ -34,7 +39,6 @@ export function DuplicatesPage() {
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
-  const confirmDialog = useDialog(() => setConfirming(false));
   const [deleting, setDeleting] = useState(false);
 
   const query = useQuery({
@@ -52,6 +56,7 @@ export function DuplicatesPage() {
   const data = query.data;
   const groups = data?.groups ?? [];
   const pending = data?.scanning.pending ?? 0;
+  const live = selectedIds(groups, selected);
   const fullGroups = fullySelectedGroups(groups, selected);
   const bytesSelected = selectedBytes(groups, selected);
 
@@ -64,26 +69,91 @@ export function DuplicatesPage() {
     });
   };
 
+  const plan = deletionPlan(groups, selected);
+  // What the open question asks, and since when if it took the place of another
+  // one: the list can change under it, and the check in runDelete can ask again.
+  const question = useRef({ plan, since: -Infinity });
+  useLayoutEffect(() => {
+    if (confirming && question.current.plan !== plan) question.current = { plan, since: performance.now() };
+  }, [confirming, plan]);
+  const tooSoon = () => performance.now() - question.current.since < READ_MS;
+  const dismiss = () => { if (!tooSoon()) setConfirming(false); };
+  const confirmDialog = useDialog(dismiss);
+
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => { onPage.current = false; };
+  }, []);
+
+  const askDelete = () => {
+    question.current = { plan, since: -Infinity };
+    setConfirming(true);
+    // This window may have been open for hours: bring the question up to date.
+    void query.refetch();
+  };
+
+  // Nothing the question was about is left: it closes, and says why.
+  const nothingLeft = confirming && live.length === 0;
+  useEffect(() => {
+    if (!nothingLeft) return;
+    setConfirming(false);
+    toast.error(t("common.error.deleteFailed"), { description: t("duplicates.error.theSelectedFilesCouldNotBeMovedToTrash") });
+  }, [nothingLeft, t]);
+
+  /**
+   * The list as the server has it now, on the page as well; null when it does
+   * not come in time. Asked of the API directly: a refetch of the query waits
+   * while the computer is offline, and the files would go to the trash whenever
+   * the connection came back.
+   */
+  const readList = async () => {
+    await queryClient.cancelQueries({ queryKey: duplicatesQueryKey(wsId) });
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => { resolve(null); request.abort(); }, CHECK_TIMEOUT_MS);
+    });
+    const fresh = await Promise.race([fetchDuplicates(wsId, request.signal), late]).finally(() => clearTimeout(timer));
+    if (!fresh) return null;
+    queryClient.setQueryData(duplicatesQueryKey(wsId), fresh);
+    return fresh.groups;
+  };
+
   const runDelete = async () => {
+    if (tooSoon()) return;
     setConfirming(false);
     setDeleting(true);
-    const count = selected.size;
     try {
-      // batch-delete caps file_ids at 500 per request.
-      for (const ids of chunk(Array.from(selected))) {
-        await api.post("/api/files/batch-delete", { workspace_id: wsId, file_ids: ids });
+      const now = await readList();
+      if (!now) {
+        toast.error(t("common.error.deleteFailed"), { description: t("common.error.canTReachTheServerCheckYourConnectionAnd") });
+      } else if (deletionPlan(now, selected) !== plan) {
+        // Another device or a colleague may have trashed the copy that was to
+        // stay. Then the answer was given to another question: send nothing and
+        // ask again, with "every copy" where it is true now. Whoever has left
+        // the page cannot be asked, but hears that nothing was moved.
+        if (onPage.current) setConfirming(true);
+        else toast.error(t("common.error.deleteFailed"), { description: t("duplicates.error.theSelectedFilesCouldNotBeMovedToTrash") });
+      } else {
+        const outcome = await moveFilesToTrash(wsId, live);
+        if (outcome.moved === live.length) {
+          toast.success(t("duplicates.label.movedToTrash"), { description: t("duplicates.description.fileMovedToTrash", { count: live.length }) });
+        } else {
+          toast.error(...leftBehind(outcome, t("duplicates.error.theSelectedFilesCouldNotBeMovedToTrash")));
+        }
+        // After a failed request the selection stays, so it can be sent again.
+        if (!outcome.error) setSelected(new Set());
+        // Refresh both this page and the file listing - a soft delete changes both.
+        // After a partial answer the refetch shows what actually happened.
+        queryClient.invalidateQueries({ queryKey: duplicatesQueryKey(wsId) });
+        queryClient.invalidateQueries({ queryKey: ["files"] });
       }
-      toast.success(t("duplicates.label.movedToTrash"), { description: t("duplicates.description.fileMovedToTrash", { count }) });
-      setSelected(new Set());
     } catch (err) {
       toast.error(t("common.error.deleteFailed"), {
         description: err instanceof ApiError ? autoDir(err.message) : t("duplicates.error.theSelectedFilesCouldNotBeMovedToTrash"),
       });
     }
-    // Refresh both this page and the file listing - a soft delete changes both.
-    // On a partial failure the refetch shows what actually happened.
-    queryClient.invalidateQueries({ queryKey: duplicatesQueryKey(wsId) });
-    queryClient.invalidateQueries({ queryKey: ["files"] });
     setDeleting(false);
   };
 
@@ -109,7 +179,7 @@ export function DuplicatesPage() {
             <button
               data-testid="dup-clear"
               onClick={() => setSelected(new Set())}
-              disabled={selected.size === 0}
+              disabled={live.length === 0}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-40"
               style={{ borderColor: "var(--color-border)" }}
             >
@@ -118,13 +188,13 @@ export function DuplicatesPage() {
             {canDelete && (
               <button
                 data-testid="dup-delete"
-                onClick={() => setConfirming(true)}
-                disabled={selected.size === 0 || deleting}
+                onClick={askDelete}
+                disabled={live.length === 0 || deleting}
                 className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
                 style={{ background: "var(--color-danger)" }}
               >
                 {deleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-                {selected.size > 0 ? t("duplicates.action.deleteCount", { count: selected.size }) : t("common.delete")}
+                {live.length > 0 ? t("duplicates.action.deleteCount", { count: live.length }) : t("common.delete")}
               </button>
             )}
           </div>
@@ -133,7 +203,7 @@ export function DuplicatesPage() {
 
       {data && data.total_groups > 0 && (
         <p data-testid="dup-summary" className="text-sm text-[var(--color-text-muted)]">
-          {selected.size > 0
+          {live.length > 0
             ? t("duplicates.description.duplicateGroupReclaimableReclaimableSelectedSizeSelected", {
                 totalGroups: data.total_groups, reclaimable: humanSize(data.total_wasted_bytes), selectedSize: humanSize(bytesSelected),
               })
@@ -219,7 +289,7 @@ export function DuplicatesPage() {
       {confirming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
           <div {...confirmDialog} role="alertdialog" className="w-full max-w-sm rounded-xl bg-[var(--color-bg)] p-6 shadow-xl outline-none">
-            <h3 className="text-lg font-semibold">{t("duplicates.heading.moveFileToTrash", { count: selected.size })}</h3>
+            <h3 className="text-lg font-semibold">{t("duplicates.heading.moveFileToTrash", { count: live.length })}</h3>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {t("duplicates.description.thisReclaimsSizeTheyGoToTrashNotStraight", { size: humanSize(bytesSelected) })}
             </p>
@@ -231,7 +301,7 @@ export function DuplicatesPage() {
               </p>
             )}
             <div className="mt-5 flex justify-end gap-2">
-              <button data-testid="dup-confirm-cancel" onClick={() => setConfirming(false)} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>
+              <button data-testid="dup-confirm-cancel" onClick={dismiss} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>
                 {t("common.cancel")}
               </button>
               <button

@@ -30,11 +30,15 @@ export function nameError(name: string, kind: "file" | "folder"): string | null 
 export function folderPathError(path: string): string | null {
   if (validateFolderPath(path) === null) return null;
   const raw = path.trim();
-  if (validateFolderPathShape(raw) !== null) {
-    return raw.length < 1
-      ? t("files.error.folderNameIsRequired")
-      : t("files.error.pathTooLongMaxMaxChars", { max: LIMITS.FOLDER_PATH_MAX });
+  if (raw.length < 1) return t("files.error.folderNameIsRequired");
+  if (raw.length > LIMITS.FOLDER_PATH_MAX) {
+    // A string, or the catalog writes "4,096" where the API's sentence has "4096".
+    return t("files.error.pathTooLongMaxMaxChars", { max: String(LIMITS.FOLDER_PATH_MAX) });
   }
+  // What is left of the whole-path checks is the number of folders in it.
+  // Nobody types 251 names, so the shared sentence is enough for that one.
+  const tooManyFolders = validateFolderPathShape(raw);
+  if (tooManyFolders !== null) return tooManyFolders;
   const parts = splitFolderPath(raw);
   if (parts.length === 0) return t("files.error.folderNameIsRequired");
   for (const part of parts) {

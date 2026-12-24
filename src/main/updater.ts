@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import { execFile } from "child_process";
 import { discardStaleShipItState } from "./shipit-cleanup";
 import { armQuitWatchdog, installDownloadedUpdate, type QuitWatchdog } from "./update-install";
-import { markQuitting } from "./quit-state";
+import { clearQuitting, markQuitting } from "./quit-state";
 import { tMain as t } from "./i18n";
 import { confirmDangerousAction } from "./confirm-action";
 import { currentDistribution, isStoreManaged, storeUpdatesUrl, type Distribution } from "./distribution";
@@ -102,8 +102,15 @@ function announceInstalling(): void {
   broadcastStatus({ state: "installing", version });
 }
 
+/** An update is ready or going in: another check could only take that away, or say it again. */
+const hasUpdateInHand = (): boolean => updateStatus.state === "ready" || updateStatus.state === "installing";
+
+/** The quit has really begun. From here on the mark in quit-state.ts must stay: without it a window hides instead of closing, and the install waits for it. */
+let quitUnderWay = false;
+
 /** The quit for the install is under way - from any door into quitAndInstall. */
 function onQuitForUpdate(): void {
+  quitUnderWay = true;
   announceInstalling();
   if (quitWatchdog) {
     quitWatchdog.rearm();
@@ -261,6 +268,8 @@ export async function initAutoUpdater(gate: IpcGate, opts: { startedHidden?: boo
   };
 
   checkNow = async () => {
+    // What is downloaded stays on offer. A newer version is found after the restart.
+    if (hasUpdateInHand()) return;
     broadcastStatus({ state: "checking" });
     const autoUpdater = await loadUpdater();
     if (!autoUpdater) {
@@ -268,9 +277,11 @@ export async function initAutoUpdater(gate: IpcGate, opts: { startedHidden?: boo
       return;
     }
     try {
-      await autoUpdater.checkForUpdates();
+      const found = await autoUpdater.checkForUpdates();
+      // Nothing downloads by itself in a crash loop, but a person can still get the version that repairs it.
+      if (isCrashLoop && found?.isUpdateAvailable) await autoUpdater.downloadUpdate();
     } catch (err: any) {
-      broadcastStatus({ state: "error", message: err.message ?? t("updater.error.checkFailed") });
+      broadcastStatus({ state: "error", message: firstLine(err) });
     }
   };
   gate.handle("updater:check", () => checkNow());
@@ -308,18 +319,21 @@ export async function initAutoUpdater(gate: IpcGate, opts: { startedHidden?: boo
 
   // Check for updates after a short delay to avoid blocking startup. This is
   // also where electron-updater is first loaded.
-  setTimeout(() => {
+  const automaticCheck = (): void => {
+    if (hasUpdateInHand()) return;
     void loadUpdater().then((autoUpdater) => autoUpdater?.checkForUpdates().catch(() => {}));
-  }, opts.startedHidden ? UPDATER_FIRST_CHECK_HIDDEN_MS : UPDATER_FIRST_CHECK_MS);
+  };
+  setTimeout(automaticCheck, opts.startedHidden ? UPDATER_FIRST_CHECK_HIDDEN_MS : UPDATER_FIRST_CHECK_MS);
 
   // Tray-resident machines stay up for weeks; a single check per process
   // lifetime left them on stale builds indefinitely.
   if (!isCrashLoop) {
-    setInterval(() => {
-      void loadUpdater().then((autoUpdater) => autoUpdater?.checkForUpdates().catch(() => {}));
-    }, 4 * 60 * 60 * 1000);
+    setInterval(automaticCheck, 4 * 60 * 60 * 1000);
   }
 }
+
+/** The rest of an error of electron-updater is the server's headers. */
+const firstLine = (err: any): string => String(err?.message ?? "").split("\n")[0] || t("updater.error.checkFailed");
 
 type UpdaterModule = typeof import("electron-updater");
 
@@ -387,7 +401,7 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
       verifiedVersion = null;
       autoUpdater.autoInstallOnAppQuit = false;
     }
-    broadcastStatus({ state: "downloading", percent: 0 });
+    broadcastStatus(autoUpdater.autoDownload ? { state: "downloading", percent: 0 } : { state: "available", version: info.version });
   });
 
   autoUpdater.on("update-not-available", () => {
@@ -428,15 +442,36 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
         (autoUpdater as unknown as { addQuitHandler?: () => void }).addQuitHandler?.();
       }
     }
-    broadcastStatus({ state: "ready", version: info.version, filePath });
+    // On a Mac the system has to take the update first, and can refuse it (a
+    // full disk, an app started from its disk image). Without install on quit
+    // it is only asked once the person restarts.
+    if (process.platform === "darwin" && autoUpdater.autoInstallOnAppQuit) {
+      awaitingSquirrel = () => announceReady(info.version, filePath);
+      return;
+    }
+    announceReady(info.version, filePath);
+  });
+
+  /** Announces the update that macOS has not taken yet. */
+  let awaitingSquirrel: (() => void) | null = null;
+  if (process.platform === "darwin") {
+    nativeUpdater.on("update-downloaded", () => {
+      const ready = awaitingSquirrel;
+      awaitingSquirrel = null;
+      ready?.();
+    });
+  }
+
+  const announceReady = (version: string, filePath: string | undefined): void => {
+    broadcastStatus({ state: "ready", version, filePath });
 
     const isLinux = process.platform === "linux";
     const note = new Notification({
       ...(isLinux ? {} : { actions: [{ type: "button" as const, text: t("about.action.restartToUpdate") }] }),
       title: isLinux ? t("updater.notificationTitle.updateDownloaded") : t("updater.notificationTitle.updateReady"),
       body: isLinux
-        ? t("updater.message.dosyaVersionHasBeenDownloadedReplaceTheCurrentAppImage", { version: info.version })
-        : t("updater.message.dosyaVersionIsReadyToInstallRestartToUpdate", { version: info.version }),
+        ? t("updater.message.dosyaVersionHasBeenDownloadedReplaceTheCurrentAppImage", { version })
+        : t("updater.message.dosyaVersionIsReadyToInstallRestartToUpdate", { version }),
     });
     const previous = readyNote;
     readyNote = note;
@@ -456,14 +491,20 @@ function setUpUpdater(autoUpdater: UpdaterModule["autoUpdater"], isCrashLoop: bo
       if (readyNote === note) readyNote = null;
     });
     note.show();
-  });
+  };
 
   autoUpdater.on("error", (err: Error) => {
     console.error("[updater] Error:", err.message);
-    broadcastStatus({ state: "error", message: err.message });
+    awaitingSquirrel = null;
+    // The install did not start: closing the window hides it again.
+    if (updateStatus.state === "installing" && !quitUnderWay) clearQuitting();
+    readyNote?.close();
+    readyNote = null;
+    broadcastStatus({ state: "error", message: firstLine(err) });
   });
 
   installNow = () => {
+    if (updateStatus.state !== "ready") return;
     if (mustVerify && (verifiedVersion === null || updateStatus.state !== "ready" || updateStatus.version !== verifiedVersion)) {
       console.error("[updater] install refused: no verified update is ready");
       return;

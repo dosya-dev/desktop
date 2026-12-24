@@ -8,8 +8,11 @@ export const LIVE_CHAT_PATH = "/profile?tab=help&chat=1";
 
 /**
  * Mounted once in the signed-in shell. Boots the chat store when the server
- * admits this user (features.support_chat), resets it on sign-out or when the
- * account changes, and opens the chat when a reply notification is clicked.
+ * admits this user (features.support_chat), resets it when it no longer does or
+ * the account changes, and opens the chat when a reply notification is clicked.
+ * Going away resets nothing: an editor takes the place of the whole shell, and
+ * what is typed or on its way in the chat outlives that. The store sees a
+ * sign-out itself.
  */
 export function SupportChatBoot() {
   const navigate = useNavigate();
@@ -18,9 +21,9 @@ export function SupportChatBoot() {
   const userId = user?.id ?? null;
 
   useEffect(() => {
-    if (!enabled) return;
-    useSupportChat.getState().boot();
-    return () => useSupportChat.getState().__reset();
+    const chat = useSupportChat.getState();
+    if (enabled) chat.boot(userId);
+    else chat.__reset();
   }, [enabled, userId]);
 
   useEffect(() => {

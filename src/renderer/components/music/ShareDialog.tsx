@@ -4,20 +4,24 @@
  * each with their own role: Can listen, Can add songs, Can edit, or Remove.
  * Ported from apps/web/src/components/music/share-dialog.tsx.
  *
- * Nothing is saved until Done, and Done sends the whole list in one PUT: the
- * server replaces the member list, so the dialog always sends everyone who
- * should keep access. Names come from the workspace roster; a role that may
- * not read it keeps the stored people as they are. The owner is never
- * listed. At most 100 entries, the server's cap.
+ * Nothing is saved until Done, and Done sends the whole list in one PUT, next
+ * to the list it was made on: the server applies only what was changed here,
+ * whatever another window saved meanwhile (lib/use-member-draft.ts). Names
+ * come from the workspace roster; a role that may not read it keeps the stored
+ * people as they are. The owner is never listed. At most 100 entries, the
+ * server's cap. When the server refuses the list, the dialog says why and goes
+ * on from the list as it is by then.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { foldForMatch } from "@/lib/fold";
+import { useMemo, useState } from "react";
 import { Loader2, Search, UserSearch, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Modal } from "@/components/files/Modal";
 import { ErrorState, isNotFoundError } from "@/components/ErrorState";
 import { useT } from "@/lib/i18n";
-import type { MusicList, MusicMember, MusicRole } from "@/lib/music-api";
-import { MAX_MUSIC_MEMBERS, useMusicMembers, useMusicRoster, useSetMusicMembers } from "@/lib/use-music";
+import type { MusicList, MusicMemberEntry, MusicRole } from "@/lib/music-api";
+import { memberRefusal, useMemberDraft } from "@/lib/use-member-draft";
+import { MAX_MUSIC_MEMBERS, useMusicMembers, useMusicRoster, useRereadMusicMembers, useSetMusicMembers } from "@/lib/use-music";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { MessageKey } from "../../../i18n/keys";
 import { BTN_PRIMARY, FIELD, MusicEmpty } from "./ui";
@@ -34,8 +38,8 @@ export function initialsOf(name: string | null | undefined): string {
   return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
 }
 
-function RoleSelect({ value, onChange, label, removable, testId }: {
-  value: MusicRole; onChange: (r: MusicRole | "remove") => void; label: string; removable?: boolean; testId?: string;
+function RoleSelect({ value, onChange, label, disabled, removable, testId }: {
+  value: MusicRole; onChange: (r: MusicRole | "remove") => void; label: string; disabled: boolean; removable?: boolean; testId?: string;
 }) {
   const t = useT();
   return (
@@ -43,8 +47,9 @@ function RoleSelect({ value, onChange, label, removable, testId }: {
       aria-label={label}
       data-testid={testId}
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value as MusicRole | "remove")}
-      className="h-8 rounded-md border bg-[var(--color-bg)] px-2 text-sm"
+      className="h-8 rounded-md border bg-[var(--color-bg)] px-2 text-sm disabled:opacity-50"
       style={{ borderColor: "var(--color-border)" }}
     >
       {SHARE_ROLES.map((r) => <option key={r.id} value={r.id}>{t(r.labelKey)}</option>)}
@@ -61,63 +66,52 @@ export interface ShareDialogProps {
 export function ShareDialog({ list, onClose }: ShareDialogProps) {
   const t = useT();
   const ws = useWorkspace().active?.id ?? "";
-  const roster = useMusicRoster(true);
+  const roster = useMusicRoster(true, true);
   const stored = useMusicMembers(list.id, true);
   const save = useSetMusicMembers();
+  const reread = useRereadMusicMembers(list.id);
+  const saving = save.isPending;
+  const draft = useMemberDraft(stored.data, saving);
+  const { ready, base, everyone, everyoneRole, picked } = draft;
 
-  const [everyone, setEveryone] = useState(false);
-  const [everyoneRole, setEveryoneRole] = useState<MusicRole>("viewer");
-  const [picked, setPicked] = useState<Map<string, MusicRole>>(() => new Map());
   const [query, setQuery] = useState("");
 
-  // Start from the stored list once; later refetches never overwrite what the owner is editing.
-  const seeded = useRef(false);
-  useEffect(() => {
-    if (seeded.current || !stored.data) return;
-    seeded.current = true;
-    const members: MusicMember[] = stored.data;
-    const wsEntry = members.find((m) => m.principal_type === "workspace");
-    setEveryone(!!wsEntry);
-    setEveryoneRole(wsEntry?.role ?? "viewer");
-    setPicked(new Map(members.filter((m) => m.principal_type === "user" && m.principal_id !== list.created_by).map((m) => [m.principal_id, m.role])));
-  }, [stored.data, list.created_by]);
-
   const names = useMemo(() => new Map(roster.members.map((m) => [m.user_id, m])), [roster.members]);
-  // Once the roster has loaded, someone no longer in the workspace is dropped on save (the server would refuse the whole list).
-  const people = [...picked].filter(([id]) => !roster.loaded || names.has(id));
+  const listed = [...picked].filter(([id]) => id !== list.created_by);
+  // Once the roster has loaded, someone it does not know has left the workspace: nobody to show, and no place taken (their row goes with the next save).
+  const people = listed.filter(([id]) => !roster.loaded || names.has(id));
   const full = people.length + (everyone ? 1 : 0) >= MAX_MUSIC_MEMBERS;
   // The workspace entry counts toward the cap: with 100 people it cannot be turned on without dropping someone.
   const everyoneBlocked = !everyone && people.length >= MAX_MUSIC_MEMBERS;
 
-  const needle = query.trim().toLowerCase();
+  const needle = foldForMatch(query.trim());
   const matches = needle
     ? roster.members.filter((m) => m.user_id !== list.created_by && !picked.has(m.user_id)
-        && (m.name.toLowerCase().includes(needle) || m.email.toLowerCase().includes(needle))).slice(0, 6)
+        && (foldForMatch(m.name).includes(needle) || foldForMatch(m.email).includes(needle))).slice(0, 6)
     : [];
 
-  const setRole = (id: string, r: MusicRole | "remove") => setPicked((prev) => {
-    const next = new Map(prev);
-    if (r === "remove") next.delete(id); else next.set(id, r);
-    return next;
-  });
-  const invite = (id: string) => { setPicked((prev) => new Map(prev).set(id, "viewer")); setQuery(""); };
+  const invite = (id: string) => { draft.setPerson(id, "viewer"); setQuery(""); };
 
   const onDone = () => {
-    const members: Array<Pick<MusicMember, "principal_type" | "principal_id" | "role">> = [];
+    const members: MusicMemberEntry[] = [];
     if (everyone) members.push({ principal_type: "workspace", principal_id: ws, role: everyoneRole });
-    for (const [id, role] of people) members.push({ principal_type: "user", principal_id: id, role });
-    members.splice(MAX_MUSIC_MEMBERS);
-    save.mutate({ id: list.id, members }, {
+    for (const [id, role] of listed) members.push({ principal_type: "user", principal_id: id, role });
+    save.mutate({ id: list.id, members, base }, {
       onSuccess: () => onClose(),
-      onError: () => toast.error(t("common.error.somethingWentWrong")),
+      onError: (err) => {
+        const refusal = memberRefusal(err, "music.description.sharingFull");
+        toast.error(t(refusal?.reason ?? "common.error.somethingWentWrong"));
+        if (!refusal) return;
+        roster.retry();
+        draft.goOn(base, refusal.gone, reread());
+      },
     });
   };
 
-  const ready = !!stored.data;
   const everyoneLabel = t("album.label.everyoneInThisWorkspace");
 
   return (
-    <Modal onClose={() => { if (!save.isPending) onClose(); }} labelledBy="music-share-title">
+    <Modal onClose={() => { if (!saving) onClose(); }} labelledBy="music-share-title">
       <div className="flex flex-col gap-4" data-testid="share-dialog">
         <h2 id="music-share-title" className="text-lg font-semibold" dir="auto">{t("music.heading.shareTitle", { title: list.title })}</h2>
 
@@ -129,12 +123,13 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("music.placeholder.addPeople")}
               aria-label={t("music.placeholder.addPeople")}
-              disabled={full}
+              disabled={saving || full}
               className={`${FIELD} ps-8`}
               style={{ borderColor: "var(--color-border)" }}
               data-testid="share-invite-input"
             />
-            {needle && (
+            {/* No one can be picked before the list they join is there; the spinner or the error below says so. */}
+            {needle && ready && (
               matches.length === 0 ? (
                 <MusicEmpty size="inline" icon={UserSearch} title={t("music.empty.noPeopleFound")} description={t("music.description.searchByNameOrEmail")} />
               ) : (
@@ -145,8 +140,9 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
                         type="button"
                         data-invite={m.user_id}
                         aria-label={t("music.accessibility.addPersonName", { name: m.name })}
+                        disabled={saving}
                         onClick={() => invite(m.user_id)}
-                        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+                        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start hover:bg-[var(--color-bg-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50"
                       >
                         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-bg-tertiary)] text-xs font-semibold">{initialsOf(m.name)}</span>
                         <span className="min-w-0">
@@ -183,7 +179,7 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
                           <span className="block truncate text-sm font-medium" dir="auto">{name}</span>
                           {who && <span className="block truncate text-xs text-[var(--color-text-secondary)]" dir="auto">{who.email}</span>}
                         </span>
-                        <RoleSelect value={role} onChange={(r) => setRole(id, r)} label={t("album.label.roleForName", { name })} removable testId={`share-role-${id}`} />
+                        <RoleSelect value={role} onChange={(r) => draft.setPerson(id, r === "remove" ? null : r)} disabled={saving} label={t("album.label.roleForName", { name })} removable testId={`share-role-${id}`} />
                       </li>
                     );
                   })}
@@ -222,7 +218,8 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
             {everyone && (
               <RoleSelect
                 value={everyoneRole}
-                onChange={(r) => { if (r !== "remove") setEveryoneRole(r); }}
+                onChange={(r) => { if (r !== "remove") draft.setEveryoneRole(r); }}
+                disabled={saving}
                 label={t("album.label.roleForName", { name: everyoneLabel })}
                 testId="share-everyone-role"
               />
@@ -234,8 +231,8 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
               aria-labelledby="music-share-everyone-label"
               data-testid="share-everyone-switch"
               aria-describedby={everyoneBlocked ? "music-share-full" : undefined}
-              disabled={!ready || everyoneBlocked}
-              onClick={() => setEveryone((v) => !v)}
+              disabled={saving || !ready || everyoneBlocked}
+              onClick={() => draft.setEveryone(!everyone)}
               className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-50 ${everyone ? "bg-[var(--color-primary)]" : "bg-[var(--color-input-border)]"}`}
             >
               <span className={`absolute top-[3px] size-[18px] rounded-full bg-[var(--color-bg)] shadow transition-[inset-inline-start] ${everyone ? "start-[21px]" : "start-[3px]"}`} />
@@ -246,8 +243,9 @@ export function ShareDialog({ list, onClose }: ShareDialogProps) {
         <p className="text-xs text-[var(--color-text-secondary)]">{t("music.description.songsStayInFiles")}</p>
 
         <div className="flex justify-end">
-          <button type="button" className={BTN_PRIMARY} onClick={onDone} disabled={save.isPending || !ready} data-testid="share-done">
-            {save.isPending && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+          {/* The focus is on this button when a save starts, and stays there: `disabled` would drop it, and Escape and Tab with it. */}
+          <button type="button" className={`${BTN_PRIMARY} aria-disabled:opacity-50`} onClick={() => { if (!saving) onDone(); }} disabled={!ready} aria-disabled={saving || undefined} aria-busy={saving || undefined} data-testid="share-done">
+            {saving && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
             {t("sharing.done")}
           </button>
         </div>

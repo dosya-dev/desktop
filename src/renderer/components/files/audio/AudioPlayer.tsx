@@ -50,7 +50,10 @@ export function AudioPlayer({ file, files, rawUrl, version, onNavigate }: Props)
   const decodeFailed = failedUrl === rawUrl;
 
   const { tags, artworkUrl } = useAudioTags(rawUrl, file.name);
-  const cacheKey = useMemo(() => `${file.id}:${version ?? 'current'}`, [file.id, version]);
+  const cacheKey = useMemo(
+    () => `${file.id}:${version ?? new URL(rawUrl, window.location.href).searchParams.get('_t') ?? 'current'}`,
+    [file.id, version, rawUrl],
+  );
   const { peaks, state: waveState } = usePeaks(rawUrl, cacheKey, file.size_bytes);
 
   const title = tags.title || stripExt(file.name);

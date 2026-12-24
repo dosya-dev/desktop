@@ -7,7 +7,12 @@ import { CHAT_CLOSE_NOT_AVAILABLE } from './types';
 // injected WebSocket and timers.
 
 export type ConnState = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'polling' | 'closed';
-export type ClientEvent = { type: 'state'; state: ConnState } | { type: 'frame'; frame: ServerFrame };
+export type ClientEvent =
+  | { type: 'state'; state: ConnState }
+  /** `status` only when the frame stands for a plain request that failed: what the server answered, 0 for nothing. */
+  | { type: 'frame'; frame: ServerFrame; status?: number }
+  /** Without a live connection, the list could be read over a plain request. */
+  | { type: 'polled' };
 export type ChatErrorCode = Extract<ServerFrame, { type: 'error' }>['code'];
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ChatErrorCode>([
@@ -259,6 +264,7 @@ export class SupportChatClient {
         this.lastCreatedAt = Math.max(this.lastCreatedAt, m.created_at);
         if (m.author_type !== 'user') this.deps.onEvent({ type: 'frame', frame: { v: 1, type: 'message', message: this.live(m) } });
       }
+      this.deps.onEvent({ type: 'polled' });
     } catch { /* next tick tries again */ }
   }
 
@@ -283,7 +289,7 @@ export class SupportChatClient {
           this.track({ v: 1, type: 'ack', id, message });
           this.emit({ v: 1, type: 'ack', id, message });
         },
-        (err) => this.emit({ v: 1, type: 'error', code: restErrorCode(err) ?? 'bad_frame', message: 'send_failed' }),
+        (err) => this.emitRestError(err, id),
       );
     } else if (frame.type === 'seen') {
       rest.postSeen().catch(() => undefined);
@@ -307,13 +313,18 @@ export class SupportChatClient {
     this.emit(frame);
   }
 
-  private emitRestError(err: unknown): void {
+  private emitRestError(err: unknown, messageId?: string): void {
     const code = restErrorCode(err) ?? 'bad_frame';
-    this.emit({ v: 1, type: 'error', code, message: code });
+    // Every api client puts the answer's status on its errors; one without found no answer.
+    const status = (err as { status?: unknown } | null)?.status;
+    this.emit(
+      messageId ? { v: 1, type: 'error', code, message: 'send_failed', id: messageId } : { v: 1, type: 'error', code, message: code },
+      typeof status === 'number' ? status : 0,
+    );
   }
 
-  private emit(frame: ServerFrame): void {
-    if (this.wanted) this.deps.onEvent({ type: 'frame', frame });
+  private emit(frame: ServerFrame, status?: number): void {
+    if (this.wanted) this.deps.onEvent({ type: 'frame', frame, ...(status === undefined ? {} : { status }) });
   }
 
   /** A REST row as a live message: the persona is known when it is the conversation's own. */

@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vite
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-vi.mock('./FilePreviewImage', () => ({ FilePreviewImage: () => <img alt="still" /> }));
+vi.mock('./FilePreviewImage', () => ({ FilePreviewImage: ({ query }: { query?: string }) => <img alt="still" data-query={query} /> }));
 // Desktop delta from the web test: fileRawUrl() resolves through apiBase(),
 // which throws until main.tsx's IPC round trip primes it - mock the module
 // the same way the web test mocks '@/api/client' for its API_BASE constant.
@@ -55,6 +55,12 @@ describe('LivePhotoStage', () => {
     act(() => { video(c).dispatchEvent(new Event('ended')); });
     expect(video(c).dataset.playing).toBe('false');
     expect(badge(c).style.color).toBe('');
+  });
+
+  it('asks for the photo with the token of its lock, and for the video, which has none, without it', () => {
+    const c = render(<LivePhotoStage file={still} twinId="v" query="ut=ut_1" />);
+    expect(c.querySelector('img')!.dataset.query).toBe('ut=ut_1');
+    expect(video(c).src).not.toContain('ut_1');
   });
 
   it('pointer leave pauses and rewinds', () => {

@@ -47,7 +47,7 @@ test.describe("Upload queue vs workspace switch", () => {
         return body.count as number;
       });
 
-    // Exactly the 3 concurrent slots should have called /api/upload/init.
+    // Exactly the 3 concurrent slots should have started an upload.
     await expect.poll(readInitCount, { timeout: 5_000 }).toBe(3);
 
     await appPage.getByRole("button", { name: /Test Workspace/ }).click();
@@ -56,8 +56,8 @@ test.describe("Upload queue vs workspace switch", () => {
     await expect(appPage.getByText(/Uploads canceled/i)).toBeVisible({ timeout: 10_000 });
     await expect(appPage.getByText("race-0.bin")).toBeHidden({ timeout: 10_000 });
 
-    // No further /api/upload/init calls should ever happen for the old
-    // workspace's 2 leftover "pending" items - the count must stay at
+    // No further upload should ever start for the old workspace's 2
+    // leftover "pending" items - the count must stay at
     // exactly the 3 that were already in flight *before* the switch. (A
     // baseline taken only *after* the switch/toast is too late: the
     // resurrection races the toast itself, so it can already have happened

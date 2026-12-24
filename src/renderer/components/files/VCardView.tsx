@@ -1,6 +1,7 @@
 // Ported from apps/web/src/components/vcard-viewer.tsx (read-only) - keep in sync with the web copy.
 // The desktop viewer is read-only: ContactEditor/EditList and the save path are
 // intentionally absent.
+import { foldForMatch } from "@/lib/fold";
 import { useEffect, useMemo, useState } from "react";
 import {
   Phone, Mail, MapPin, Globe, Cake, StickyNote, Building2, Copy, Check, Search,
@@ -39,13 +40,13 @@ export function VCardView({ file, rawUrl }: Props) {
 
   const filtered = useMemo(() => {
     if (!cards) return [];
-    const q = query.trim().toLowerCase();
+    const q = foldForMatch(query.trim());
     if (!q) return cards.map((c, i) => ({ c, i }));
     return cards.map((c, i) => ({ c, i })).filter(({ c }) =>
-      c.fullName.toLowerCase().includes(q) ||
-      c.emails.some((e) => e.value.toLowerCase().includes(q)) ||
-      c.phones.some((p) => p.value.toLowerCase().includes(q)) ||
-      (c.org ?? "").toLowerCase().includes(q));
+      foldForMatch(c.fullName).includes(q) ||
+      c.emails.some((e) => foldForMatch(e.value).includes(q)) ||
+      c.phones.some((p) => foldForMatch(p.value).includes(q)) ||
+      foldForMatch(c.org ?? "").includes(q));
   }, [cards, query]);
 
   if (state === "loading") {

@@ -11,7 +11,7 @@
  * before the stored answer is tried.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { validId } from "./music-cache.ts";
 
@@ -22,14 +22,16 @@ export interface AccountResolverDeps {
   apiBase: string;
   /** The API session cookie as a `name=value` pair, or null when signed out. */
   cookie(): Promise<string | null>;
-  fetch?: typeof fetch;
+  /** Sends the session cookie along by itself (api-fetch.ts). */
+  fetch(url: string, init: RequestInit): Promise<Response>;
   timeoutMs?: number;
 }
 
 export function createAccountResolver(deps: AccountResolverDeps): { accountId(): Promise<string | null>; forget(): void } {
   const sessionFile = join(deps.root, "session.json");
   const known = new Map<string, string>();
-  const doFetch = deps.fetch ?? fetch;
+  /** Counted up by forget(): an answer that was asked for before it is not kept. */
+  let round = 0;
   const timeoutMs = deps.timeoutMs ?? ACCOUNT_LOOKUP_TIMEOUT_MS;
 
   async function accountId(): Promise<string | null> {
@@ -38,24 +40,30 @@ export function createAccountResolver(deps: AccountResolverDeps): { accountId():
     const hash = createHash("sha256").update(c).digest("hex");
     const hit = known.get(hash);
     if (hit) return hit;
+    const asked = round;
     try {
-      const res = await doFetch(`${deps.apiBase}/api/me`, { headers: { Cookie: c }, signal: AbortSignal.timeout(timeoutMs) });
+      const res = await deps.fetch(`${deps.apiBase}/api/me`, { signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) {
         const id = ((await res.json()) as { user?: { id?: unknown } })?.user?.id;
         if (validId(id)) {
+          if (asked !== round) return null; // signed out, or cleared, while it was asked
           known.set(hash, id);
           await mkdir(deps.root, { recursive: true });
           await writeFile(sessionFile, JSON.stringify({ hash, accountId: id }), { mode: 0o600 }).catch(() => {});
           return id;
         }
       }
-      if (res.status === 401) return null;
+      if (res.status === 401) {
+        // This session is over. Its stored answer must not speak for it once the computer is offline.
+        await forgetStored(hash);
+        return null;
+      }
     } catch {
       // Offline, or no answer in time: fall through to the stored answer.
     }
     try {
       const saved = JSON.parse(await readFile(sessionFile, "utf8")) as { hash?: unknown; accountId?: unknown };
-      if (saved.hash === hash && validId(saved.accountId)) {
+      if (asked === round && saved.hash === hash && validId(saved.accountId)) {
         known.set(hash, saved.accountId);
         return saved.accountId;
       }
@@ -65,5 +73,20 @@ export function createAccountResolver(deps: AccountResolverDeps): { accountId():
     return null;
   }
 
-  return { accountId, forget: () => known.clear() };
+  async function forgetStored(hash: string): Promise<void> {
+    try {
+      const saved = JSON.parse(await readFile(sessionFile, "utf8")) as { hash?: unknown };
+      if (saved.hash === hash) await rm(sessionFile, { force: true });
+    } catch {
+      // Nothing stored.
+    }
+  }
+
+  return {
+    accountId,
+    forget: () => {
+      round++;
+      known.clear();
+    },
+  };
 }

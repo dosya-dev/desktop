@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+const { get, me } = vi.hoisted(() => ({ get: vi.fn(), me: { roleId: "role_member", roleName: "Member" } }));
 vi.mock("@/lib/api-client", () => ({
   apiBase: () => "https://api.example.com",
   api: { get, post: vi.fn(), put: vi.fn(), delete: vi.fn() },
@@ -15,7 +15,7 @@ vi.mock("@/lib/api-client", () => ({
   ApiError: class ApiError extends Error {},
   NetworkError: class NetworkError extends Error {},
 }));
-vi.mock("@/lib/use-permissions", () => ({ usePermissions: () => ({ can: () => true, userId: "u1" }) }));
+vi.mock("@/lib/use-permissions", () => ({ usePermissions: () => ({ can: () => true, userId: "u1", ...me }) }));
 vi.mock("@/components/files/FilePreviewImage", () => ({ FilePreviewImage: () => null }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
@@ -146,5 +146,22 @@ describe("FileDetailPanel empty sections", () => {
     const box = document.querySelector('[data-testid="share-links-error"] [data-error-state="inline"]')!;
     expect(box.textContent).toContain("Couldn't load links");
     expect(box.querySelector("[data-empty-error-icon]")).not.toBeNull();
+  });
+});
+
+describe("deleting somebody else's comment", () => {
+  const offered = async (roleId: string, roleName: string) => {
+    Object.assign(me, { roleId, roleName });
+    await render("comments");
+    return document.querySelector('[data-testid="comment-c1-delete"]') !== null;
+  };
+
+  // The rule of the server: the two built-in roles, whatever they are called.
+  it("is offered to an administrator, also when the role has another name", async () => {
+    expect(await offered("role_admin", "Administrator")).toBe(true);
+  });
+
+  it("is not offered to a role somebody made and named Admin", async () => {
+    expect(await offered("role_x1", "Admin")).toBe(false);
   });
 });

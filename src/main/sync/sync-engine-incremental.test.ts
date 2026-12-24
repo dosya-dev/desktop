@@ -71,7 +71,7 @@ describe("two-way incremental planning in the engine", () => {
       pair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", notices: new Map(), syncing: false,
       localDirty: true, lastFullLocalScanAt: 0, queuedSync: false,
       watcher: { isWatching: () => true, isDegraded: () => false },
-      poller: { isStoreBacked: () => true, triggerNow: () => {}, setAppVisible: () => {} },
+      poller: { isStoreBacked: () => true, remoteStore: () => store, triggerNow: () => {}, setAppVisible: () => {} },
     };
     engine.runtimes.set(pair.id, rt);
   });
@@ -253,7 +253,7 @@ describe("two-way cycles and an unavailable root or a paused watcher", () => {
       pair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", notices: new Map(), syncing: false,
       localDirty: true, lastFullLocalScanAt: 0, queuedSync: false,
       watcher: { isWatching: () => true, isDegraded: () => false, stop: async () => {}, start: () => {} },
-      poller: { isStoreBacked: () => true, triggerNow: () => {}, setAppVisible: () => {}, stop: () => {}, start: () => {} },
+      poller: { isStoreBacked: () => true, remoteStore: () => store, triggerNow: () => {}, setAppVisible: () => {}, stop: () => {}, start: () => {} },
     };
     engine.runtimes.set(pair.id, rt);
   });
@@ -385,7 +385,7 @@ describe("two-way catch-up after a gap", () => {
       pair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", notices: new Map(), syncing: false,
       localDirty: false, lastFullLocalScanAt: Date.now(), queuedSync: false,
       watcher: { isWatching: () => true, isDegraded: () => false, stop: async () => {}, start: () => {} },
-      poller: { isStoreBacked: () => true, triggerNow: () => { triggers++; }, setAppVisible: () => {}, stop: () => {}, start: () => {} },
+      poller: { isStoreBacked: () => true, remoteStore: () => store, triggerNow: () => { triggers++; }, setAppVisible: () => {}, stop: () => {}, start: () => {} },
     };
     engine.runtimes.set(pair.id, rt);
   });

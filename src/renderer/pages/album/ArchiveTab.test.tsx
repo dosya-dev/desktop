@@ -34,7 +34,7 @@ vi.mock("@/components/files/FileViewer", () => ({
 }));
 vi.mock("@/components/files/ShareModal", () => ({ ShareModal: () => null }));
 vi.mock("@/components/files/FilePreviewImage", () => ({ FilePreviewImage: () => null }));
-vi.mock("@/lib/resource-budget", () => ({ useResourceBudget: () => ({ maxListPages: 5 }) }));
+vi.mock("@/lib/resource-budget", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/resource-budget")>()), useResourceBudget: () => ({ maxListPages: 5 }) }));
 
 const { ArchiveTab } = await import("./ArchiveTab");
 

@@ -9,7 +9,7 @@
 // file uses - see vitest.config.ts's include list and package.json's
 // test:unit glob exclusion.
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSink, writeSink, closeSink, abortAllSinks, openSinkCount } from "./lan-receive";
@@ -28,12 +28,14 @@ describe("lan-receive sink cleanup", () => {
       expect(opened.ok && opened.id).toBeTruthy();
       await writeSink(opened.id!, new Uint8Array(16));
       expect(openSinkCount()).toBe(1);
-      expect(existsSync(join(dir, "partial.bin"))).toBe(true);
+      // Half a file is on disk, but not under the name the user chose.
+      expect(existsSync(join(dir, "partial.bin"))).toBe(false);
+      expect(readdirSync(dir).length).toBe(1);
 
       await abortAllSinks();
 
       expect(openSinkCount()).toBe(0); // no sink may survive abortAllSinks
-      expect(existsSync(join(dir, "partial.bin"))).toBe(false); // the partial file must be removed
+      expect(readdirSync(dir)).toEqual([]); // the partial file must be removed
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -62,6 +64,41 @@ describe("lan-receive sink cleanup", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps the older copy until the new file is complete", async () => {
+    const dir = scratch();
+    try {
+      const path = join(dir, "report.pdf");
+      writeFileSync(path, "older copy");
+      const deps = { showSaveDialog: async () => ({ canceled: false, filePath: path }), downloadsDir: () => dir };
+
+      const cut = await openSink("report.pdf", 10, deps);
+      await writeSink(cut.id!, new Uint8Array(4));
+      await expect(closeSink(cut.id!)).rejects.toThrow(/closed mid-transfer/);
+      expect(readFileSync(path, "utf8")).toBe("older copy");
+
+      const whole = await openSink("report.pdf", 3, deps);
+      await writeSink(whole.id!, new Uint8Array([1, 2, 3]));
+      expect(readFileSync(path, "utf8")).toBe("older copy");
+      await closeSink(whole.id!);
+      expect([...readFileSync(path)]).toEqual([1, 2, 3]);
+      expect(readdirSync(dir)).toEqual(["report.pdf"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("suggests a plain file name whatever the sender calls the file", async () => {
+    const suggested: string[] = [];
+    const deps = {
+      showSaveDialog: async (o: { defaultPath: string }) => { suggested.push(o.defaultPath); return { canceled: true }; },
+      downloadsDir: () => join("/", "downloads"),
+    };
+    for (const name of ["../../.ssh/authorized_keys", "..\\..\\evil.dll", "photo\u202Egnp.exe", "..", ".bashrc", "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627.pdf", "Müller 2026.pdf"]) {
+      await openSink(name, 1, deps);
+    }
+    expect(suggested).toEqual(["authorized_keys", "evil.dll", "photognp.exe", "received-file", "bashrc", "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627.pdf", "Müller 2026.pdf"].map((n) => join("/", "downloads", n)));
   });
 
   it("closes a sink that received exactly its declared size", async () => {

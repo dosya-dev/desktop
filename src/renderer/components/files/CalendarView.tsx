@@ -3,6 +3,7 @@
 // anchors: the main window's setWindowOpenHandler hands http(s) URLs to the
 // system browser. Download event saves a Blob through an <a download>, which
 // Electron answers with its own save dialog.
+import { foldForMatch } from "@/lib/fold";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bell, CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Clock, Download, Loader2, MapPin, Repeat, Search, StickyNote,
@@ -10,7 +11,7 @@ import {
 } from "lucide-react";
 import {
   calendarSpan, dayKey, googleCalendarLink, occurrenceDays, singleEventIcs,
-  type IcalCalendar, type IcalEvent, type IcalOccurrence, type IcalPartStat, type IcalPerson,
+  type Expansion, type IcalCalendar, type IcalEvent, type IcalOccurrence, type IcalPartStat, type IcalPerson,
 } from "@dosya-dev/shared/files/ical";
 import { colorFor, initials } from "@/lib/file-type";
 import { describeRule, formatDateWith, readCalendar, type ParsedCalendar } from "@/lib/calendar-read";
@@ -38,6 +39,7 @@ const DAY_MS = 86_400_000;
 const tzOf = (allDay: boolean) => (allDay ? "UTC" : undefined);
 const fmtTime = (ms: number) => formatDateWith(new Date(ms), { hour: "numeric", minute: "2-digit" });
 const fmtDay = (ms: number, allDay: boolean) => formatDateWith(new Date(ms), { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tzOf(allDay) });
+const fmtDate = (ms: number) => formatDateWith(new Date(ms), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const fmtMonth = (y: number, m: number) => formatDateWith(new Date(Date.UTC(y, m - 1, 1)), { month: "long", year: "numeric", timeZone: "UTC" });
 const fmtNumber = (n: number) => formatters().formatNumber(n);
 const viewerZone = (() => {
@@ -120,7 +122,7 @@ function firstOnOrAfter(occ: IcalOccurrence[], key: string): number {
 
 function matches(o: IcalOccurrence, q: string): boolean {
   const ev = o.event;
-  return ev.summary.toLowerCase().includes(q) || (ev.location?.toLowerCase().includes(q) ?? false) || (ev.description?.toLowerCase().includes(q) ?? false);
+  return foldForMatch(ev.summary).includes(q) || foldForMatch(ev.location ?? "").includes(q) || foldForMatch(ev.description ?? "").includes(q);
 }
 
 // ── Component ──────────────────────────────────────────────────────────────
@@ -163,11 +165,11 @@ export function CalendarView({ file, rawUrl, source, oversize }: Props) {
   // Not a calendar after all (or unreadable): the text viewer shows what it is.
   if ("failed" in loaded || loaded.parsed.occ.length === 0) return <>{source}</>;
 
-  const { cal, occ } = loaded.parsed;
-  if (cal.events.length === 1 && !cal.events[0].rule) {
+  const { cal, occ, cut } = loaded.parsed;
+  if (cal.events.length === 1 && !cal.events[0].rule && cal.events[0].rdates.length === 0) {
     return <SingleEvent occ={occ[0]} cal={cal} text={loaded.text} fileName={file.name} source={source} />;
   }
-  return <CalendarBrowser key={rawUrl} cal={cal} occ={occ} text={loaded.text} fileName={file.name} source={source} />;
+  return <CalendarBrowser key={rawUrl} cal={cal} occ={occ} cut={cut} text={loaded.text} fileName={file.name} source={source} />;
 }
 
 type View = "agenda" | "month" | "details" | "source";
@@ -192,7 +194,7 @@ function ViewTabs({ view, setView, views }: { view: View; setView: (v: View) => 
   );
 }
 
-function CalendarBrowser({ cal, occ, text, fileName, source }: { cal: IcalCalendar; occ: IcalOccurrence[]; text: string; fileName: string; source: ReactNode }) {
+function CalendarBrowser({ cal, occ, cut, text, fileName, source }: { cal: IcalCalendar } & Expansion & { text: string; fileName: string; source: ReactNode }) {
   const tr = useT();
   const name = cal.name || fileName.replace(/\.(ics|ical|icalendar)$/i, "");
   const color = dotColor(name);
@@ -214,15 +216,27 @@ function CalendarBrowser({ cal, occ, text, fileName, source }: { cal: IcalCalend
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const id = setTimeout(() => setQ(query.trim().toLowerCase()), 150);
+    const id = setTimeout(() => setQ(foldForMatch(query.trim())), 150);
     return () => clearTimeout(id);
   }, [query]);
 
   const years = useMemo(() => {
     const counts = new Map<number, number>();
-    for (const ev of cal.events) if (!ev.recurrenceId) counts.set(ev.start.y, (counts.get(ev.start.y) ?? 0) + 1);
+    const add = (y: number) => counts.set(y, (counts.get(y) ?? 0) + 1);
+    if (!cut) {
+      for (const ev of cal.events) if (!ev.recurrenceId) add(ev.start.y);
+    } else {
+      // The list may begin after an event did, and a button leads into the
+      // list: an event counts for the year of the first date it has there.
+      const seen = new Set<IcalEvent>();
+      for (const o of occ) {
+        if (o.event.recurrenceId || seen.has(o.event)) continue;
+        seen.add(o.event);
+        add(keyParts(dayKey(o.start, o.allDay, viewerZone))[0]);
+      }
+    }
     return [...counts.entries()].sort((a, b) => a[0] - b[0]);
-  }, [cal]);
+  }, [cal, occ, cut]);
 
   const span = useMemo(() => {
     const { first, last } = calendarSpan(cal);
@@ -320,6 +334,11 @@ function CalendarBrowser({ cal, occ, text, fileName, source }: { cal: IcalCalend
                 />
               </label>
             </div>
+            {cut && (
+              <p className="border-b border-[var(--color-border)] px-4 py-2 text-xs text-[var(--color-text-muted)]">
+                {tr("common.description.eventsOutsideRangeMissing", { from: fmtDate(cut.from), to: fmtDate(cut.to) })}
+              </p>
+            )}
             <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
               {view === "month" ? (
                 <MonthGrid occ={occ} y={ym[0]} m={ym[1]} selected={selected} onPick={setSelected} color={color} />
@@ -440,16 +459,15 @@ function Agenda({ occ, indices, selected, onPick, color }: { occ: IcalOccurrence
 }
 
 function monthBuckets(occ: IcalOccurrence[], first: number, cells: number, lead: number): Map<string, number[]> {
-  const startKey = new Date(first - lead * DAY_MS).toISOString().slice(0, 10);
-  const endKey = new Date(first + (cells - lead) * DAY_MS).toISOString().slice(0, 10);
+  const shown = { from: first - lead * DAY_MS, to: first + (cells - lead) * DAY_MS };
+  const startKey = new Date(shown.from).toISOString().slice(0, 10);
+  const endKey = new Date(shown.to).toISOString().slice(0, 10);
   const buckets = new Map<string, number[]>();
-  const from = first - (lead + 63) * DAY_MS;
-  let lo = 0, hi = occ.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (occ[mid].start < from) lo = mid + 1; else hi = mid; }
-  for (let i = lo; i < occ.length; i++) {
+  // From the top of the list: an event that began long ago may still run.
+  for (let i = 0; i < occ.length; i++) {
     const o = occ[i];
     if (o.start > first + (cells + 1) * DAY_MS) break;
-    for (const k of occurrenceDays(o, viewerZone)) {
+    for (const k of occurrenceDays(o, viewerZone, shown)) {
       if (k < startKey || k >= endKey) continue;
       let b = buckets.get(k);
       if (!b) { b = []; buckets.set(k, b); }

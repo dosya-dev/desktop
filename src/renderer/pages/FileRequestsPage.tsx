@@ -1,4 +1,4 @@
-import { useState, useId } from "react";
+import { useRef, useState, useId } from "react";
 import { ErrorState } from "@/components/ErrorState";
 import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
@@ -17,7 +17,9 @@ import {
   ChevronRight,
   Loader2,
 } from "lucide-react";
+import { LIMITS } from "@dosya-dev/shared";
 import { api, ApiError } from "@/lib/api-client";
+import { splitEmails } from "@/lib/split-emails";
 import { useWorkspace } from "@/lib/workspace-context";
 import { formatBytes, formatDate, formatRelative } from "@/lib/format";
 import { toast } from "sonner";
@@ -107,6 +109,11 @@ export function FileRequestsPage() {
   const [message, setMessage] = useState("");
   const [maxFiles, setMaxFiles] = useState("");
   const [expiryDays, setExpiryDays] = useState("7");
+  // The last try was stopped at the address; goes away when the field changes.
+  const [badEmail, setBadEmail] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const expiryRef = useRef<HTMLInputElement>(null);
+  const maxFilesRef = useRef<HTMLInputElement>(null);
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["file-requests", active?.id],
@@ -118,8 +125,8 @@ export function FileRequestsPage() {
   });
 
   const createMut = useMutation({
-    mutationFn: () =>
-      api.post("/api/file-requests/create", {
+    mutationFn: (emails: string[]) =>
+      api.post<{ ok: boolean; not_mailed?: string[] }>("/api/file-requests/create", {
         workspace_id: active!.id,
         title: title.trim(),
         message: message.trim() || null,
@@ -128,16 +135,35 @@ export function FileRequestsPage() {
         // RECIPIENTS GO IN `emails`, AS AN ARRAY. This used to send
         // recipient_email, which the endpoint does not read at all - so the
         // request was created, nobody was invited, and nothing said so.
-        emails: email.trim() ? [email.trim()] : undefined,
+        emails: emails.length ? emails : undefined,
       }),
-    onSuccess: () => {
+    onSuccess: (res, emails) => {
       queryClient.invalidateQueries({ queryKey: ["file-requests"] });
       setShowCreate(false);
       setTitle(""); setEmail(""); setMessage(""); setMaxFiles(""); setExpiryDays("7");
-      toast.success(email.trim() ? t("file-requests.label.fileRequestSent") : t("file-requests.label.fileRequestCreated"));
+      const missed = res.not_mailed ?? [];
+      if (missed.length) {
+        toast.error(t("sharing.error.sentToSentOfEmailCountCouldNotReachFailed", {
+          sent: String(emails.length - missed.length), emailCount: String(emails.length), failed: missed.join(", "),
+        }));
+        return;
+      }
+      toast.success(emails.length ? t("file-requests.label.fileRequestSent") : t("file-requests.label.fileRequestCreated"));
     },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
+
+  const submitCreate = () => {
+    const typed = splitEmails(email);
+    setBadEmail(typed.rest !== "");
+    if (typed.rest) { emailRef.current?.focus(); return; }
+    // A number field hands over "" for text that is not a number, which would
+    // pass for "never expires" and "no limit". Only the field itself knows, and
+    // the browser says why right there.
+    const bad = [expiryRef.current, maxFilesRef.current].find((f) => f && !f.validity.valid);
+    if (bad) { bad.focus(); bad.reportValidity(); return; }
+    createMut.mutate(typed.found);
+  };
 
   const closeMut = useMutation({
     mutationFn: (id: string) => api.delete(`/api/file-requests/${id}`),
@@ -284,7 +310,8 @@ export function FileRequestsPage() {
               </div>
               <div>
                 <label htmlFor={`${fid}-email`} className="mb-1 block text-sm font-medium">{t("file-requests.label.inviteByEmailOptional")}</label>
-                <input id={`${fid}-email`} data-testid="create-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("file-requests.placeholder.recipientExampleCom")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                <input ref={emailRef} id={`${fid}-email`} data-testid="create-email" type="email" aria-invalid={badEmail || undefined} aria-describedby={badEmail ? `${fid}-email-error` : undefined} value={email} onChange={(e) => { setEmail(e.target.value); setBadEmail(false); }} placeholder={t("file-requests.placeholder.recipientExampleCom")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                {badEmail && <p id={`${fid}-email-error`} role="alert" className="mt-1 text-xs text-[var(--color-danger)]">{t("file-requests.error.enterAValidEmailAddress")}</p>}
               </div>
               <div>
                 <label htmlFor={`${fid}-message`} className="mb-1 block text-sm font-medium">{t("common.label.messageOptional")}</label>
@@ -293,17 +320,17 @@ export function FileRequestsPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor={`${fid}-expiry`} className="mb-1 block text-sm font-medium">{t("file-requests.label.expiresInDays")}</label>
-                  <input id={`${fid}-expiry`} data-testid="create-expiry" type="number" value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} min={1} max={90} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                  <input ref={expiryRef} id={`${fid}-expiry`} data-testid="create-expiry" type="number" value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} min={1} max={LIMITS.SHARE_MAX_EXPIRY_DAYS} step="any" className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
                 </div>
                 <div>
                   <label htmlFor={`${fid}-maxfiles`} className="mb-1 block text-sm font-medium">{t("file-requests.label.maxFiles")}</label>
-                  <input id={`${fid}-maxfiles`} data-testid="create-max-files" type="number" value={maxFiles} onChange={(e) => setMaxFiles(e.target.value)} min={1} placeholder={t("file-requests.placeholder.unlimited")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
+                  <input ref={maxFilesRef} id={`${fid}-maxfiles`} data-testid="create-max-files" type="number" value={maxFiles} onChange={(e) => setMaxFiles(e.target.value)} min={1} placeholder={t("file-requests.placeholder.unlimited")} className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-[var(--color-primary)]" style={{ borderColor: "var(--color-border)" }} />
                 </div>
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button data-testid="create-cancel" onClick={() => setShowCreate(false)} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
-              <button data-testid="create-submit" onClick={() => createMut.mutate()} disabled={!title.trim() || createMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
+              <button data-testid="create-submit" onClick={submitCreate} disabled={!title.trim() || createMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
                 {createMut.isPending ? t("common.status.creating") : t("file-requests.action.createRequest")}
               </button>
             </div>
@@ -378,8 +405,11 @@ function RequestDetailPanel({ request, onClose }: { request: FileRequest; onClos
   };
 
   const addMut = useMutation({
-    mutationFn: (value: string) => api.post(`/api/file-requests/${request.id}/recipients`, { email: value }),
-    onSuccess: () => { setNewEmail(""); setAddError(null); invalidate(); },
+    mutationFn: (value: string) => api.post<{ ok: boolean; email_sent?: boolean }>(`/api/file-requests/${request.id}/recipients`, { email: value }),
+    onSuccess: (res, value) => {
+      setNewEmail(""); setAddError(null); invalidate();
+      if (res.email_sent === false) toast.error(t("sharing.error.sentToSentOfEmailCountCouldNotReachFailed", { sent: "0", emailCount: "1", failed: value }));
+    },
     // 409 (already a recipient) and 410 (request closed) are both about the
     // address just typed, so they belong beside the field.
     onError: (e) => { setAddError(e instanceof ApiError ? e.message : t("file-requests.error.couldNotAddThatAddress")); setAddErrorRaw(e instanceof ApiError); },

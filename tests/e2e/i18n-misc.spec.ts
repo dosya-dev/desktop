@@ -196,16 +196,13 @@ test.describe("misc surfaces in Turkish", () => {
     fs.writeFileSync(path.join(folder, "refused.txt"), "refused");
     fs.writeFileSync(path.join(folder, "dropped.txt"), "dropped");
 
-    // Both inits succeed; refused.txt's bytes are answered 500 with no
-    // sentence (the helper's own fallback shows), dropped.txt's connection
-    // is cut (the transport's network error shows).
-    await page.route("**/api/upload/init", async (route) => {
-      const body = JSON.parse(route.request().postData() ?? "{}");
-      const session = body.file_name === "refused.txt" ? "sess_refused" : "sess_dropped";
-      return route.fulfill(json({ ok: true, session_id: session }));
+    // refused.txt is answered 500 with no sentence (the helper's own fallback
+    // shows), dropped.txt never gets through (the transport says that dosya
+    // cannot be reached). Both show after the third try, about four seconds in.
+    await page.route("**/api/upload/file*", (r) => {
+      const name = new URL(r.request().url()).searchParams.get("file_name");
+      return name === "refused.txt" ? r.fulfill(json({}, 500)) : r.abort("connectionreset");
     });
-    await page.route("**/api/upload/sess_refused*", (r) => r.fulfill(json({}, 500)));
-    await page.route("**/api/upload/sess_dropped*", (r) => r.abort("connectionreset"));
 
     await navigateTo(page, "/upload");
     await switchLanguage(page, "tr");
@@ -213,7 +210,7 @@ test.describe("misc surfaces in Turkish", () => {
 
     const root = page.getByTestId("upload-page");
     await expect(root).toContainText("Dosya yüklenemedi. (500)", { timeout: 15_000 });
-    await expect(root).toContainText("Ağ hatası oluştu.", { timeout: 15_000 });
+    await expect(root).toContainText("dosya.dev'e ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.", { timeout: 15_000 });
     expect(await leftoverEnglish(page, "[data-testid=upload-page]")).toEqual([]);
 
     fs.rmSync(dir, { recursive: true, force: true });
@@ -234,7 +231,7 @@ test.describe("a helper's failure in Turkish (archive save)", () => {
         pagination: { page: 1, per_page: 100, total_files: 1, total_pages: 1 },
         can_lock: true, can_hide: true, folder_view_only: false,
       })));
-    await page.route("**/api/files/f_zip/archive", (r) =>
+    await page.route("**/api/files/f_zip/archive?version=*", (r) =>
       r.fulfill(json({
         kind: "zip", archiveSize: 90_000, totalEntries: 1, truncated: false,
         entries: [{ i: 0, name: "readme.txt", size: 40, csize: 30, method: 0, dir: false, encrypted: false, mtime: null }],

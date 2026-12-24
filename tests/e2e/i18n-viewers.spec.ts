@@ -56,7 +56,7 @@ async function stubApi(page: Page) {
   // A twin that cannot load: the video player shows its failure card, and the
   // Live Photo still's badge reports the video as unavailable.
   await page.route("**/api/files/f_twin/raw*", (route) => route.fulfill({ status: 404, body: "" }));
-  await page.route("**/api/files/f_zip/archive", (route) =>
+  await page.route("**/api/files/f_zip/archive?version=*", (route) =>
     route.fulfill(ok({
       kind: "zip", archiveSize: 90_000, totalEntries: 12_000, truncated: true,
       entries: [
@@ -69,7 +69,7 @@ async function stubApi(page: Page) {
     })),
   );
   await page.route("**/api/files/f_zip/archive/entry*", (route) => route.fulfill(text("tide tables for the harbour")));
-  await page.route("**/api/files/f_badzip/archive", (route) =>
+  await page.route("**/api/files/f_badzip/archive?version=*", (route) =>
     route.fulfill({ status: 413, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Index over the cap" }) }),
   );
   await page.route("**/api/files/f_vcf/raw*", (route) =>

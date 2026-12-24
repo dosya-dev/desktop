@@ -93,7 +93,8 @@ test.describe("Workspace settings in Turkish", () => {
     const root = page.locator(SETTINGS);
 
     await openTab(page, "Üst sınırlar");
-    await expect(root).toContainText("Bir sınırı kaldırmak için değerini 0 yapın.");
+    // The three size limits may be left empty, and the empty field says what that means.
+    await expect(root.getByPlaceholder("Sınırsız")).toHaveCount(3);
     await expect(root).toContainText("Üye başına depolama alanı (GB)");
     expect(await leftoverEnglish(page, SETTINGS)).toEqual([]);
     await root.getByRole("button", { name: "Sınırları kaydet" }).click();

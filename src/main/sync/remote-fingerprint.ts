@@ -41,6 +41,10 @@ export function fileEntryHash(f: RemoteFileInfo): [number, number] {
   mixString(h, f.id);
   mixNumber(h, f.updated_at ?? 0);
   mixNumber(h, f.size_bytes ?? 0);
+  // The date is in whole seconds: a rename right after another change leaves
+  // it as it was, and nothing but the name or the folder tells.
+  mixString(h, f.name ?? "");
+  mixString(h, f.folder_id ?? "");
   return h;
 }
 

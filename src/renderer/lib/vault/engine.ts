@@ -6,7 +6,7 @@ import {
   openWorkspace as engineOpenWorkspace,
   readWorkspaceName as engineReadWorkspaceName,
   renameWorkspace as engineRenameWorkspace,
-  listFolder as engineListFolder,
+  openHeadSnapshot as engineOpenHeadSnapshot,
   uploadFile as engineUploadFile,
   downloadFileTo as engineDownloadFileTo,
   grantAccess as engineGrantAccess,
@@ -30,7 +30,17 @@ export const ENGINE_LOCKED = "e2ee: locked";
 export const ENGINE_NO_ACTIVE_WORKSPACE = "e2ee: no active workspace";
 export const ENGINE_RECOVERY_UNAVAILABLE = "e2ee: recovery unlock unavailable in this build";
 
-export type EncryptedEntry = { id: string; name: string; kind: "file" | "folder" };
+/**
+ * `folderId` is the folder an entry is really in. At the top of a Space that
+ * can be another one than the one listed: this app keeps its files there in
+ * `""`, the phone in `"root"`, and the list shows both. What is done with an
+ * entry has to name its own folder.
+ */
+export type EncryptedEntry = { id: string; name: string; kind: "file" | "folder"; folderId?: string };
+/** The two folders that together are the top of a Space, this app's own first. */
+const TOP_FOLDERS = ["", "root"];
+/** The hidden folder of the Vault album, at the top of a Space. Known by its id: a person's own folder may have any name. */
+const ALBUM_FOLDER_ID = "album-sys";
 export type WorkspaceMember = { userId: string; email: string; ed25519Pub: string; x25519Pub: string };
 
 /**
@@ -102,7 +112,12 @@ export interface E2eeEngine {
    */
   openWorkspace(id: string, selfFounded: boolean): Promise<void>;
   listFolder(folderId: string): Promise<EncryptedEntry[]>;
-  uploadFile(folderId: string, name: string, bytes: Uint8Array): Promise<void>;
+  /**
+   * Into the open Space, or into `spaceId`, any Space opened since the Vault
+   * was unlocked: an upload goes on in its own Space while the person looks
+   * at another one. Null when none was open as it began: it goes nowhere.
+   */
+  uploadFile(folderId: string, name: string, bytes: Uint8Array, spaceId?: string | null): Promise<void>;
   /**
    * Fetch, verify and decrypt a file one chunk at a time, handing each
    * plaintext chunk to `sink` in MANIFEST ORDER (that ordering is
@@ -110,11 +125,13 @@ export interface E2eeEngine {
    * the receiver can enforce it). There is no whole-buffer download on
    * purpose: holding a decrypted file in the renderer's heap and cloning it
    * across IPC cost twice the file across two processes (DSK-010).
+   * `spaceId` as in `uploadFile`.
    */
   downloadFileToSink(
     folderId: string,
     entryId: string,
     sink: (bytes: Uint8Array, index: number) => Promise<void>,
+    spaceId?: string | null,
   ): Promise<void>;
   /** The currently-open workspace's members (email + ed25519 signing pubkey for display/revoke). */
   listMembers(): Promise<WorkspaceMember[]>;
@@ -203,6 +220,14 @@ export function defaultEngine(): E2eeEngine {
   const { api: e2ee, transport } = buildE2eeClient();
   let session: Session | null = null;
   let ws: Workspace | null = null;
+  /**
+   * The Spaces opened since the Vault was unlocked, ONE handle each. The
+   * screen and every upload into a Space share it: a removed member's old key
+   * is replaced there, and the newest head this machine wrote is known there.
+   */
+  const spaces = new Map<string, Workspace>();
+  /** Counts the Spaces asked for, so a slow one never closes the one opened after it. */
+  let opens = 0;
   const highWater = createHighWaterPersistence(highWaterStore);
 
   /** The persisted mark to check `id`'s head against, and the hook that keeps it current. */
@@ -210,10 +235,63 @@ export function defaultEngine(): E2eeEngine {
     return { highWater: await highWater.load(s, id), onAdvance: highWater.onAdvance(s, id) };
   }
 
-  /** Builds a fresh `FileDeps` for a single call, after asserting we're unlocked with an open workspace. */
-  function fileDeps(): FileDeps {
-    if (!session || !ws) throw new Error(ENGINE_NO_ACTIVE_WORKSPACE);
-    return { api: e2ee, transport, session, ws };
+  /** Builds a fresh `FileDeps` for a single call into `spaceId` (or the open Space), after asserting we're unlocked and it is open. */
+  function fileDeps(spaceId?: string | null): FileDeps {
+    const space = spaceId === undefined ? ws : spaceId && spaces.get(spaceId);
+    if (!session || !space) throw new Error(ENGINE_NO_ACTIVE_WORKSPACE);
+    return { api: e2ee, transport, session, ws: space };
+  }
+
+  /** Opening a Space again renews its handle in place, so an upload into it goes on with what was just read. */
+  function keep(id: string, fresh: Workspace): Workspace {
+    const held = spaces.get(id);
+    if (!held) {
+      spaces.set(id, fresh);
+      return fresh;
+    }
+    // Read before this machine's own last write, which may have been the
+    // removal of a member: the handle already knows better.
+    if ((fresh.lastSeen?.version ?? 0) < (held.lastSeen?.version ?? 0)) return held;
+    return Object.assign(held, fresh);
+  }
+
+  /**
+   * `fileDeps` for one change of a Space. It can take long, also because the
+   * library lets the changes of one Space wait for each other, so at each
+   * step it takes this asks whether the Vault was locked meanwhile: that ends
+   * it. Which key is written with is the library's to see to.
+   */
+  function writeDeps(spaceId?: string | null): FileDeps {
+    const { session: s, ws: space } = fileDeps(spaceId);
+    const live = () => {
+      if (session !== s) throw new Error(ENGINE_LOCKED);
+    };
+    return {
+      session: s,
+      ws: space,
+      transport: {
+        ...transport,
+        async putChunk(url, bytes) {
+          live();
+          await transport.putChunk(url, bytes);
+        },
+      },
+      api: {
+        ...e2ee,
+        async chunkUploadUrl(...args) {
+          live();
+          return e2ee.chunkUploadUrl(...args);
+        },
+        async getHead(id) {
+          live();
+          return e2ee.getHead(id);
+        },
+        async commit(body) {
+          live();
+          return e2ee.commit(body);
+        },
+      },
+    };
   }
 
   return {
@@ -252,11 +330,13 @@ export function defaultEngine(): E2eeEngine {
       // from a Vault that still exists.
       session = null;
       ws = null;
+      spaces.clear();
     },
 
     lock() {
       session = null;
       ws = null;
+      spaces.clear();
     },
 
     personasIdentity() {
@@ -267,10 +347,16 @@ export function defaultEngine(): E2eeEngine {
 
     async createWorkspace(id, name) {
       if (!session) throw new Error(ENGINE_LOCKED);
-      ws = await engineCreateWorkspace(e2ee, session, id, {
+      const s = session;
+      const turn = ++opens;
+      const made = await engineCreateWorkspace(e2ee, s, id, {
         ...(name === undefined ? {} : { name }),
-        onAdvance: highWater.onAdvance(session, id),
+        onAdvance: highWater.onAdvance(s, id),
       });
+      // Locked meanwhile: the Space exists, but its key is not kept.
+      if (session !== s) return;
+      spaces.set(id, made);
+      if (turn === opens) ws = made;
     },
 
     async readWorkspaceName() {
@@ -289,8 +375,8 @@ export function defaultEngine(): E2eeEngine {
     },
 
     async renameWorkspace(name) {
-      if (!session || !ws) throw new Error(ENGINE_NO_ACTIVE_WORKSPACE);
-      await engineRenameWorkspace(e2ee, session, ws, name);
+      const d = writeDeps();
+      await engineRenameWorkspace(d.api, d.session, d.ws, name);
     },
 
     async setWorkspaceScope(workspaceId, globalWorkspaceId) {
@@ -299,6 +385,8 @@ export function defaultEngine(): E2eeEngine {
 
     async openWorkspace(id, selfFounded) {
       if (!session) throw new Error(ENGINE_LOCKED);
+      const s = session;
+      const turn = ++opens;
       // e2ee-core (P2b-log Task 2 fix): `selfFounded` must come from OUR OWN
       // persisted state, never from anything the server returns while
       // opening - see workspace.ts's `openWorkspace` doc comment for why a
@@ -307,21 +395,32 @@ export function defaultEngine(): E2eeEngine {
       // created, false for one merely discovered/shared (TOFU).
       // The persisted high-water mark is what makes rollback detection
       // survive this fresh handle - see `Workspace.floor` in workspace.ts.
-      ws = await engineOpenWorkspace(e2ee, session, id, { selfFounded, ...(await markOpts(session, id)) });
+      const fresh = await engineOpenWorkspace(e2ee, s, id, { selfFounded, ...(await markOpts(s, id)) });
+      // Locked meanwhile: its key is not kept.
+      if (session !== s) throw new Error(ENGINE_LOCKED);
+      const space = keep(id, fresh);
+      if (turn === opens) ws = space;
     },
 
     async listFolder(folderId) {
       if (!session || !ws) throw new Error(ENGINE_NO_ACTIVE_WORKSPACE);
-      const state = await engineListFolder(e2ee, session, ws, folderId);
-      return [...state.values()].map((e) => ({ id: e.id, name: e.name, kind: e.kind }));
+      // One verified head for both folders of the top.
+      const head = await engineOpenHeadSnapshot(e2ee, session, ws);
+      const entries: EncryptedEntry[] = [];
+      for (const home of TOP_FOLDERS.includes(folderId) ? TOP_FOLDERS : [folderId]) {
+        for (const e of (await head.folder(home)).values()) {
+          if (e.id !== ALBUM_FOLDER_ID) entries.push({ id: e.id, name: e.name, kind: e.kind, folderId: home });
+        }
+      }
+      return entries;
     },
 
-    async uploadFile(folderId, name, bytes) {
-      await engineUploadFile(fileDeps(), folderId, name, bytes);
+    async uploadFile(folderId, name, bytes, spaceId) {
+      await engineUploadFile(writeDeps(spaceId), folderId, name, bytes);
     },
 
-    async downloadFileToSink(folderId, entryId, sink) {
-      await engineDownloadFileTo(fileDeps(), folderId, entryId, sink);
+    async downloadFileToSink(folderId, entryId, sink, spaceId) {
+      await engineDownloadFileTo(fileDeps(spaceId), folderId, entryId, sink);
     },
 
     async listMembers() {

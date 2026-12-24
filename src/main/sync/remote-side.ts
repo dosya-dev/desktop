@@ -1,5 +1,5 @@
 import type { RemotePathRef } from "./case-collisions";
-import { isRemotePathIgnored, REMOTE_FOLDS_CASE, shouldIgnoreEntry } from "./ignore-rules";
+import { pathIgnoreTest, REMOTE_FOLDS_CASE } from "./ignore-rules";
 import { pathKey } from "./paths";
 import type { BaseView, RemoteFile, RemoteFolder, RemoteLookup } from "./planner";
 import type { ListedFile, RemoteListing } from "./remote-store";
@@ -197,34 +197,8 @@ export function buildRemoteSide(pair: SyncPair, listing: RemoteListing, base: Ba
   };
 }
 
-/**
- * isRemotePathIgnored, memoized per folder. A path is ignored when any folder
- * on it is, or when its last segment is; the folder answers repeat for every
- * file in the folder, so they are kept (one entry per folder, not per file).
- * Odd paths (empty segments) go straight to isRemotePathIgnored, which drops
- * empty segments its own way.
- */
+/** isRemotePathIgnored for a whole listing: the answers for folders are kept. */
 export function remoteIgnoreTest(pair: SyncPair): (relPath: string, isDir: boolean) => boolean {
-  const patterns = pair.excludedPatterns;
-  const root = pair.localPath.replace(/[\\/]+$/, "");
-  const dirMemo = new Map<string, boolean>();
-  const slow = (relPath: string, isDir: boolean) => isRemotePathIgnored(relPath, isDir, patterns, pair.localPath, REMOTE_FOLDS_CASE);
-  const odd = (relPath: string) => relPath === "" || relPath.startsWith("/") || relPath.endsWith("/") || relPath.includes("//");
-  const dirIgnored = (dirPath: string): boolean => {
-    const memo = dirMemo.get(dirPath);
-    if (memo !== undefined) return memo;
-    const cut = dirPath.lastIndexOf("/");
-    const result =
-      (cut !== -1 && dirIgnored(dirPath.slice(0, cut))) ||
-      shouldIgnoreEntry(dirPath.slice(cut + 1), true, patterns, `${root}/${dirPath}`, REMOTE_FOLDS_CASE);
-    dirMemo.set(dirPath, result);
-    return result;
-  };
-  return (relPath, isDir) => {
-    if (odd(relPath)) return slow(relPath, isDir);
-    if (isDir) return dirIgnored(relPath);
-    const cut = relPath.lastIndexOf("/");
-    if (cut !== -1 && dirIgnored(relPath.slice(0, cut))) return true;
-    return shouldIgnoreEntry(relPath.slice(cut + 1), false, patterns, `${root}/${relPath}`, REMOTE_FOLDS_CASE);
-  };
+  const reason = pathIgnoreTest(pair.localPath, pair.excludedPatterns, REMOTE_FOLDS_CASE);
+  return (relPath, isDir) => reason(relPath, isDir) !== null;
 }

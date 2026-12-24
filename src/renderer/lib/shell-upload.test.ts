@@ -9,8 +9,8 @@ const file = (token: string, path = "", size = 5) => ({ token, name: `${token}.t
 test("batches merge into one tree with every folder once", () => {
   const { tree, ids } = batchesToTree(
     [
-      { id: "b1", files: [file("a"), file("b", "Photos")], dirs: ["Photos"], hadDirectory: true, skipped: 1 },
-      { id: "b2", files: [file("c", "Photos/2024")], dirs: ["Photos", "Photos/2024"], hadDirectory: true, skipped: 2 },
+      { id: "b1", files: [file("a"), file("b", "Photos")], dirs: ["Photos"], hadDirectory: true, skipped: 1, unreadable: ["Photos/x.txt"] },
+      { id: "b2", files: [file("c", "Photos/2024")], dirs: ["Photos", "Photos/2024"], hadDirectory: true, skipped: 2, unreadable: ["y.txt"] },
     ],
     async () => new Uint8Array(),
   );
@@ -18,7 +18,8 @@ test("batches merge into one tree with every folder once", () => {
   assert.deepEqual(tree.entries.map((e) => [e.path, e.file.name]), [["", "a.txt"], ["Photos", "b.txt"], ["Photos/2024", "c.txt"]]);
   assert.deepEqual(tree.dirs.sort(), ["Photos", "Photos/2024"]);
   assert.equal(tree.skipped, 3);
-  assert.equal(batchFileCount([{ id: "x", files: [file("a"), file("b")], dirs: [], hadDirectory: false, skipped: 0 }]), 2);
+  assert.deepEqual(tree.unreadable, ["Photos/x.txt", "y.txt"]);
+  assert.equal(batchFileCount([{ id: "x", files: [file("a"), file("b")], dirs: [], hadDirectory: false, skipped: 0, unreadable: [] }]), 2);
 });
 
 test("a shell file uploads through the normal uploader, reading ranges by token", async () => {

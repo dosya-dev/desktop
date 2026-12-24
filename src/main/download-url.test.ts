@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildDownloadUrl } from "./download-url.ts";
+import { buildDownloadUrl, isUnlockToken } from "./download-url.ts";
 
 /**
  * Run with `npm run test:unit` - Node's own test runner, no Electron.
@@ -79,4 +79,19 @@ test("encodes the file id in both branches", () => {
     buildDownloadUrl(API, { fileId: "a b", archiveEntryIndex: 1 }),
     "https://api.dosya.dev/api/files/a%20b/archive/entry?i=1&dl=1",
   );
+});
+
+test("the token of a locked file goes along, for the file and for an entry in it", () => {
+  const unlockToken = "ut_Ab-3_x";
+  assert.equal(buildDownloadUrl(API, { fileId: "f1", unlockToken }), "https://api.dosya.dev/api/files/f1/download?ut=ut_Ab-3_x");
+  assert.equal(buildDownloadUrl(API, { fileId: "f1", version: 2, unlockToken }), "https://api.dosya.dev/api/files/f1/download?version=2&ut=ut_Ab-3_x");
+  assert.equal(
+    buildDownloadUrl(API, { fileId: "f1", archiveEntryIndex: 0, version: 2, unlockToken }),
+    "https://api.dosya.dev/api/files/f1/archive/entry?i=0&dl=1&version=2&ut=ut_Ab-3_x",
+  );
+});
+
+test("only what the API gives out is a token", () => {
+  for (const no of [undefined, null, 5, "", "ut_", "x", "ut_a&version=1", "ut_a/../b", "ut_ä", `ut_${"a".repeat(65)}`, { toString: () => "ut_a" }]) assert.equal(isUnlockToken(no), false, String(no));
+  assert.equal(isUnlockToken("ut_V1StGXR8_Z5jdHi6B-myT012"), true);
 });

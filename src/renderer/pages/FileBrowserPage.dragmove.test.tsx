@@ -4,6 +4,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -15,7 +16,7 @@ const { get, put, post } = vi.hoisted(() => ({
 const { readDroppedEntries, createFolderTree } = vi.hoisted(() => ({
   // A dropped folder "Photos" with nothing in it: enough to see where the
   // upload would build its tree, without reading real files.
-  readDroppedEntries: vi.fn(async () => ({ entries: [], dirs: ["Photos"], hadDirectory: true, skipped: 0 })),
+  readDroppedEntries: vi.fn(async () => ({ entries: [], dirs: ["Photos"], hadDirectory: true, skipped: 0, unreadable: [] })),
   createFolderTree: vi.fn(async (_dirs: string[], _root: string | null, _create: unknown) => ({ ids: new Map(), failed: [] })),
 }));
 vi.mock("@/lib/dropped-entries", async (importOriginal) => ({
@@ -27,7 +28,9 @@ vi.mock("@/lib/api-client", () => ({
   api: { get, put, post, delete: vi.fn(async () => ({ ok: true })) },
   apiBase: () => "https://api.example.com",
   apiRequest: vi.fn(),
-  ApiError: class ApiError extends Error {},
+  ApiError: class ApiError extends Error {
+    constructor(message: string, public status = 400, public data: Record<string, unknown> = {}) { super(message); }
+  },
 }));
 vi.mock("@/lib/workspace-context", () => ({
   useWorkspace: () => ({ active: { id: "ws1", name: "Team" }, workspaces: [], setActive: () => {} }),
@@ -46,6 +49,8 @@ vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
 }));
 
+import { toast } from "sonner";
+import { ApiError } from "@/lib/api-client";
 import { FileBrowserPage } from "./FileBrowserPage";
 import { DRAG_MOVE_TYPE } from "@/lib/drag-move";
 
@@ -65,11 +70,13 @@ const folderRow = (id: string, name: string) => ({
   id, name, file_count: 1, created_at: 1, updated_at: 1, lock_mode: "none", is_hidden: 0, origin: null,
 });
 
+let videos: { f1?: string; f2?: string } = {};
+
 function listing(breadcrumbs: { id: string; name: string }[]) {
   return {
     ok: true,
     folders: [folderRow("d1", "Docs"), folderRow("d2", "Photos")],
-    files: [fileRow("f1", "a.txt"), fileRow("f2", "b.txt")],
+    files: [{ ...fileRow("f1", "a.txt"), live_video_id: videos.f1 }, { ...fileRow("f2", "b.txt"), live_video_id: videos.f2 }],
     breadcrumbs,
     pagination: { page: 1, per_page: 100, total_files: 2, total_pages: 1 },
     can_lock: true, can_hide: true, folder_view_only: false,
@@ -82,7 +89,11 @@ let container: HTMLDivElement | null = null;
 beforeEach(() => {
   localStorage.clear();
   get.mockReset();
-  put.mockClear();
+  put.mockReset();
+  put.mockResolvedValue({ ok: true });
+  videos = {};
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.warning).mockClear();
 });
 afterEach(() => {
   if (root) act(() => root!.unmount());
@@ -225,6 +236,25 @@ describe("drag to move on the Files page", () => {
     expect((row("a.txt").querySelector("input[type=checkbox]") as HTMLInputElement).checked).toBe(false);
   });
 
+  it("a Live Photo video stays with a photo that was refused, and one left behind is said", async () => {
+    videos = { f1: "v1", f2: "v2" };
+    put.mockImplementation((async (path: string) => {
+      if (path.includes("/f1/") || path.includes("/v2/")) throw new ApiError("This file is locked", 403);
+      return { ok: true };
+    }) as never);
+    await renderPage("/files?folder=cur", [{ id: "p", name: "Parent" }, { id: "cur", name: "Current" }]);
+    for (const name of ["a.txt", "b.txt"]) act(() => (row(name).querySelector("input[type=checkbox]") as HTMLInputElement).click());
+    const dt = dataTransfer();
+    fire(row("b.txt"), "dragstart", dt);
+    fire(crumb("Parent"), "dragover", dt);
+    fire(crumb("Parent"), "drop", dt);
+    await act(async () => { crumb("Move").click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect((put.mock.calls as unknown as [string][]).map(([p]) => p.split("/")[3])).toEqual(["f1", "f2", "v2"]);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(renderToStaticMarkup(<>{vi.mocked(toast.warning).mock.calls[0]![1]!.description as React.ReactNode}</>)).toContain("1 Live Photo video could not be moved. ");
+  });
+
   it("the root crumb takes a drop from inside a folder, named as the breadcrumb names it", async () => {
     await renderPage("/files?folder=cur", [{ id: "cur", name: "Current" }]);
     const dt = dataTransfer();
@@ -255,7 +285,7 @@ describe("drag to move on the Files page", () => {
     fire(row("Docs"), "drop", dt);
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(readDroppedEntries).toHaveBeenCalledTimes(1);
-    expect(createFolderTree).toHaveBeenCalledWith(["Photos"], "d1", expect.any(Function));
+    expect(createFolderTree).toHaveBeenCalledWith(["Photos"], "d1", expect.any(Function), expect.any(AbortSignal));
     expect(highlighted(row("Docs"))).toBe(false);
     // No move dialog for an upload.
     expect(heading()).toBeNull();

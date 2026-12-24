@@ -54,7 +54,7 @@ vi.mock("@/lib/sync-store", () => {
 vi.mock("@/lib/root-pairs", () => ({ usePairFolderLabel: () => (p: { remoteFolderName: string }) => p.remoteFolderName }));
 vi.mock("@/lib/lan-peer", () => ({
   LanSession: {
-    host: vi.fn(async () => ({ roomCode: "482913", close: async () => {} })),
+    host: vi.fn(async () => ({ roomCode: "K7MPX4QR2B", close: async () => {} })),
     join: vi.fn(),
   },
 }));
@@ -64,6 +64,7 @@ import { FileBrowserPage } from "../pages/FileBrowserPage";
 import { FileDetailPanel } from "../components/files/FileDetailPanel";
 import { SyncPage } from "../pages/SyncPage";
 import { LanTransferPage } from "../pages/LanTransferPage";
+import { HideModal } from "../components/files/HideModal";
 import { ShareModal } from "../components/files/ShareModal";
 import { AboutPage } from "../pages/AboutPage";
 
@@ -348,6 +349,52 @@ describe("the share modal's email chip", () => {
   });
 });
 
+// A dialog can be closed before its answer comes. A toast says how it ended
+// then, and what that takes from outside keeps its own direction.
+describe("a toast about a dialog that is closed by now, in Arabic", () => {
+  const LOCKED = "This file is locked (1).";
+  const button = (label: string) => Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+  const held = (node: unknown) => {
+    expect(isValidElement(node), String(node)).toBe(true);
+    const { dir, children } = (node as { props: { dir?: string; children?: unknown } }).props;
+    return { dir, children };
+  };
+
+  async function closeBeforeAnswer(label: string, response: unknown): Promise<void> {
+    let answer!: (r: unknown) => void;
+    post.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await click(button(label));
+    await view!.rerender(null);
+    await act(async () => answer(response));
+  }
+
+  const share = async (response: unknown) => {
+    await render(<ShareModal open target={{ kind: "file", fileIds: ["f1"] }} name={LATIN} onClose={() => {}} />, "ar");
+    await click(button(t("sharing.label.byLink")));
+    await closeBeforeAnswer(t("sharing.action.generateLink"), response);
+  };
+
+  it("names the item of a refused share, with the server's sentence", async () => {
+    await share({ ok: false, error: LOCKED });
+    const [title, { description }] = toast.error.mock.calls.at(-1)!;
+    expect(held(title)).toEqual({ dir: "auto", children: LATIN });
+    expect(held(description)).toEqual({ dir: "auto", children: LOCKED });
+  });
+
+  it("names the item a link was made for", async () => {
+    await share({ ok: true, link: { url: "https://dosya.dev/s/xyz" } });
+    const [, { description }] = toast.info.mock.calls.at(-1)!;
+    expect(held(description)).toEqual({ dir: "auto", children: LATIN });
+  });
+
+  it("names the item that could not be hidden", async () => {
+    await render(<HideModal open target={{ id: "f1", name: LATIN, type: "file" }} workspaceId="ws1" onClose={() => {}} onDone={() => {}} />, "ar");
+    await closeBeforeAnswer(t("file-security.apply"), { ok: false, error: LOCKED });
+    const [, { description }] = toast.error.mock.calls.at(-1)!;
+    expect(held(description)).toEqual({ dir: "auto", children: LATIN });
+  });
+});
+
 describe("paths, codes and links in Arabic", () => {
   it("a sync pair's local path is dir=ltr and its engine error dir=auto", async () => {
     syncState.status = syncStatus();
@@ -362,12 +409,12 @@ describe("paths, codes and links in Arabic", () => {
 
   it("the LAN room code is dir=ltr and copies without bidi controls", async () => {
     const c = await render(<LanTransferPage />, "ar");
-    await click(c.querySelector("button"));
-    const code = holders(c, "482913")[0];
+    await click(createRoom(c));
+    const code = holders(c, "K7MPX-4QR2B")[0];
     expect(code?.getAttribute("dir")).toBe("ltr");
     // The copy button sits next to the code.
     await click(code?.parentElement?.querySelector("button"));
-    expect(writeText).toHaveBeenCalledWith("482913");
+    expect(writeText).toHaveBeenCalledWith("K7MPX-4QR2B");
   });
 
   it("an engine error in a LAN toast sits in dir=auto, plain in English", async () => {
@@ -375,7 +422,7 @@ describe("paths, codes and links in Arabic", () => {
     for (const locale of ["ar", "en"] as const) {
       toast.error.mockClear();
       const c = await render(<LanTransferPage />, locale);
-      await click(c.querySelector("button"));
+      await click(createRoom(c));
       const session = await (LanSession.host as unknown as { mock: { results: Array<{ value: Promise<{ onError?: (m: string, raw: boolean) => void }> }> } }).mock.results.at(-1)!.value;
       // A translated message follows the page: never dir="auto".
       act(() => session.onError?.("translated", false));
@@ -440,13 +487,18 @@ describe("paths, codes and links in Arabic", () => {
   });
 });
 
+/** On the LAN page, the card after "Receive from phone". */
+function createRoom(c: HTMLElement): HTMLButtonElement | null {
+  return c.querySelector('button:not([data-testid="receive-from-phone"])');
+}
+
 /** sha1 of the English textContent at the base commit (2b6ee1e7a), before this task. */
 const EN_SCREENS: Array<{ name: string; node: () => ReactNode; url?: string; setup?: () => void; hash: string }> = [
   { name: "files list", node: () => <FileBrowserPage />, url: "/files?folder=d9", setup: () => localStorage.setItem("dosya_files_view", "table"), hash: "79b3b9fb93ac" },
   { name: "files grid", node: () => <FileBrowserPage />, url: "/files?folder=d9", setup: () => localStorage.setItem("dosya_files_view", "card"), hash: "9bfd6c49ad6d" },
   { name: "detail panel", node: () => detail(HEBREW), hash: "1e42708b6e82" },
   { name: "sync", node: () => <SyncPage />, url: "/sync", setup: () => { syncState.status = syncStatus(); }, hash: "3e3d5844444a" },
-  { name: "lan transfer", node: () => <LanTransferPage />, hash: "1013c56571a6" },
+  { name: "lan transfer", node: () => <LanTransferPage />, hash: "7d82fe86d0c4" },
 ];
 
 describe.each(EN_SCREENS)("English $name", (s) => {

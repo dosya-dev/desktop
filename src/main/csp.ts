@@ -17,8 +17,8 @@ export const E2EE_CHUNK_ORIGINS: readonly string[] = [
 
 /**
  * Chunk origins for the policy: E2EE_CHUNK_ORIGINS unless `override` (the
- * E2EE_CHUNK_ORIGINS env var) names a comma- or whitespace-separated list -
- * a bucket move must not need a desktop release to be testable.
+ * E2EE_CHUNK_ORIGINS env var, read in a development run only) names a comma- or
+ * whitespace-separated list - a bucket move must be testable before a release.
  */
 export function chunkOrigins(override: string | undefined): string[] {
   const list = (override ?? "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
@@ -127,8 +127,8 @@ export function docsApiScript(docsBase: string): string {
 const socketOrigin = (apiBase: string): string => apiBase.replace(/^http/, "ws");
 
 // Both builders validate their own inputs (sanitizeInputs) instead of trusting
-// the caller: the env overrides they are fed exist to be changed at
-// deployment time, and one stray ";" must not be able to rewrite the policy.
+// the caller: the env overrides of a development run are typed by hand, and
+// one stray ";" must not be able to rewrite the policy.
 
 /** Strict policy for packaged builds served from app://bundle. */
 export function packagedCsp(raw: CspInputs): string {

@@ -29,8 +29,6 @@ const { SettingsPage } = await import("./SettingsPage");
 const WORKSPACE = {
   ok: true,
   workspace: { id: "ws1", name: "Family photos", slug: "family", icon_initials: "FP", icon_color: "#0e7490", icon_image_url: null },
-  // A non-zero file size limit: the page seeds its form from it during render
-  // (`maxFileSize === 0` means "not yet"), as the real API answers.
   settings: { max_file_size_gb: 5, max_total_storage_gb: 100, max_storage_per_member_gb: 10, max_concurrent_uploads: 4, allowed_extensions: null, blocked_extensions: null, require_2fa: 0, disable_share_links: 0, force_share_password: 0, share_max_expiry_days: null },
 };
 const AI = { ok: true, settings: { enabled: false, index_existing: true, excluded_folders: [] }, status: { limits: null }, can_edit: true };

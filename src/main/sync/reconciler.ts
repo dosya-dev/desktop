@@ -3,6 +3,7 @@ import { join } from "path";
 import { readdir, stat, unlink } from "fs/promises";
 import type { Dirent } from "fs";
 import { shouldIgnoreEntry } from "./local-watcher";
+import { icloudStandInFor, icloudStandInName } from "./ignore-rules";
 import { toRelPath, normalizeRel, longPath, pathKey } from "./paths";
 import type {
   SyncFileRecord,
@@ -43,9 +44,8 @@ const MAX_FOLDER_DEPTH = 50;
  * reconcile() no longer uses this - its copy of the rule now lives in
  * planner.ts, which owns every decision the three-way path makes. Until
  * reconcileRemoteOnly() moves too, these two definitions must be kept in
- * step: planner.ts's version additionally adopts the localMtimeMs === 0
- * pre-population sentinel, which this one deliberately does not, because a
- * delete guard has no remote record to prove the local copy is the synced one.
+ * step. A row that was never confirmed on this disk (localMtimeMs === 0) reads
+ * as changed here, so a file that may not be the synced one is never deleted.
  */
 function isLocallyChanged(stored: SyncFileRecord, localStat: LocalFileStat): boolean {
   return (
@@ -99,6 +99,21 @@ export async function removeStaleSyncTemp(absPath: string, now = Date.now()): Pr
   await unlink(longPath(absPath)).catch(() => {});
 }
 
+/** Whether a path is one of these, or lies under one. */
+function under(paths: string[]): (relPath: string) => boolean {
+  if (paths.length === 0) return () => false;
+  const keys = new Set(paths.map(pathKey));
+  return (relPath) => {
+    let key = pathKey(relPath);
+    for (;;) {
+      if (keys.has(key)) return true;
+      const cut = key.lastIndexOf("/");
+      if (cut <= 0) return false;
+      key = key.slice(0, cut);
+    }
+  };
+}
+
 async function scanLocal(
   rootPath: string,
   userPatterns?: string[],
@@ -114,6 +129,7 @@ async function scanLocal(
   const dirs = into?.dirs ?? new Set<string>();
   const skippedTooLarge: string[] = into?.skippedTooLarge ?? [];
   const skippedOther: string[] = into?.skippedOther ?? [];
+  const inIcloud: string[] = into?.inIcloud ?? [];
   let yieldCounter = 0;
   // True if ANY directory failed to read. When set, the reconciler must NOT
   // treat locally-absent files as deletions - they may just be unreadable
@@ -141,9 +157,13 @@ async function scanLocal(
         await removeStaleSyncTemp(fullPath);
         continue;
       }
-      if (shouldIgnoreEntry(entry.name, entry.isDirectory(), userPatterns, fullPath)) continue;
-
+      const standsFor = entry.isFile() ? icloudStandInFor(entry.name) : null;
+      if (standsFor !== null) {
+        inIcloud.push(toRelPath(rootPath, join(dir, standsFor)));
+        continue;
+      }
       const relPath = toRelPath(rootPath, fullPath);
+      if (shouldIgnoreEntry(entry.name, entry.isDirectory(), userPatterns, fullPath, false, relPath)) continue;
 
       if (entry.isDirectory()) {
         dirs.add(relPath);
@@ -195,7 +215,7 @@ async function scanLocal(
     into.incomplete = incomplete;
     return into;
   }
-  return { files, dirs, incomplete, skippedTooLarge, skippedOther };
+  return { files, dirs, incomplete, skippedTooLarge, skippedOther, inIcloud };
 }
 
 /** Tracked files in the base, by the view's count when it has one. */
@@ -257,6 +277,13 @@ interface LocalScan {
    * under one) keeps its server copy.
    */
   skippedOther: string[];
+  /**
+   * Files and document folders iCloud took off the disk. Neither side is
+   * touched for them: they are not deleted, and a copy fetched next to the
+   * stand-in would be one too many for iCloud. They are compared once they
+   * are back.
+   */
+  inIcloud: string[];
 }
 
 /**
@@ -308,20 +335,24 @@ interface PlanCallbacks {
 function dropWithheld(
   pair: SyncPair,
   base: PlannerBaseView,
+  remote: RemoteListing,
   actions: SyncAction[],
   onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
 ): SyncAction[] {
-  const ids = withheldFolders(pair.workspaceId, pair.remoteFolderId);
-  if (ids.size === 0) return actions;
+  const ids = remote.withheldIds?.() ?? withheldFolders(pair.workspaceId, pair.remoteFolderId);
   const w = withheldPaths(ids, pair.remoteFolderId, base.folders(), pathKey);
-  if (!w.all && w.prefixes.length === 0) return actions;
   let kept = 0;
   const out = actions.filter((a) => {
     if (a.type !== "delete-local" && a.type !== "upload-new" && a.type !== "create-remote-folder") return true;
+    // A stored listing is live: one that finished while this was planned may
+    // have brought the file back.
+    if (a.type === "delete-local" && remote.hasFile(a.record.remoteId)) return false;
     const rel = a.type === "delete-local" ? a.record.localPath : toRelPath(pair.localPath, a.localPath);
-    if (!isUnderWithheld(rel, w, pathKey)) return true;
-    if (a.type === "delete-local") kept++;
-    return false;
+    // By the folder's id as well: a pair that only downloaded before has no
+    // folder rows.
+    const locked = isUnderWithheld(rel, w, pathKey) || (a.type === "delete-local" && remote.isWithheld?.(a.record.remoteFolderId) === true);
+    if (locked && a.type === "delete-local") kept++;
+    return !locked;
   });
   if (kept > 0) {
     console.warn(`[sync] Keeping ${kept} local file(s) under folder(s) the server reports as locked - not a deletion.`);
@@ -361,7 +392,8 @@ function planFromScan(
 ): SyncAction[] {
   const { onSkippedTooLarge, onUnknownParent, onDeletionsSuppressed, onStaleRecords, onCaseCollisions } = cb;
   const actions: SyncAction[] = [];
-  const { files: localFiles, dirs: localDirs, incomplete: localScanIncomplete, skippedTooLarge, skippedOther } = scan;
+  const { files: localFiles, dirs: localDirs, incomplete: localScanIncomplete, skippedTooLarge, skippedOther, inIcloud } = scan;
+  const isInIcloud = under(inIcloud);
   if (acc) {
     acc.skipped.push(...skippedTooLarge);
     if (localScanIncomplete) acc.incomplete = true;
@@ -400,7 +432,7 @@ function planFromScan(
   for (const folderId of restrict ? restrict.remoteFolderIds : remote.folders.keys()) {
     const relPath = folderPathMap.get(folderId);
     if (!relPath) continue;
-    if (!localDirKeys.has(pathKey(relPath)) && base.folderByPath(relPath)?.remoteId !== folderId) {
+    if (!localDirKeys.has(pathKey(relPath)) && !isInIcloud(relPath) && base.folderByPath(relPath)?.remoteId !== folderId) {
       actions.push({
         type: "create-local-folder",
         remoteFolderId: folderId,
@@ -471,7 +503,7 @@ function planFromScan(
     for (const record of baseFiles()) {
       const key = normalizeRel(record.localPath);
       if (collidedLocal(key)) continue;
-      if (!listed(record.remoteId) && !localFiles.has(pathKey(key)) && !skipped.has(pathKey(key))) {
+      if (!listed(record.remoteId) && !localFiles.has(pathKey(key)) && !skipped.has(pathKey(key)) && !isInIcloud(key)) {
         stale.push(record.remoteId);
       }
     }
@@ -492,18 +524,14 @@ function planFromScan(
   // symlink or other special file, or under one) is not deleted here: it
   // only looks absent to the planner. Deleting the server copy for it took
   // the file away from everyone else in the folder.
-  const unseen = new Set([...skippedTooLarge, ...skippedOther].map(pathKey));
-  const isUnseen = (relPath: string): boolean => {
-    if (unseen.size === 0) return false;
-    let key = pathKey(relPath);
-    for (;;) {
-      if (unseen.has(key)) return true;
-      const cut = key.lastIndexOf("/");
-      if (cut <= 0) return false;
-      key = key.slice(0, cut);
-    }
-  };
-  const ops = unseen.size === 0 ? planned : planned.filter((op) => !(op.kind === "delete-remote" && isUnseen(op.relPath)));
+  const isUnseen = under([...skippedTooLarge, ...skippedOther]);
+  const ops = planned.filter((op) => {
+    if (op.kind === "delete-remote" && isUnseen(op.relPath)) return false;
+    if (inIcloud.length === 0) return true;
+    if (op.kind !== "delete-remote" && op.kind !== "download-new") return true;
+    const tracked = op.kind === "download-new" ? base.fileById(op.remoteId)?.localPath : undefined;
+    return !isInIcloud(op.relPath) && !(tracked && isInIcloud(tracked));
+  });
 
   const abs = (relPath: string): string => join(pair.localPath, relPath);
   const raiseConflict = (
@@ -678,7 +706,7 @@ function planFromScan(
 
 
   if (acc) return actions;
-  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, actions, onDeletionsSuppressed), localScanIncomplete, onDeletionsSuppressed);
+  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, remote, actions, onDeletionsSuppressed), localScanIncomplete, onDeletionsSuppressed);
 }
 
 /**
@@ -992,6 +1020,8 @@ type Probe =
   | { kind: "too-large"; relPath: string }
   /** On disk, but not a regular file or folder (a symlink, socket, device). */
   | { kind: "not-regular"; relPath: string }
+  /** Taken off the disk by iCloud, itself or the document folder it is in (relPath). */
+  | { kind: "in-icloud"; relPath: string }
   | { kind: "absent" }
   | { kind: "unreadable" };
 
@@ -1039,17 +1069,20 @@ class LocalProbe {
       // server delete (the full walk marks the same failure incomplete).
       if ("error" in listing) return { kind: "unreadable" };
       const entry = listing.byKey.get(pathKey(segments[i]));
-      if (!entry) return { kind: "absent" };
+      if (!entry) {
+        const standIn = listing.byKey.get(pathKey(icloudStandInName(segments[i])));
+        return standIn?.isFile() ? { kind: "in-icloud", relPath: segments.slice(0, i + 1).join("/") } : { kind: "absent" };
+      }
       const full = join(dirAbs, entry.name);
       if (entry.isFile() && isSyncTempFile(entry.name)) return { kind: "absent" };
-      if (shouldIgnoreEntry(entry.name, entry.isDirectory(), this.patterns, full)) return { kind: "absent" };
+      const display = toRelPath(this.root, full);
+      if (shouldIgnoreEntry(entry.name, entry.isDirectory(), this.patterns, full, false, display)) return { kind: "absent" };
       if (i < segments.length - 1) {
-        if (!entry.isDirectory()) return entry.isFile() ? { kind: "absent" } : { kind: "not-regular", relPath: toRelPath(this.root, full) };
+        if (!entry.isDirectory()) return entry.isFile() ? { kind: "absent" } : { kind: "not-regular", relPath: display };
         dirAbs = full;
         depth++;
         continue;
       }
-      const display = toRelPath(this.root, full);
       if (entry.isDirectory()) return { kind: "dir", relPath: display, abs: full, depth: depth + 1 };
       if (!entry.isFile()) return { kind: "not-regular", relPath: display };
       const s = await stat(longPath(full)).catch(() => null);
@@ -1128,7 +1161,7 @@ async function scopeScan(
   const source = rows.remoteSource();
   const view = side.lookupOver(source);
   const probe = new LocalProbe(pair.localPath, pair.excludedPatterns);
-  const scan: LocalScan = { files: new Map(), dirs: new Set(), incomplete: scope.assumeIncomplete === true, skippedTooLarge: [], skippedOther: [] };
+  const scan: LocalScan = { files: new Map(), dirs: new Set(), incomplete: scope.assumeIncomplete === true, skippedTooLarge: [], skippedOther: [], inIcloud: [] };
 
   // ── 1. seeds ──
   const keys = new Map<string, string>(); // key -> a spelling to probe
@@ -1242,6 +1275,9 @@ async function scopeScan(
         break;
       case "not-regular":
         scan.skippedOther.push(found.relPath);
+        break;
+      case "in-icloud":
+        scan.inIcloud.push(found.relPath);
         break;
       case "unreadable":
         scan.incomplete = true;
@@ -1606,7 +1642,7 @@ export async function planWindows(
   async function localOnly(dirRel: string, depth: number): Promise<void> {
     const abs = join(pair.localPath, dirRel);
     const name = dirRel.slice(dirRel.lastIndexOf("/") + 1);
-    if (shouldIgnoreEntry(name, true, pair.excludedPatterns, abs)) return; // the walk never enters it
+    if (shouldIgnoreEntry(name, true, pair.excludedPatterns, abs, false, dirRel)) return; // the walk never enters it
     // Past the depth cap, or unreadable: a tree window, so the walk itself
     // marks the scan incomplete exactly as a single walk would.
     if (depth > MAX_FOLDER_DEPTH) { windows.push({ trees: [dirRel], paths: [] }); return; }
@@ -1621,8 +1657,8 @@ export async function planWindows(
     const subdirs: string[] = [];
     for (const e of entries) {
       if (e.isFile() && isSyncTempFile(e.name)) continue;
-      if (shouldIgnoreEntry(e.name, e.isDirectory(), pair.excludedPatterns, join(abs, e.name))) continue;
       const rel = `${dirRel}/${e.name}`;
+      if (shouldIgnoreEntry(e.name, e.isDirectory(), pair.excludedPatterns, join(abs, e.name), false, rel)) continue;
       if (e.isDirectory()) subdirs.push(rel);
       else if (e.isFile()) addLoose(rel);
     }
@@ -1876,5 +1912,5 @@ export async function reconcileWindowed(
   if (!acc.incomplete && acc.stale.length > 0) onStaleRecords?.([...new Set(acc.stale)]);
 
   // The same withheld-folder rule and valve as a whole-tree plan.
-  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, actions, onDeletionsSuppressed), acc.incomplete, onDeletionsSuppressed);
+  return guardPlannedDeletions(pair, base, dropWithheld(pair, base, remote, actions, onDeletionsSuppressed), acc.incomplete, onDeletionsSuppressed);
 }

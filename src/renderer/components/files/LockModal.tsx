@@ -100,6 +100,12 @@ function LockModalBody({ target, onClose, onDone }: { target: LockTarget; onClos
   const endpoint = target.type === "file" ? `/api/files/${target.id}/lock` : `/api/folders/${target.id}/lock`;
   const isFolder = target.type === "folder";
 
+  const onScreen = useRef(false);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => { onScreen.current = false; };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     api.get<{ ok: boolean; lock_mode?: string; locked_by_name?: string | null; locked_at?: number | null }>(endpoint)
@@ -162,7 +168,8 @@ function LockModalBody({ target, onClose, onDone }: { target: LockTarget; onClos
       else if (current === "full_lock") toast.success(t("file-security.label.passwordUpdated"), { description: t("file-security.description.targetnameNowNeedsTheNewPassword", { targetName }) });
       else toast.success(t("file-security.label.lockedWithAPassword"), { description: t("file-security.description.targetnameNowNeedsAPasswordToOpen", { targetName }) });
       onDone();
-      onClose();
+      // Closed meanwhile: what is open now is another dialog.
+      if (onScreen.current) onClose();
     } catch (err) {
       toast.error(t("file-security.error.couldnTUpdateTheLock"), {
         description: err instanceof ApiError && err.message ? autoDir(err.message) : err instanceof Error && err.message ? err.message : t("common.error.canTReachTheServerCheckYourConnectionAnd"),

@@ -3,7 +3,7 @@ import { test, expect, navigateTo } from "../fixtures";
 /**
  * LAN Transfer's entry points.
  *
- * The room card used to render an EMPTY 6-digit code: the page read
+ * The room card used to render an EMPTY code: the page read
  * `room_code` off a response that says `roomCode`, so the span that should
  * hold it had no text child and no other device could ever join. Nothing
  * failed - no console error, no failed request - which is why it survived.
@@ -24,7 +24,7 @@ test.describe("LAN Transfer", () => {
     await appPage.getByText("Create a room").click();
 
     const code = appPage.locator(".font-mono.text-4xl");
-    await expect(code).toHaveText("482917", { timeout: 10_000 });
+    await expect(code).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
   });
 
   test("the room card offers the code for copying, and waits for the peer", async ({ appPage }) => {
@@ -40,16 +40,18 @@ test.describe("LAN Transfer", () => {
     await expect(appPage.getByText("Drop files to send")).toBeHidden();
   });
 
-  test("the join button stays disabled until six digits are entered", async ({ appPage }) => {
+  test("the join button stays disabled until a whole code is entered", async ({ appPage }) => {
     await navigateTo(appPage, "/lan-transfer");
 
     const join = appPage.getByRole("button", { name: "Join" });
     await expect(join).toBeDisabled();
 
-    await appPage.getByPlaceholder("6-digit code").fill("4829");
+    const code = appPage.getByRole("textbox", { name: "Enter the code from the other device" });
+    await code.fill("k7mpx");
     await expect(join).toBeDisabled();
 
-    await appPage.getByPlaceholder("6-digit code").fill("482917");
+    await code.fill("k7mpx 4qr2b");
+    await expect(code).toHaveValue("K7MPX-4QR2B");
     await expect(join).toBeEnabled();
   });
 });

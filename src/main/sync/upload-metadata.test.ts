@@ -8,6 +8,7 @@ import {
   sourceMtimeSeconds,
   sourceMtimeHeaders,
   buildUploadInitBody,
+  buildOneShotPath,
   versionConflictFrom,
   VersionConflictError,
   isVersionConflict,
@@ -53,6 +54,17 @@ test("a new upload (no file_id) never sends expected_version, and neither does a
   });
   assert.equal(unknown.file_id, "f1");
   assert.equal("expected_version" in unknown, false);
+});
+
+test("the address of a one-request upload says what the init body says, and leaves out what is not known", () => {
+  assert.equal(
+    buildOneShotPath({ workspaceId: "ws1", fileName: "a&b.txt", folderId: "fo1", fileId: "f1", expectedVersion: 4 }),
+    "/api/upload/file?workspace_id=ws1&file_name=a%26b.txt&folder_id=fo1&file_id=f1&expected_version=4",
+  );
+  assert.equal(
+    buildOneShotPath({ workspaceId: "ws1", fileName: "a&b.txt", folderId: null, fileId: null, expectedVersion: 4 }),
+    "/api/upload/file?workspace_id=ws1&file_name=a%26b.txt",
+  );
 });
 
 test("a 409 version_conflict is recognised, carrying the server's current version", () => {

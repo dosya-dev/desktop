@@ -8,6 +8,7 @@ import type { Locale } from "../i18n/locales";
 import { applyTheme, readCache } from "./lib/theme";
 import { initSentryRenderer } from "./lib/sentry";
 import { startResourceBudget } from "./lib/resource-budget";
+import { installImeEnterGuard } from "./lib/ime-enter-guard";
 import "./styles/index.css";
 
 // Before anything can throw: unhandled errors and rejections from here on are
@@ -23,6 +24,9 @@ startResourceBudget();
 // bootstrap or the first paint, so the app never flashes the default palette.
 // The account's saved appearance is reconciled later on login (auth-context).
 applyTheme(readCache());
+
+// Before any field exists: the Enter that accepts a composed word stays there.
+installImeEnterGuard();
 
 // The API base comes from the main process over IPC. Prime it before the
 // first render so URL builders (img/video/iframe src) can read it synchronously.

@@ -10,6 +10,7 @@ import {
   LEGACY_SESSION_COOKIE,
 } from "./session-cookie";
 import { chunkOrigins, docsBaseFrom, packagedCsp, devCsp, type CspInputs } from "./csp";
+import { devEnv } from "./dev-env";
 import { webRequestFilter } from "./session-filter";
 import { permissionAllowed, permissionCheckAllowed, type PermissionOrigins } from "./permission-policy";
 import { challengeCorsHeaders, rendererOrigin } from "./edge-challenge";
@@ -18,12 +19,12 @@ import { challengeCorsHeaders, rendererOrigin } from "./edge-challenge";
  * API's CORS allowlist (apps/api/src/lib/cors.ts). */
 const APP_RENDERER_ORIGIN = "app://bundle";
 
-/** The ONLYOFFICE document server the editor loads from. Overridable for a
- * self-hosted one; both policies have to name it or the editor silently
+/** The ONLYOFFICE document server the editor loads from. A development run can
+ * name a local one; both policies have to name it or the editor silently
  * never becomes an editor. */
 function onlyofficeBase(): string {
   // Validated before it can reach a policy (Strix #56): see cspSource in csp.ts.
-  return docsBaseFrom(process.env.ONLYOFFICE_SERVER_URL);
+  return docsBaseFrom(devEnv(app.isPackaged, process.env).ONLYOFFICE_SERVER_URL);
 }
 
 /** The inputs both policies are built from. */
@@ -31,7 +32,7 @@ function cspInputsFor(apiBase: string): CspInputs {
   return {
     apiBase,
     docsBase: onlyofficeBase(),
-    chunkOrigins: chunkOrigins(process.env.E2EE_CHUNK_ORIGINS),
+    chunkOrigins: chunkOrigins(devEnv(app.isPackaged, process.env).E2EE_CHUNK_ORIGINS),
   };
 }
 
@@ -206,7 +207,8 @@ export function setupSession(apiBase: string): void {
             secure: true,
             sameSite: "no_restriction",
             path: "/",
-            expirationDate: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
+            // As long as the API lets the session live, not longer.
+            expirationDate: Math.floor(Date.now() / 1000) + (update.maxAgeSeconds ?? 30 * 24 * 60 * 60),
           }).catch(() => {});
         }
       }

@@ -98,6 +98,27 @@ describe("runFolderSave", () => {
     assert.deepEqual(out.failed, [{ name: "2026/notes.md", message: "Storage limit reached" }]);
   });
 
+  it("asks for nothing more once the version it reads from is gone, and lists every file that is left", async () => {
+    const d = makeDeps();
+    let asked = 0;
+    const out = await runFolderSave(plan, "dest", {
+      ...d,
+      saveEntry: async (index, _folderId, name) => {
+        asked++;
+        if (index !== 3) throw new Error("Version not found");
+        return { file_id: `file_${index}`, name };
+      },
+    });
+    assert.equal(asked, 2);
+    assert.equal(out.saved, 1);
+    assert.deepEqual(out.failed, [
+      { name: "2026/notes.md", message: "Version not found" },
+      { name: "readme.md", message: "Version not found" },
+    ]);
+    // Every file was accounted for: progress reaches the total.
+    assert.deepEqual(d.progress.at(-1), [3, 3]);
+  });
+
   it("stops after the current file when cancelled", async () => {
     const d = makeDeps();
     let calls = 0;

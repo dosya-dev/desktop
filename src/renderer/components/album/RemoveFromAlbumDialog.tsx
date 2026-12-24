@@ -18,7 +18,8 @@ import { api } from "@/lib/api-client";
 import { Modal } from "@/components/files/Modal";
 import { FolderPickerModal, type PickerFolder } from "@/components/files/FolderPickerModal";
 import { removeAlbumItems } from "@/lib/album-api";
-import { chunk } from "@/lib/duplicates";
+import { leftBehind, moveFilesToTrash } from "@/lib/batch-trash";
+import { idChunks } from "@/lib/id-chunks";
 import { liveTwinIds, type LivePairFields } from "@/lib/live-photos";
 import { useT } from "@/lib/i18n";
 import { BTN_DANGER, BTN_OUTLINE, BTN_PRIMARY } from "./buttons";
@@ -78,7 +79,7 @@ export function RemoveFromAlbumDialog({ workspaceId, albumId, homeFolderId, file
     // The twin follows only a still that actually moved.
     const twins = await eachBounded(liveTwinIds(files, new Set(res.ok)), move);
     // A file can sit in the folder AND be pointed at; once it is out of the folder, drop the pointer too.
-    for (const part of chunk([...res.ok, ...twins.ok])) {
+    for (const part of idChunks([...res.ok, ...twins.ok])) {
       await removeAlbumItems(workspaceId, albumId, part).catch(() => 0);
     }
     if (res.failed > 0 || twins.failed > 0) toast.error(t("files.error.somethingWentWrong"));
@@ -87,11 +88,8 @@ export function RemoveFromAlbumDialog({ workspaceId, albumId, homeFolderId, file
 
   const trash = async () => {
     setBusy(true);
-    let failed = false;
-    for (const part of chunk([...fileIds, ...liveTwinIds(files, new Set(fileIds))])) {
-      try { await api.post("/api/files/batch-delete", { workspace_id: workspaceId, file_ids: part }); } catch { failed = true; }
-    }
-    if (failed) toast.error(t("files.error.somethingWentWrong"));
+    const outcome = await moveFilesToTrash(workspaceId, fileIds, files);
+    if (outcome.moved < count) toast.error(...leftBehind(outcome, t("duplicates.error.theSelectedFilesCouldNotBeMovedToTrash")));
     finish();
   };
 

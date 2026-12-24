@@ -8,7 +8,8 @@
  * archiving, adding or removing changes what the timeline and the album
  * listings show.
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect } from 'react';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLibrary, type LibraryResult } from '@/lib/use-library';
 import type { AlbumLayout } from '@/lib/album-layout';
@@ -17,7 +18,7 @@ import {
   listAlbums, getAlbum, createAlbum, updateAlbum, deleteAlbum, addAlbumItems, removeAlbumItems,
   setAlbumMembers, ensureAlbumHomeFolder, archivePhotos, unarchivePhotos, listFormerMemberAlbums, takeoverAlbum,
   listPlaceTrips, getPlaceTrip, listAlbumCaptions, putAlbumCaption, getAlbumPlaces,
-  type AlbumPatch, type AlbumMember,
+  type AlbumDetail, type AlbumPatch, type AlbumMemberEntry,
 } from '@/lib/album-api';
 
 export const ALBUMS_QUERY_ROOT = 'albums';
@@ -42,6 +43,29 @@ export function useAlbums() {
 export function useAlbum(id: string | null | undefined) {
   const ws = useWs();
   return useQuery({ queryKey: albumQueryKey(ws, id ?? ''), queryFn: () => getAlbum(ws, id!), enabled: !!ws && !!id });
+}
+
+/**
+ * Read the album again each time a dialog over its page opens, and hand the
+ * answer to the page's own entry, which the dialog is filled from. Asked
+ * beside that query on purpose: when it fails, the list on the page is still
+ * good to start from, and the page must not turn into an error behind the
+ * dialog. Returns the same read for the dialog's own use: the members as the
+ * server has them now.
+ */
+export function useRereadAlbum(id: string, open: boolean) {
+  const ws = useWs();
+  const qc = useQueryClient();
+  const reread = useCallback(async () => {
+    const key = albumQueryKey(ws, id);
+    const seen = qc.getQueryState(key)?.dataUpdateCount;
+    const fresh = await getAlbum(ws, id);
+    // A save or a refetch that landed meanwhile is newer than this answer.
+    if (fresh.album && qc.getQueryState(key)?.dataUpdateCount === seen) qc.setQueryData(key, fresh);
+    return fresh.album ? fresh.members : undefined;
+  }, [ws, id, qc]);
+  useEffect(() => { if (open && ws) reread().catch(() => {}); }, [open, ws, reread]);
+  return reread;
 }
 
 /** An album's photos and videos, month-grouped and paged exactly like the Library feeds. */
@@ -91,13 +115,17 @@ export function useSetAlbumCaption() {
   });
 }
 
-/** A mutation bound to the active workspace that refreshes albums and library on success. */
-function useAlbumMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>) {
+/**
+ * A mutation bound to the active workspace that refreshes albums and library
+ * on success. `keep` runs first and puts what the answer says into the cache.
+ */
+function useAlbumMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>, keep?: (qc: QueryClient, ws: string, vars: V, answer: R) => void) {
   const ws = useWs();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (vars: V) => fn(ws, vars),
-    onSuccess: () => {
+    onSuccess: (answer, vars) => {
+      keep?.(qc, ws, vars, answer);
       void qc.invalidateQueries({ queryKey: albumsQueryKey(ws) });
       void qc.invalidateQueries({ queryKey: [LIBRARY_QUERY_ROOT, ws] });
     },
@@ -115,9 +143,14 @@ export const useAddAlbumItems = () =>
 /** Rejects with InHomeFolderError (nothing removed) for photos that live in the home folder. */
 export const useRemoveAlbumItems = () =>
   useAlbumMutation((ws, v: { id: string; fileIds: string[] }) => removeAlbumItems(ws, v.id, v.fileIds));
+/** The stored list goes straight into the album's entry: a dialog opened next starts from it. */
 export const useSetAlbumMembers = () =>
-  useAlbumMutation((ws, v: { id: string; members: Array<Pick<AlbumMember, 'principal_type' | 'principal_id' | 'role'>> }) =>
-    setAlbumMembers(ws, v.id, v.members));
+  useAlbumMutation(
+    (ws, v: { id: string; members: AlbumMemberEntry[]; base?: AlbumMemberEntry[] }) => setAlbumMembers(ws, v.id, v.members, v.base),
+    (qc, ws, v, members) => {
+      if (members) qc.setQueryData<AlbumDetail>(albumQueryKey(ws, v.id), (old) => old && { ...old, members });
+    },
+  );
 export const useEnsureAlbumHomeFolder = () =>
   useAlbumMutation((ws, v: { id: string }) => ensureAlbumHomeFolder(ws, v.id));
 export const useArchivePhotos = () =>

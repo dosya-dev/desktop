@@ -39,6 +39,7 @@ vi.mock("@/components/files/FilePreviewImage", () => ({
 }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toast) }));
 
+import { UploadVersionConflictError } from "@/lib/upload-in-parts";
 import { FileBrowserPage } from "./FileBrowserPage";
 
 beforeAll(() => {
@@ -391,6 +392,18 @@ describe("naming a new file", () => {
     expect(req.file.type).toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
     expect(req.file.size).toBe(1735);
     expect(document.querySelector('[data-testid="editor"]')?.textContent).toBe("new1");
+  });
+
+  it("a name that is taken while the dialog is open is refused, not saved as a version of that file", async () => {
+    uploadFileInParts.mockImplementation(async () => { throw new UploadVersionConflictError(1, "taken"); });
+    await renderPage();
+    await openNewFromToolbar("Text file");
+    click(button("Create")!);
+    await flush();
+    expect(uploadFileInParts.mock.calls[0][0]).toMatchObject({ expectedVersion: 0 });
+    expect(document.body.textContent).toContain("A file with this name already exists.");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(nameInput()).not.toBeNull();
   });
 
   it("an upload failure toasts the server's reason and keeps the dialog", async () => {

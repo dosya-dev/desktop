@@ -100,7 +100,7 @@ function prefersReducedMotion(): boolean {
 
 /** A caption file's text, through the same raw path the viewer's text previews fetch. */
 async function readCaptionText(f: ViewerFile, signal: AbortSignal): Promise<string> {
-  const res = await fetch(fileRawUrl({ fileId: f.id }), { credentials: "include", signal });
+  const res = await fetch(fileRawUrl({ fileId: f.id, newest: f.current_version }), { credentials: "include", signal });
   if (!res.ok) throw new Error(`caption ${res.status}`);
   return res.text();
 }

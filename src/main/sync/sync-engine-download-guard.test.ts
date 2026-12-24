@@ -85,6 +85,10 @@ describe("download-update refuses to overwrite a local edit", () => {
       countFiles: () => files.size,
       upsertFile: (_p: string, r: any) => { files.set(r.remoteId, r); },
       deleteFileById: (_p: string, id: string) => { files.delete(id); },
+      deleteUnconfirmedFiles: () => 0,
+      countErrors: () => errors.size,
+      pruneErrors: () => 0,
+      getFolder: () => undefined,
       transaction: vi.fn((fn: () => unknown) => fn()),
     };
     const download = vi.fn(async (_url: string, target: string, _size: number, _p: unknown, _safe: unknown, beforeReplace?: () => Promise<void>) => {
@@ -272,7 +276,7 @@ describe("download-update refuses to overwrite a local edit", () => {
       const uploads = { uploadLocalFile: vi.fn(async () => {}) };
       engine.uploadLocalFile = uploads.uploadLocalFile;
       const triggerNow = vi.fn();
-      rt.poller = { triggerNow };
+      rt.poller = { triggerNow, redeliverNext: vi.fn() };
       await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });
       expect(uploads.uploadLocalFile).not.toHaveBeenCalled();
       // The edit survives as a conflict copy beside the vacated original.

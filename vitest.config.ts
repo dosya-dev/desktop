@@ -61,6 +61,9 @@ export default defineConfig({
       // own header) - vitest's own `describe`/`it` don't run under node:test,
       // so this needs the same explicit carve-out as lan-peer.test.ts above.
       "src/renderer/lib/live-photos.test.ts",
+      // Ported from the web app as well.
+      "src/renderer/lib/find-matches.test.ts",
+      "src/renderer/lib/fold.test.ts",
       // Same story as live-photos: vitest's describe/it, which node:test cannot
       // run. It was swept into the node:test glob and had been red there since
       // it was added.
@@ -98,16 +101,31 @@ export default defineConfig({
       "src/main/sync/sync-engine-path-safety.test.ts",
       "src/main/sync/sync-engine-sensitive.test.ts",
       "src/main/sync/sync-engine-keep-both-loop.test.ts",
+      "src/main/sync/sync-engine-upload-keep-both.test.ts",
+      "src/main/sync/sync-engine-pull-pairs.test.ts",
+      "src/main/sync/sync-engine-keeps-going.test.ts",
+      "src/main/sync/sync-engine-no-history.test.ts",
       "src/main/sync/sync-engine-download-guard.test.ts",
       "src/main/sync/remote-client.download-guard.test.ts",
       "src/main/sync/remote-poller.truncated.test.ts",
       "src/main/sync/sync-engine-truncated-listing.test.ts",
       "src/main/sync/remote-client.download-hash.test.ts",
       "src/main/sync/remote-client.upload-guard.test.ts",
+      "src/main/sync/remote-client.one-shot.test.ts",
+      "src/main/sync/remote-client.parts.test.ts",
       "src/main/sync/sync-engine-upload-prestat.test.ts",
       "src/main/sync/remote-client.path-safety.test.ts",
       "src/main/sync/remote-client.refusals.test.ts",
       "src/main/sync/sync-engine-refusals.test.ts",
+      "src/main/sync/sync-engine-excludes.test.ts",
+      "src/main/sync/sync-engine-refused-folders.test.ts",
+      "src/main/sync/sync-engine-long-names.test.ts",
+      "src/main/sync/ipc-handlers.test.ts",
+      "src/main/sync/config-file.test.ts",
+      "src/main/sync/sync-engine-unreachable.test.ts",
+      "src/main/sync/sync-engine-locked-folders.test.ts",
+      "src/main/sync/sync-engine-icloud-stand-ins.test.ts",
+      "src/main/sync/sync-engine-pull-renames.test.ts",
       "src/main/sync/sync-engine-bookmarks.test.ts",
       // LocalWatcher uses a TS parameter property too
       // (`private localPath: string`), so Node's type-stripping runner
@@ -139,6 +157,10 @@ export default defineConfig({
       // ./sync/paths with the same extensionless relative specifier, so its
       // suite moved here from node:test for the same reason as lan-receive.
       "src/main/vault-save.test.ts",
+      // session.ts, confirm-action.ts and updater.ts import Electron, which this suite
+      // replaces with vi.mock - node:test has no such stand-in.
+      "src/main/installed-copy.test.ts",
+      "src/main/updater.flow.test.ts",
     ],
   },
 });

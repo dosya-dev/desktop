@@ -13,16 +13,19 @@ describe("policy errors in English match the shared validators", () => {
   const long = (n: number) => "a".repeat(n);
 
   it("rename", () => {
-    for (const name of ["", "   ", long(256), long(101), "a/b", "ok.txt"]) {
+    for (const name of ["", "   ", long(256), long(255), "a/b", "ok.txt"]) {
       expect(nameError(name, "file")).toBe(validateFileName(name));
       expect(nameError(name, "folder")).toBe(validateFolderName(name));
     }
   });
 
   it("create folder", () => {
-    for (const path of ["", "  ", long(501), `ok/${long(101)}`, "ok/a\u0000b", "//", "a/b/c"]) {
+    const deep = Array(250).fill("a").join("/");
+    const refused = ["", "  ", long(4097), `ok/${long(256)}`, "ok/a\u0000b", "//", `${deep}/a`, `${deep}/..`];
+    for (const path of [...refused, "a/b/c", `ok/${long(255)}`]) {
       expect(folderPathError(path)).toBe(validateFolderPath(path));
     }
+    for (const path of refused) expect(folderPathError(path)).not.toBeNull();
   });
 
   it("upload", () => {

@@ -104,6 +104,21 @@ describe('album-api paths and bodies', () => {
     expect(call(3)).toEqual({ path: '/api/albums/alb_1/home-folder', method: 'POST', body: { workspace_id: 'ws_1' } });
   });
 
+  it('setAlbumMembers sends the list the edit started from only when it is given, and answers what was stored', async () => {
+    const [can, dee] = [{ principal_type: 'user' as const, principal_id: 'can', role: 'viewer' as const }, { principal_type: 'user' as const, principal_id: 'dee', role: 'editor' as const }];
+    const sent = (i: number) => JSON.parse(JSON.stringify(call(i).body)) as object;
+    apiMock.mockResolvedValueOnce({ ok: true, members: [dee] });
+    expect(await A.setAlbumMembers('ws_1', 'alb_1', [can, dee], [can])).toEqual([dee]);
+    expect(sent(0)).toEqual({ workspace_id: 'ws_1', members: [can, dee], base: [can] });
+    // An empty list is a list: "nobody was on it" is not the same as "not told".
+    await A.setAlbumMembers('ws_1', 'alb_1', [can], []);
+    expect(sent(1)).toEqual({ workspace_id: 'ws_1', members: [can], base: [] });
+    // An answer that carries no list says nothing about who is on the album.
+    apiMock.mockResolvedValueOnce({ ok: true });
+    expect(await A.setAlbumMembers('ws_1', 'alb_1', [can])).toBeNull();
+    expect('base' in sent(2)).toBe(false);
+  });
+
   it('removeAlbumItems throws InHomeFolderError with the file ids on a 409 in_home_folder', async () => {
     apiMock.mockRejectedValueOnce(refuse(409, { error: 'in_home_folder', file_ids: ['f1', 'f3'] }));
     const err = await A.removeAlbumItems('ws_1', 'alb_1', ['f1', 'f2', 'f3']).catch((e: unknown) => e);

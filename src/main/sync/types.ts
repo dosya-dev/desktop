@@ -98,6 +98,14 @@ export interface SyncFileRecord {
    * files.disk_mtime_ms (see index-db.ts).
    */
   onDisk?: boolean;
+  /**
+   * Only on an adopted row (see onDisk): the file's own date in whole seconds
+   * and its SHA-256, as the server's list gave them; null for what it did not
+   * say. A file that is here already is held against them, because the same
+   * name and size do not make it the same file. Kept with the row, so a first
+   * scan that is cut short goes on without asking or reading twice.
+   */
+  listed?: { mtimeSeconds: number | null; sha256: string | null };
 }
 
 export interface SyncFolderRecord {
@@ -345,6 +353,9 @@ export interface RemoteFileInfo {
    *  declared it - applied to downloads so the date survives the round
    *  trip. Absent or null when the server does not know it. */
   source_modified_at?: number | null;
+  /** SHA-256 of the current version, in a list that was asked for hashes.
+   *  Null while the server has none. */
+  content_hash?: string | null;
 }
 
 export interface RemoteFolderInfo {

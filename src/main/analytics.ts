@@ -17,7 +17,8 @@
  *   - Usage data is part of what people accept with the terms at sign-up, so
  *     it is on from the first launch; there is no separate question. The
  *     switch in the settings turns it off, and once it is off nothing is
- *     queued and nothing leaves.
+ *     queued and nothing leaves. Performance traces follow the same switch:
+ *     telemetry.ts asks `consent()` before each one.
  *   - The id that names this install to Google is random, minted on first
  *     launch and deleted when sharing is turned off. It is not the sync device id
  *     (sync/device-id.ts), and the request carries no cookie.
@@ -35,6 +36,11 @@ export type AnalyticsPlatform = "macos" | "windows" | "linux";
 export type EventParams = Record<string, string | number | boolean>;
 
 const FILE = "analytics.json";
+/** What is read back from it. Nothing about the values is certain. */
+interface StoredAnswer {
+  consent?: unknown;
+  clientId?: unknown;
+}
 const COLLECT_PATH = "/api/analytics/collect";
 /** The relay takes 25 events a request; a full queue is sent at once. */
 const BATCH_SIZE = 25;
@@ -81,7 +87,7 @@ export interface AnalyticsDeps {
   /** direct, mas, ms-store or snap. */
   channel: string;
   locale?: () => string | null;
-  fetchImpl?: typeof fetch;
+  fetchImpl: typeof fetch;
   now?: () => number;
   /** False under the test harness, so a spec run never reports usage. Default true. */
   defaultOn?: boolean;
@@ -100,6 +106,10 @@ export class Analytics {
   private engagedMs = 0;
   private lastSyncEventAt = 0;
   private lastScreen: string | null = null;
+  /** The switch was used in this run: what is on the disk is older than that. */
+  private answered = false;
+  /** The write that is under way. The next one waits for it. */
+  private saving: Promise<void> = Promise.resolve();
   private readonly deps: AnalyticsDeps;
   private readonly now: () => number;
   private readonly fetchImpl: typeof fetch;
@@ -109,13 +119,14 @@ export class Analytics {
   constructor(deps: AnalyticsDeps) {
     this.deps = deps;
     this.now = deps.now ?? (() => Date.now());
-    this.fetchImpl = deps.fetchImpl ?? ((...args) => fetch(...args));
+    this.fetchImpl = deps.fetchImpl;
   }
 
   /**
-   * Reads the stored choice: on unless it was turned off. Never rejects. A
-   * file that exists but cannot be read may hold a "no", so it sends nothing
-   * for this run and is left as it is.
+   * Reads the stored choice: on at the first launch, when there is no file
+   * yet, and after that only for a plain yes. Never rejects. A file that
+   * cannot be read, or holds any other answer, may have been a "no", so it
+   * sends nothing for this run and is left as it is.
    */
   async load(): Promise<void> {
     let text: string | null = null;
@@ -124,20 +135,21 @@ export class Analytics {
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return;
     }
-    let raw: { consent?: unknown; clientId?: unknown } = {};
+    // Answered while the file was being read. That one counts, not the old one.
+    if (this.answered) return;
+    let stored: StoredAnswer | null = null;
     if (text !== null) {
       try {
-        raw = JSON.parse(text) as typeof raw;
+        stored = JSON.parse(text) as StoredAnswer | null;
       } catch {
         return;
       }
-    }
-    if (raw === null || typeof raw !== "object" || raw.consent === false) return;
-    if (raw.consent !== true && this.deps.defaultOn === false) return;
-    const kept = typeof raw.clientId === "string" && /^[0-9]{1,12}\.[0-9]{1,12}$/.test(raw.clientId) ? raw.clientId : null;
+      if (stored?.consent !== true) return;
+    } else if (this.deps.defaultOn === false) return;
+    const kept = typeof stored?.clientId === "string" && /^[0-9]{1,12}\.[0-9]{1,12}$/.test(stored.clientId) ? stored.clientId : null;
     this.clientId = kept ?? this.mintClientId();
     this.consentState = "granted";
-    if (!kept || raw.consent !== true) await this.save();
+    if (!kept) await this.save();
     this.track("app_open");
   }
 
@@ -147,6 +159,7 @@ export class Analytics {
 
   /** The settings switch. */
   async setConsent(on: boolean): Promise<AnalyticsConsent> {
+    this.answered = true;
     if (on) {
       const already = this.consentState === "granted";
       if (!this.clientId) this.clientId = this.mintClientId();
@@ -267,18 +280,31 @@ export class Analytics {
     return `${random}.${Math.floor(this.now() / 1000)}`;
   }
 
-  private async save(): Promise<void> {
-    const data = this.consentState === "granted"
-      ? { consent: true, clientId: this.clientId }
-      : { consent: false };
+  /**
+   * One write after the other: two at once share the temp file, and the older
+   * answer could end up on the disk. Each writes what is true when its turn
+   * comes, so the last one always holds the last answer.
+   */
+  private save(): Promise<void> {
+    this.saving = this.saving.then(() => this.write());
+    return this.saving;
+  }
+
+  /** Never rejects. */
+  private async write(): Promise<void> {
+    const on = this.consentState === "granted";
+    const text = JSON.stringify(on ? { consent: true, clientId: this.clientId } : { consent: false });
+    const file = join(this.deps.dir, FILE);
     try {
       await mkdir(this.deps.dir, { recursive: true });
       // Temp + rename, so a crash mid-write cannot leave half an answer.
-      const tmp = join(this.deps.dir, `${FILE}.tmp`);
-      await writeFile(tmp, JSON.stringify(data), "utf8");
-      await rename(tmp, join(this.deps.dir, FILE));
+      await writeFile(`${file}.tmp`, text, "utf8");
+      await rename(`${file}.tmp`, file);
     } catch {
-      /* the answer holds for this run; asked again next launch */
+      // The answer holds for this run. A "no" has to outlive it too, or the
+      // "yes" on disk would be back at the next launch: it goes straight over
+      // the old file, and even half of it reads as no.
+      if (!on) await writeFile(file, text, "utf8").catch(() => {});
     }
   }
 }

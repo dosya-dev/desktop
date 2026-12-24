@@ -3,7 +3,13 @@
 // Runs on vitest for the same reason remote-client.maintenance.test.ts does:
 // remote-client.ts uses TS parameter properties and extensionless imports
 // that Node's own test runner cannot load. See vitest.config.ts's include list.
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setSyncDataDir } from "./config-file";
 import { RemoteClient, RemoteRefusedError } from "./remote-client";
 import { NULL_ENV } from "./env-provider";
 
@@ -94,8 +100,99 @@ describe("RemoteClient refusals carry the server's status and message", () => {
     }
   });
 
+  it("createFolder tells a name the server does not take from a server in trouble", async () => {
+    const { client } = clientAnswering([
+      { status: 400, body: { ok: false, error: 'Folder name "x" is too long (max 100 chars)' } },
+      ...Array.from({ length: 4 }, () => ({ status: 500, body: { ok: false, error: "Could not create folder" } })),
+    ]);
+    vi.useFakeTimers();
+    try {
+      const refusal = await client.createFolder("ws1", "x", null).catch((err) => err);
+      expect(refusal).toBeInstanceOf(RemoteRefusedError);
+      expect(refusal).toMatchObject({ status: 400, message: 'Folder name "x" is too long (max 100 chars)' });
+
+      const trouble = client.createFolder("ws1", "x", null).catch((err) => err);
+      await vi.runAllTimersAsync(); // the pauses between the attempts
+      expect(await trouble).toMatchObject({ status: 500, message: "Could not create folder" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("deleteFile keeps treating 404 as already gone", async () => {
     const { client } = clientAnswering([{ status: 404, body: { error: "File not found" } }]);
     await expect(client.deleteFile("f1")).resolves.toBeUndefined();
+  });
+});
+
+describe("a deletion the client sends more than once", () => {
+  let server: Server;
+  let dataDir: string;
+  beforeEach(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "dosya-delete-twice-")); // the client keeps its device id there
+    setSyncDataDir(dataDir);
+  });
+  afterEach(async () => {
+    await new Promise<void>((done) => server.close(() => done()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  /**
+   * The server's own rule for DELETE /api/files/:id: a live file goes to the
+   * trash, one that is there already is removed for good, unless the request
+   * says `trash_only`. `answer` decides what becomes of the reply.
+   */
+  async function serverWith(files: Record<string, "live" | "trashed">, answer: (res: ServerResponse, nth: number) => boolean) {
+    let requests = 0;
+    server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url!, "http://server");
+      const id = url.pathname.split("/").pop()!;
+      const reply = (status: number, body: unknown): void => {
+        if (!answer(res, ++requests)) return;
+        res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+      };
+      if (req.method !== "DELETE" || !files[id]) return reply(404, { ok: false, error: "File not found" });
+      if (files[id] === "live") {
+        files[id] = "trashed";
+        return reply(200, { ok: true, permanent: false });
+      }
+      if (url.searchParams.get("trash_only") === "1") return reply(200, { ok: true, already_trashed: true });
+      delete files[id];
+      return reply(200, { ok: true, permanent: true });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const client = new RemoteClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
+      ...NULL_ENV, getSessionCookies: async () => [{ name: "dosya_session", value: "s", domain: "127.0.0.1" }],
+    });
+    return { client, requests: () => requests };
+  }
+
+  it("leaves the file in the trash when the first answer is lost", async () => {
+    const files: Record<string, "live" | "trashed"> = { f1: "live" };
+    const { client, requests } = await serverWith(files, (res, nth) => {
+      if (nth === 1) res.destroy(); // the file is in the trash, the line drops
+      return nth > 1;
+    });
+    await client.deleteFile("f1");
+    expect(requests()).toBe(2);
+    expect(files).toEqual({ f1: "trashed" });
+  });
+
+  it("leaves the file in the trash when something on the way answers with an error", async () => {
+    const files: Record<string, "live" | "trashed"> = { f1: "live" };
+    const { client, requests } = await serverWith(files, (res, nth) => {
+      if (nth === 1) res.writeHead(502, { "Content-Type": "text/html" }).end("Bad gateway");
+      return nth > 1;
+    });
+    await client.deleteFile("f1");
+    expect(requests()).toBe(2);
+    expect(files).toEqual({ f1: "trashed" });
+  });
+
+  it("leaves a file that somebody else has put into the trash since", async () => {
+    const files: Record<string, "live" | "trashed"> = { f1: "trashed" };
+    const { client } = await serverWith(files, () => true);
+    await client.deleteFile("f1");
+    expect(files).toEqual({ f1: "trashed" });
   });
 });

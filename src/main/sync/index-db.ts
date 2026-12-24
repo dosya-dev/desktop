@@ -416,7 +416,13 @@ export class SyncIndex {
     const errorCols = this.db.prepare("PRAGMA table_info(file_errors)").all() as Row[];
     if (!errorCols.some((c) => c.name === "kind")) this.db.exec("ALTER TABLE file_errors ADD COLUMN kind TEXT");
     if (!errorCols.some((c) => c.name === "kind_at")) this.db.exec("ALTER TABLE file_errors ADD COLUMN kind_at INTEGER");
-    if (Number(this.getMeta("schema_version") ?? "0") < 9) this.setMeta("schema_version", "9");
+    // Schema 10, two nullable columns for an adopted row: the date (whole
+    // seconds) and the SHA-256 the server's list gave its file (types.ts,
+    // listed). Added and checked by name like the ones above, and never read
+    // once local_mtime_ms is a real date, whichever version wrote that.
+    if (!fileCols9.some((c) => c.name === "listed_mtime_s")) this.db.exec("ALTER TABLE files ADD COLUMN listed_mtime_s INTEGER");
+    if (!fileCols9.some((c) => c.name === "listed_sha256")) this.db.exec("ALTER TABLE files ADD COLUMN listed_sha256 TEXT");
+    if (Number(this.getMeta("schema_version") ?? "0") < 10) this.setMeta("schema_version", "10");
   }
 
   /**
@@ -549,6 +555,12 @@ export class SyncIndex {
     // Only a 0 mtime needs telling apart (types.ts, onDisk): a real stat of
     // a 1970 file wrote 0 to both columns; an adopted row has NULL here.
     if (record.localMtimeMs === 0 && r.disk_mtime_ms != null && Number(r.disk_mtime_ms) === 0) record.onDisk = true;
+    else if (record.localMtimeMs === 0 && (r.listed_mtime_s != null || r.listed_sha256 != null)) {
+      record.listed = {
+        mtimeSeconds: r.listed_mtime_s == null ? null : Number(r.listed_mtime_s),
+        sha256: r.listed_sha256 == null ? null : String(r.listed_sha256),
+      };
+    }
     return record;
   }
 
@@ -579,11 +591,14 @@ export class SyncIndex {
   }
 
   upsertFile(pairId: string, record: SyncFileRecord): void {
+    // A nonzero mtime is always a real stat; 0 is one only when the caller
+    // says so. Anything else is adopted, never confirmed on disk: NULL.
+    const adopted = record.localMtimeMs === 0 && record.onDisk !== true;
     this.s(`INSERT INTO files (
         pair_id, remote_id, rel_path, path_key, remote_name, remote_folder_id,
         remote_size, remote_updated_at, remote_version, local_size, local_mtime_ms,
-        content_hash, synced_at, disk_mtime_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        content_hash, synced_at, disk_mtime_ms, listed_mtime_s, listed_sha256
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(pair_id, remote_id) DO UPDATE SET
         rel_path = excluded.rel_path,
         path_key = excluded.path_key,
@@ -596,7 +611,9 @@ export class SyncIndex {
         local_mtime_ms = excluded.local_mtime_ms,
         content_hash = excluded.content_hash,
         synced_at = excluded.synced_at,
-        disk_mtime_ms = excluded.disk_mtime_ms`,
+        disk_mtime_ms = excluded.disk_mtime_ms,
+        listed_mtime_s = excluded.listed_mtime_s,
+        listed_sha256 = excluded.listed_sha256`,
     ).run(
       pairId,
       record.remoteId,
@@ -611,14 +628,25 @@ export class SyncIndex {
       record.localMtimeMs,
       record.contentHash ?? null,
       record.syncedAt,
-      // A nonzero mtime is always a real stat; 0 is one only when the caller
-      // says so. Anything else stays NULL: adopted, never confirmed on disk.
-      record.onDisk === true || record.localMtimeMs !== 0 ? record.localMtimeMs : null,
+      adopted ? null : record.localMtimeMs,
+      adopted ? record.listed?.mtimeSeconds ?? null : null,
+      adopted ? record.listed?.sha256 ?? null : null,
     );
   }
 
   deleteFileById(pairId: string, remoteId: string): void {
     this.s("DELETE FROM files WHERE pair_id = ? AND remote_id = ?").run(pairId, remoteId);
+  }
+
+  /**
+   * Forget every row that was only read from the server's listing and never
+   * confirmed on this disk (see fileFromRow). Returns how many there were.
+   */
+  deleteUnconfirmedFiles(pairId: string): number {
+    const { changes } = this.s(
+      "DELETE FROM files WHERE pair_id = ? AND local_mtime_ms = 0 AND (disk_mtime_ms IS NULL OR disk_mtime_ms <> 0)",
+    ).run(pairId);
+    return Number(changes);
   }
 
   countFiles(pairId: string): number {
@@ -638,6 +666,12 @@ export class SyncIndex {
       "SELECT * FROM files WHERE pair_id = ? AND path_key >= ? AND path_key < ?",
     ).all(pairId, `${key}/`, `${key}0`) as Row[];
     return rows.map((r) => SyncIndex.fileFromRow(r));
+  }
+
+  /** Whether any base row is below `dirRelPath`. */
+  hasFilesUnder(pairId: string, dirRelPath: string): boolean {
+    const key = indexPathKey(dirRelPath);
+    return this.s("SELECT 1 FROM files WHERE pair_id = ? AND path_key >= ? AND path_key < ? LIMIT 1").get(pairId, `${key}/`, `${key}0`) !== undefined;
   }
 
   /**
@@ -1136,17 +1170,21 @@ export class SyncIndex {
    * Tracked files with no content hash yet. These are files synced before
    * hashing was universal: they never re-upload, so without a deliberate
    * backfill they would keep a NULL hash forever and could never participate
-   * in dedup or rename detection.
+   * in dedup or rename detection. A row never confirmed on this disk (see
+   * fileFromRow) describes no file here, so there is nothing to hash for it.
    */
   findFilesWithoutHash(pairId: string, limit: number): SyncFileRecord[] {
     const rows = this.s(
-      "SELECT * FROM files WHERE pair_id = ? AND content_hash IS NULL ORDER BY remote_id LIMIT ?",
+      `SELECT * FROM files WHERE pair_id = ? AND content_hash IS NULL AND (local_mtime_ms <> 0 OR disk_mtime_ms = 0)
+       ORDER BY remote_id LIMIT ?`,
     ).all(pairId, limit) as Row[];
     return rows.map((r) => SyncIndex.fileFromRow(r));
   }
 
   countFilesWithoutHash(pairId: string): number {
-    const row = this.s("SELECT COUNT(*) AS n FROM files WHERE pair_id = ? AND content_hash IS NULL").get(pairId) as Row;
+    const row = this.s(
+      "SELECT COUNT(*) AS n FROM files WHERE pair_id = ? AND content_hash IS NULL AND (local_mtime_ms <> 0 OR disk_mtime_ms = 0)",
+    ).get(pairId) as Row;
     return Number(row.n);
   }
 
@@ -1241,15 +1279,17 @@ export class SyncIndex {
 
   /**
    * One page of the listed files whose base row is missing or out of step
-   * (updated_at or size differ): what a pull pass downloads. Paged by rowid
-   * (listing order) so the caller can write base rows between pages; each
-   * page is evaluated against the base as it is when the page is read.
+   * (updated_at, size or path differ): what a pull pass downloads or renames.
+   * Paged by rowid (listing order) so the caller can write base rows between
+   * pages; each page is evaluated against the base as it is when the page is
+   * read.
    */
   remoteFilesOutOfStepPage(pairId: string, afterRowid: number, limit: number): { rowid: number; row: RemoteFileRow }[] {
     const rows = this.s(`SELECT r.rowid AS rid, r.* FROM remote_files r
         LEFT JOIN files f ON f.pair_id = r.pair_id AND f.remote_id = r.remote_id
         WHERE r.pair_id = ? AND r.rowid > ?
-          AND (f.remote_id IS NULL OR f.remote_updated_at IS NOT r.updated_at OR f.remote_size IS NOT r.size)
+          AND (f.remote_id IS NULL OR f.remote_updated_at IS NOT r.updated_at OR f.remote_size IS NOT r.size
+            OR (r.path_key IS NOT NULL AND r.path_key IS NOT f.path_key))
         ORDER BY r.rowid LIMIT ?`).all(pairId, afterRowid, limit) as Row[];
     return rows.map((r) => ({ rowid: Number(r.rid), row: SyncIndex.remoteFileFromRow(r) }));
   }
@@ -1512,6 +1552,18 @@ export class SyncIndex {
       oldPath: r.old_path == null ? null : String(r.old_path),
       seq: Number(r.seq),
     }));
+  }
+
+  /** The folders among the pending changes: new ones without an old path, moved ones with it. */
+  changedFolders(pairId: string): { remoteId: string; oldPath: string | null }[] {
+    const rows = this.s("SELECT remote_id, old_path FROM remote_changes WHERE pair_id = ? AND kind = 'folder'").all(pairId) as Row[];
+    return rows.map((r) => ({ remoteId: String(r.remote_id), oldPath: r.old_path == null ? null : String(r.old_path) }));
+  }
+
+  /** The server ids of all folders that have a row. */
+  folderIds(pairId: string): Set<string> {
+    const rows = this.s("SELECT remote_id FROM folders WHERE pair_id = ?").all(pairId) as Row[];
+    return new Set(rows.map((r) => String(r.remote_id)));
   }
 
   /** Drop the changes a reconcile consumed: everything up to and including `seq`. */

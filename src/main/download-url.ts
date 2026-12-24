@@ -25,15 +25,20 @@ export interface DownloadUrlParams {
    * file itself", not entry 0.
    */
   archiveEntryIndex?: number;
+  /** What the password of a locked file was exchanged for. The server refuses a locked file without it. */
+  unlockToken?: string;
 }
+
+/** An unlock token of the API, and nothing that could add to the address. */
+export const isUnlockToken = (value: unknown): value is string => typeof value === "string" && /^ut_[A-Za-z0-9_-]{1,64}$/.test(value);
 
 /**
  * Builds the URL the file:download IPC handler fetches, given an
  * already-validated fileId. Throws on a malformed archiveEntryIndex - the
- * handler's other arguments (fileId, fileName, version) are validated by the
+ * handler's other arguments (fileId, fileName, version, unlockToken) are validated by the
  * handler itself before this is called.
  */
-export function buildDownloadUrl(apiBase: string, { fileId, version, archiveEntryIndex }: DownloadUrlParams): string {
+export function buildDownloadUrl(apiBase: string, { fileId, version, archiveEntryIndex, unlockToken }: DownloadUrlParams): string {
   if (
     archiveEntryIndex !== undefined &&
     (!Number.isInteger(archiveEntryIndex) || archiveEntryIndex < 0 || archiveEntryIndex > MAX_ARCHIVE_ENTRY_INDEX)
@@ -52,9 +57,9 @@ export function buildDownloadUrl(apiBase: string, { fileId, version, archiveEntr
   // entry N - a different file entirely, under the name the dialog suggested.
   if (archiveEntryIndex !== undefined) {
     const v = version ? `&version=${version}` : "";
-    return `${apiBase}/api/files/${encodedId}/archive/entry?i=${archiveEntryIndex}&dl=1${v}`;
+    return `${apiBase}/api/files/${encodedId}/archive/entry?i=${archiveEntryIndex}&dl=1${v}${unlockToken ? `&ut=${unlockToken}` : ""}`;
   }
 
-  const qs = version ? `?version=${version}` : "";
-  return `${apiBase}/api/files/${encodedId}/download${qs}`;
+  const qs = [version ? `version=${version}` : "", unlockToken ? `ut=${unlockToken}` : ""].filter(Boolean).join("&");
+  return `${apiBase}/api/files/${encodedId}/download${qs ? `?${qs}` : ""}`;
 }

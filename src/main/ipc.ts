@@ -21,20 +21,24 @@ import QRCode from "qrcode";
 import { longPath } from "./sync/paths";
 import { holdNote } from "./held-notes";
 import { makeIpcGate, rendererOrigin } from "./ipc-sender";
-import { setPlayerPlaying } from "./player-state";
+import { setPlayerPlaying, setUploadsRunning } from "./player-state";
 import { miniPlayer } from "./mini-player-window";
 import { clearMusicCache, initMusicCache } from "./music-cache-host";
 import type { KeepItem } from "./music-cache";
+import { apiFetch } from "./api-fetch";
 import { describePlatform, tailOfFile, LOG_TAIL_LINES } from "./bug-report";
 import { detectDistribution } from "./distribution";
 import { clearSessionCookie } from "./session";
 import { isApiSessionCookie, sessionCookieHeader } from "./session-cookie";
-import { buildDownloadUrl } from "./download-url";
+import { buildDownloadUrl, isUnlockToken } from "./download-url";
 import { markFromInternet } from "./mark-of-the-web";
+import { saveDownload } from "./save-download";
 import { tMain as t } from "./i18n";
 import { osDirection } from "./os-direction";
 import { clampZoom, createZoomSaver } from "./zoom";
 import { openSink, writeSink, closeSink, abortSink } from "./lan-receive";
+import type { PhoneReceiveState } from "./phone-receive/types";
+import { choosePhoneReceiveFolder, openPhoneReceiveFolder, startPhoneReceive, stopPhoneReceive } from "./phone-receive/host";
 import { openVaultSink, writeVaultSink, closeVaultSink, abortVaultSink } from "./vault-save";
 import {
   linkFileProvider,
@@ -271,6 +275,13 @@ export function registerIpcHandlers(apiBase: string): void {
     setPlayerPlaying(playing);
   });
 
+  // Uploads run in the main window's renderer too: same hold, same checks.
+  on("uploads:set-running", (e, running: unknown) => {
+    if (typeof running !== "boolean") return;
+    if (!miniPlayer()?.fromMain(e.sender)) return;
+    setUploadsRunning(running);
+  });
+
   // The mini player window (mini-player-window.ts). The gate admits any
   // top-level frame at the app's origin, which includes the mini window, so
   // the relay itself checks who sent what: state only from the player (the
@@ -348,6 +359,9 @@ export function registerIpcHandlers(apiBase: string): void {
   // The cache lives here in main (music-cache.ts); the renderer only names
   // songs. Inputs are checked again inside the cache: ids against a strict
   // pattern, versions as positive integers, at most 5000 items.
+  const signedIn = async (): Promise<boolean> =>
+    sessionCookieHeader(await session.defaultSession.cookies.get({ url: apiBase }), apiBase) !== null;
+
   const musicCache = initMusicCache(apiBase);
   const ids = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 5000) : [];
@@ -495,11 +509,23 @@ export function registerIpcHandlers(apiBase: string): void {
   });
   handle("lan:recv-abort", (_event, { id }: { id: unknown }) => abortSink(id));
 
+  // ── Receive from phone ────────────────────────────────────────────
+  // The receiver listens on the local network, so it runs only between start
+  // and stop: while the page is open. See src/main/phone-receive/.
+  const phoneState = (event: Electron.IpcMainInvokeEvent) => (state: PhoneReceiveState) => {
+    if (!event.sender.isDestroyed()) event.sender.send("phone-receive:state", state);
+  };
+  handle("phone-receive:start", (event) => startPhoneReceive(phoneState(event)));
+  handle("phone-receive:stop", () => stopPhoneReceive());
+  handle("phone-receive:choose-folder", (event) =>
+    choosePhoneReceiveFolder(BrowserWindow.fromWebContents(event.sender), phoneState(event)));
+  handle("phone-receive:open-folder", () => openPhoneReceiveFolder());
+
   // ── File Open ─────────────────────────────────────────────────────
 
   handle(
     "file:open",
-    async (event, { fileId, fileName }: { fileId: string; fileName: string }): Promise<OpenFileResult> => {
+    async (event, { fileId, fileName, unlockToken }: { fileId: string; fileName: string; unlockToken?: string }): Promise<OpenFileResult> => {
       // Validate inputs
       if (typeof fileId !== "string" || fileId.length === 0 || fileId.length > 200) {
         throw new Error(t("native.error.invalidFileId"));
@@ -548,18 +574,9 @@ export function registerIpcHandlers(apiBase: string): void {
         throw new Error(t("native.error.invalidFilePath"));
       }
 
-      // Get session cookie
-      const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies, apiBase);
-      if (!cookieHeader) {
-        throw new Error(t("native.error.notAuthenticated"));
-      }
+      if (!(await signedIn())) throw new Error(t("native.error.notAuthenticated"));
 
-      const res = await fetch(`${apiBase}/api/files/${encodeURIComponent(fileId)}/download`, {
-        headers: {
-          Cookie: cookieHeader,
-        },
-      });
+      const res = await apiFetch(buildDownloadUrl(apiBase, { fileId, unlockToken: isUnlockToken(unlockToken) ? unlockToken : undefined }));
 
       if (!res.ok) {
         throw new Error(t("native.error.downloadFailedStatus", { status: String(res.status) }));
@@ -596,7 +613,8 @@ export function registerIpcHandlers(apiBase: string): void {
         fileName,
         version,
         archiveEntryIndex,
-      }: { fileId: string; fileName: string; version?: number; archiveEntryIndex?: number },
+        unlockToken,
+      }: { fileId: string; fileName: string; version?: number; archiveEntryIndex?: number; unlockToken?: string },
     ) => {
       if (typeof fileId !== "string" || fileId.length === 0 || fileId.length > 200) {
         throw new Error(t("native.error.invalidFileId"));
@@ -615,7 +633,11 @@ export function registerIpcHandlers(apiBase: string): void {
       // its one refusal is put into the chosen language here.
       let url: string;
       try {
-        url = buildDownloadUrl(apiBase, { fileId, version, archiveEntryIndex });
+        url = buildDownloadUrl(apiBase, {
+          fileId, version, archiveEntryIndex,
+          // Anything else is left out, and the server says that the file is locked.
+          unlockToken: isUnlockToken(unlockToken) ? unlockToken : undefined,
+        });
       } catch {
         throw new Error(t("native.error.invalidArchiveEntryIndex"));
       }
@@ -631,25 +653,15 @@ export function registerIpcHandlers(apiBase: string): void {
       });
       if (canceled || !filePath) return { ok: false, canceled: true };
 
-      const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies, apiBase);
-      if (!cookieHeader) {
-        throw new Error(t("native.error.notAuthenticated"));
-      }
+      if (!(await signedIn())) throw new Error(t("native.error.notAuthenticated"));
 
-      const res = await fetch(url, {
-        headers: {
-          Cookie: cookieHeader,
-        },
-      });
-
-      if (!res.ok) {
-        throw new Error(t("native.error.downloadFailedStatus", { status: String(res.status) }));
-      }
-
-      const fileStream = createWriteStream(longPath(filePath));
-      await pipeline(Readable.fromWeb(res.body as any), fileStream);
-      await markFromInternet(filePath, apiBase);
+      await saveDownload(filePath, async (signal) => {
+        const res = await apiFetch(url, { signal });
+        if (!res.ok) {
+          throw new Error(t("native.error.downloadFailedStatus", { status: String(res.status) }));
+        }
+        return res;
+      }, (path) => markFromInternet(path, apiBase));
       getAnalytics()?.track("file_download", { kind: "file" });
       return { ok: true, path: filePath };
     },
@@ -667,20 +679,18 @@ export function registerIpcHandlers(apiBase: string): void {
       });
       if (canceled || !filePath) return { ok: false, canceled: true };
 
-      const cookies = await session.defaultSession.cookies.get({ url: apiBase });
-      const cookieHeader = sessionCookieHeader(cookies, apiBase);
-      if (!cookieHeader) throw new Error(t("native.error.notAuthenticated"));
+      if (!(await signedIn())) throw new Error(t("native.error.notAuthenticated"));
 
-      const res = await fetch(`${apiBase}/api/files/download-archive`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
-        body: JSON.stringify({ file_ids: fileIds, folder_ids: folderIds }),
-      });
-      if (!res.ok) throw new Error(t("native.error.downloadFailedStatus", { status: String(res.status) }));
-
-      const fileStream = createWriteStream(longPath(filePath));
-      await pipeline(Readable.fromWeb(res.body as any), fileStream);
-      await markFromInternet(filePath, apiBase);
+      await saveDownload(filePath, async (signal) => {
+        const res = await apiFetch(`${apiBase}/api/files/download-archive`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file_ids: fileIds, folder_ids: folderIds }),
+          signal,
+        });
+        if (!res.ok) throw new Error(t("native.error.downloadFailedStatus", { status: String(res.status) }));
+        return res;
+      }, (path) => markFromInternet(path, apiBase));
       getAnalytics()?.track("file_download", { kind: "archive" });
       return { ok: true, path: filePath };
     },
@@ -783,7 +793,7 @@ export function registerIpcHandlers(apiBase: string): void {
       mintLinkedSession(apiBase, {
         cookieHeader: async () =>
           sessionCookieHeader(await session.defaultSession.cookies.get({ url: apiBase }), apiBase),
-        fetch: globalThis.fetch,
+        fetch: apiFetch,
       }),
   });
 

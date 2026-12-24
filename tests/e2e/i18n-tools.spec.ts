@@ -63,17 +63,16 @@ test.describe("tool pages in Turkish", () => {
     fs.writeFileSync(path.join(folder, "broken.txt"), "broken");
     fs.writeFileSync(path.join(folder, "slow.txt"), "slow");
 
-    // broken.txt is refused by the server; slow.txt's bytes never finish.
-    await page.route("**/api/upload/init", async (route) => {
-      const body = JSON.parse(route.request().postData() ?? "{}");
-      if (body.file_name === "broken.txt") {
+    // broken.txt is refused by the server; slow.txt is never answered.
+    await page.route("**/api/upload/file*", (route) => {
+      const name = new URL(route.request().url()).searchParams.get("file_name");
+      if (name === "slow.txt") return; // held: stays uploading
+      if (name === "broken.txt") {
         // Server text, shown as sent.
-        return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Upload refused by the storage quota service" }) });
+        return route.fulfill({ status: 413, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Upload refused by the storage quota service" }) });
       }
-      const session = body.file_name === "slow.txt" ? "sess_slow" : "sess_ok";
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, session_id: session }) });
+      return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ ok: true, file: { id: "file_ok", version: 1 } }) });
     });
-    await page.route("**/api/upload/sess_slow*", () => { /* held: stays uploading */ });
 
     await inTurkish(page, "/upload");
     await page.getByTestId("upload-folder-input").setInputFiles(folder);
@@ -101,11 +100,11 @@ test.describe("tool pages in Turkish", () => {
     await expect(root.getByRole("heading", { name: "LAN aktarımı" })).toBeVisible();
     await expect(root).toContainText("Oda oluşturma");
     await expect(root).toContainText("2. Diğer cihaz bu kodla katılır");
-    await expect(root.getByPlaceholder("6 haneli kod")).toBeVisible();
+    await expect(root.getByRole("textbox", { name: "Diğer cihazdaki kodu girin" })).toBeVisible();
     expect(await leftoverEnglish(page, "[data-testid=lan-transfer-page]")).toEqual([]);
 
     await root.getByText("Oda oluşturma").click();
-    await expect(root.locator(".font-mono.text-4xl")).toHaveText("482917", { timeout: 10_000 });
+    await expect(root.locator(".font-mono.text-4xl")).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
     await expect(root).toContainText("Bu kodu diğer cihazla paylaşın");
     await expect(root).toContainText("Diğer cihazın katılması bekleniyor…");
     await expect(root.getByRole("button", { name: "Kodu kopyala" })).toBeVisible();
@@ -154,7 +153,7 @@ test.describe("tool pages in Turkish", () => {
     });
 
     const root = page.getByTestId("lan-transfer-page");
-    await root.getByPlaceholder("6 haneli kod").fill("482917");
+    await root.getByRole("textbox", { name: "Diğer cihazdaki kodu girin" }).fill("K7MPX4QR2B");
     await root.getByRole("button", { name: "Katıl" }).click();
     await expect(root).toContainText("Cihaz bağlandı", { timeout: 10_000 });
     await expect(root).toContainText("Göndermek için dosyaları bırakın");
@@ -162,11 +161,11 @@ test.describe("tool pages in Turkish", () => {
     // A file arrives.
     await page.evaluate(async () => {
       const ch = (window as any).__lanChannel;
-      ch.onmessage({ data: JSON.stringify({ v: 1, t: "file-start", id: "r1", name: "minutes.pdf", size: 3 }) });
+      ch.onmessage({ data: JSON.stringify({ type: "file-meta", id: "r1", name: "minutes.pdf", size: 3, mimeType: "application/pdf" }) });
       await new Promise((r) => setTimeout(r, 50));
       ch.onmessage({ data: new Uint8Array([1, 2, 3]).buffer });
       await new Promise((r) => setTimeout(r, 50));
-      ch.onmessage({ data: JSON.stringify({ v: 1, t: "file-end", id: "r1" }) });
+      ch.onmessage({ data: JSON.stringify({ type: "file-end", id: "r1" }) });
     });
     await expect(root).toContainText("Alınanlar");
     await expect(page.locator(TOASTS)).toContainText("“minutes.pdf” alındı");

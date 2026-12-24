@@ -5,7 +5,8 @@
  * - Progress: bytes moving through sync plus the Upload screen's queue, as one
  *   bar. Indeterminate while something moves but no total is known yet.
  * - Overlay badge: the one state that needs the user's eye, in order of
- *   urgency: error (or needs attention), offline, paused. Nothing when fine.
+ *   urgency: error (or needs attention), offline, paused, files that could
+ *   not be synced. Nothing when fine. The order is that of the tray's summary.
  * - Jump list: fixed tasks plus one entry per synced folder.
  */
 
@@ -50,6 +51,7 @@ export function taskbarOverlay(sync: TaskbarSyncInput | null): OverlayKind {
   if (sync.pairs.some((p) => ATTENTION.has(p.status))) return "error";
   if (sync.pairs.some((p) => p.status === "offline")) return "offline";
   if (sync.globalPaused || sync.pairs.every((p) => p.status === "paused")) return "paused";
+  if (sync.fileErrorCount > 0) return "error";
   return null;
 }
 

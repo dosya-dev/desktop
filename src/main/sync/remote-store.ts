@@ -1,6 +1,7 @@
 import type { RemoteFileInfo, RemoteFolderInfo, SyncFileRecord } from "./types";
 import { indexPathKey, type RemoteFileRow, type RemoteFolderRow, type SyncIndex } from "./index-db";
 import { buildRemotePaths } from "./remote-paths";
+import { WithheldFolders } from "./withheld-folders";
 import { normalizeRel } from "./paths";
 import {
   addEntry,
@@ -75,6 +76,10 @@ export interface RemoteListing {
   filesAtKeys?(keys: readonly string[]): ListedFile[];
   /** Optional batched getListed: the listed files of these ids (absent ids missing). */
   listedByIds?(ids: readonly string[]): ListedFile[];
+  /** Optional: the topmost locked folders this listing leaves out (withheld-folders.ts). */
+  withheldIds?(): ReadonlySet<string>;
+  /** Optional: whether what is in this folder is left out because of a lock. */
+  isWithheld?(folderId: string | null): boolean;
 }
 
 export interface RemoteSnapshotMaps {
@@ -233,6 +238,8 @@ export class SqliteRemoteStore implements RemoteListing {
   private inFull = false;
   /** This full listing started from an empty table. */
   private freshFull = false;
+  /** What is in the locked folders this listing leaves out. */
+  private withheld: WithheldFolders;
   private readonly db: SyncIndex;
   private readonly pairId: string;
   private readonly rootFolderId: string | null;
@@ -253,10 +260,12 @@ export class SqliteRemoteStore implements RemoteListing {
         if (storedRoot !== undefined) {
           db.clearRemoteListing(pairId);
           db.deleteMeta(this.allDirtyKey());
+          db.deleteMeta(this.withheldKey());
         }
         db.setMeta(this.rootKey(), root);
       });
     }
+    this.withheld = this.savedWithheld();
     this.gen = Number(db.getMeta(this.genKey()) ?? "0");
     this.nextSeq = db.maxRemoteChangeSeq(pairId) + 1;
     for (const row of db.listRemoteFolders(pairId)) {
@@ -277,6 +286,7 @@ export class SqliteRemoteStore implements RemoteListing {
   private genKey(): string { return `remote_gen:${this.pairId}`; }
   private allDirtyKey(): string { return `remote_all_dirty:${this.pairId}`; }
   private rootKey(): string { return `remote_root:${this.pairId}`; }
+  private withheldKey(): string { return `remote_withheld:${this.pairId}`; }
 
   // ── RemoteListing ──
 
@@ -354,6 +364,34 @@ export class SqliteRemoteStore implements RemoteListing {
     }
   }
 
+  // ── Locked folders ──
+
+  withheldIds(): ReadonlySet<string> { return this.withheld.ids(); }
+  isWithheld(folderId: string | null): boolean { return this.withheld.has(folderId); }
+
+  /** Whether a delta shows a folder open that was locked: what is in it has to be listed anew. */
+  hasOpened(withheld: ReadonlySet<string>, folders: Iterable<{ id: string }>): boolean {
+    return this.withheld.opened(withheld, folders);
+  }
+
+  private savedWithheld(): WithheldFolders {
+    return new WithheldFolders(this.rootFolderId, this.db.getMeta(this.withheldKey()));
+  }
+
+  private saveWithheld(): void {
+    if (this.withheld.ids().size > 0) this.db.setMeta(this.withheldKey(), this.withheld.save());
+    else this.db.deleteMeta(this.withheldKey());
+  }
+
+  /** Called while the folder set is still the one from before the lock. */
+  private noteWithheld(ids: ReadonlySet<string>): boolean {
+    const pairId = this.pairId;
+    const db = this.db;
+    return this.withheld.note(ids, this.folders, function* () {
+      for (const r of db.iterFiles(pairId)) yield r.remoteFolderId;
+    });
+  }
+
   /** Which full listing this store last began (bumped by beginFull). */
   listingGeneration(): number {
     return this.gen;
@@ -370,6 +408,8 @@ export class SqliteRemoteStore implements RemoteListing {
     this.db.deleteMeta(this.genKey());
     this.db.deleteMeta(this.allDirtyKey());
     this.db.deleteMeta(this.rootKey());
+    this.db.deleteMeta(this.withheldKey());
+    this.withheld = this.savedWithheld();
     this.folders = new Map();
     this.folderPath = new Map();
     this.files = 0;
@@ -539,8 +579,11 @@ export class SqliteRemoteStore implements RemoteListing {
     });
   }
 
-  /** The full listing completed: sweep unseen rows and move to its folder set. */
-  endFull(): void {
+  /**
+   * The full listing completed: sweep unseen rows and move to its folder set.
+   * `withheld` are the locked folders it left out.
+   */
+  endFull(withheld: ReadonlySet<string> = new Set()): void {
     if (!this.inFull) return;
     this.inFull = false;
     this.freshFull = false;
@@ -548,11 +591,14 @@ export class SqliteRemoteStore implements RemoteListing {
     this.pendingFolders = null;
     try {
       this.inTransaction(() => {
+        this.noteWithheld(withheld);
         for (const id of this.db.staleRemoteFileIds(this.pairId, this.gen)) this.dropFile(id);
         // Authoritative: the full listing's folder set replaces the map, in its order.
         const before = new Map(this.folderPath);
         this.folders = new Map(folders.map((d) => [d.id, d] as const));
         this.reresolveFolders(before, true);
+        this.withheld.settle(withheld, this.folders);
+        this.saveWithheld();
       });
       this.recomputeFolderFp();
     } finally {
@@ -581,8 +627,11 @@ export class SqliteRemoteStore implements RemoteListing {
     deletedFolders: string[];
     folders: RemoteFolderInfo[];
     foldersComplete?: boolean;
+    /** The locked folders it left out. */
+    withheld?: ReadonlySet<string>;
   }): void {
     this.inTransaction(() => {
+      if (delta.withheld && this.noteWithheld(delta.withheld)) this.saveWithheld();
       for (const f of delta.files) this.putFile(f, this.gen);
       for (const id of delta.deletedFiles) this.dropFile(id);
       // A delta's first page often repeats the whole visible folder list, so
@@ -633,6 +682,7 @@ export class SqliteRemoteStore implements RemoteListing {
         id: row.remoteId, name: row.name, parent_id: row.parentId, file_count: row.fileCount,
       });
     }
+    this.withheld = this.savedWithheld();
     this.folderPath = buildRemotePaths(new Map(), this.folders, this.rootFolderId, normalizeRel).folderPathMap;
     const sums = this.db.remoteFingerprintSums(this.pairId);
     this.fileFp = { a: mod32(sums.files.a), b: mod32(sums.files.b) };

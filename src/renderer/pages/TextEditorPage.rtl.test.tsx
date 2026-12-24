@@ -16,6 +16,7 @@ vi.mock("@/lib/api-client", () => ({
   apiRequest: vi.fn(),
   ApiError: class ApiError extends Error {},
 }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { id: "u1" } }) }));
 vi.mock("@/lib/upload-in-parts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/upload-in-parts")>()),
   uploadFileInParts,

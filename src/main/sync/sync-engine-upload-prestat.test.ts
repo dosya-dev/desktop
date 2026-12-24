@@ -645,6 +645,17 @@ describe("push-mode unlink re-check", () => {
     expect(engine.index.getFileById("p", "f1")?.localPath).toBe("foo.txt");
   });
 
+  it.runIf(R1_FOLDS_CASE)("an edit of the same size that came with a case-only rename is still sent", async () => {
+    await track("f1", "Foo.txt");
+    await r1Rename(join(root, "Foo.txt"), join(root, "foo.txt"));
+    await s1WriteFile(join(root, "foo.txt"), "edited body!");
+    await engine.handleLocalChanges("p", [
+      { type: "unlink", path: join(root, "Foo.txt") },
+      { type: "add", path: join(root, "foo.txt") },
+    ]);
+    expect(calls).toEqual(["rename f1 foo.txt", "upload foo.txt"]);
+  });
+
   it.runIf(R1_FOLDS_CASE)("a folder case-only rename deletes nothing", async () => {
     await track("f1", "Dir/x.txt");
     await track("f2", "Dir/y.txt");

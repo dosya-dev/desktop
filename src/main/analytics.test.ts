@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Analytics, platformOf, syncSettled } from "./analytics.ts";
@@ -94,6 +94,118 @@ test("a broken file may hold a no: nothing is sent and the file is left alone", 
   await analytics.flush();
   assert.deepEqual(sent, []);
   assert.equal(await readFile(join(dir, "analytics.json"), "utf8"), "{not json");
+});
+
+test("a stored answer that is not a plain yes counts as no, and is left as it is", async () => {
+  const answers: Array<[string, string]> = [
+    ["null", '{"consent":null}'],
+    ["an empty text", '{"consent":""}'],
+    ["minus one", '{"consent":-1}'],
+    ["zero", '{"consent":0}'],
+    ["one", '{"consent":1}'],
+    ["the word false", '{"consent":"false"}'],
+    ["the word true", '{"consent":"true"}'],
+    ["another shape", '{"consent":{"on":true},"clientId":"123.456"}'],
+    ["no answer in the file", "{}"],
+    ["only an id", '{"clientId":"123.456"}'],
+    ["a list", "[]"],
+    ["null as the whole file", "null"],
+    ["true as the whole file", "true"],
+    ["an empty file", ""],
+  ];
+  for (const [what, text] of answers) {
+    const dir = await mkdtemp(join(tmpdir(), "dosya-analytics-"));
+    await writeFile(join(dir, "analytics.json"), text, "utf8");
+    const { analytics, sent } = await setup({ dir });
+    assert.equal(analytics.consent(), "denied", what);
+    analytics.track("share_create");
+    analytics.syncSettled();
+    await analytics.flush();
+    assert.deepEqual(sent, [], what);
+    assert.equal(await readFile(join(dir, "analytics.json"), "utf8"), text, what);
+  }
+});
+
+test("a stored yes counts, with or without an id next to it", async () => {
+  for (const [text, id] of [['{"consent":true}', null], ['{"consent":true,"clientId":"123.456"}', "123.456"]] as const) {
+    const dir = await mkdtemp(join(tmpdir(), "dosya-analytics-"));
+    await writeFile(join(dir, "analytics.json"), text, "utf8");
+    const { analytics, sent, stored } = await setup({ dir });
+    assert.equal(analytics.consent(), "granted");
+    await analytics.flush();
+    const file = await stored();
+    assert.equal(file.consent, true);
+    assert.match(file.clientId, /^[0-9]{1,12}\.[0-9]{1,12}$/);
+    if (id) assert.equal(file.clientId, id);
+    assert.equal(sent[0].body.client_id, file.clientId);
+  }
+});
+
+test("switching it on again works after an answer that could not be understood", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-analytics-"));
+  await writeFile(join(dir, "analytics.json"), '{"consent":null}', "utf8");
+  const { analytics, stored } = await setup({ dir });
+  assert.equal(await analytics.setConsent(true), "granted");
+  assert.equal((await stored()).consent, true);
+  const again = await setup({ dir });
+  assert.equal(again.analytics.consent(), "granted");
+});
+
+test("a no that cannot be saved the usual way still counts at the next launch", async () => {
+  const { analytics, dir } = await setup();
+  assert.equal(await analytics.setConsent(true), "granted");
+  // Something is in the way of the temporary file.
+  await mkdir(join(dir, "analytics.json.tmp"));
+  assert.equal(await analytics.setConsent(false), "denied");
+  const again = await setup({ dir });
+  assert.equal(again.analytics.consent(), "denied");
+  await again.analytics.flush();
+  assert.deepEqual(again.sent, []);
+});
+
+test("two answers at the same moment: the last one is on the disk too", async () => {
+  const { analytics, dir, stored } = await setup();
+  for (let i = 0; i < 150; i++) {
+    await Promise.all([analytics.setConsent(true), analytics.setConsent(false)]);
+    assert.equal(analytics.consent(), "denied");
+    assert.deepEqual(await stored(), { consent: false }, `round ${i}`);
+    await Promise.all([analytics.setConsent(false), analytics.setConsent(true)]);
+    assert.equal((await stored()).consent, true, `round ${i}`);
+  }
+  assert.deepEqual(await readdir(dir), ["analytics.json"]);
+});
+
+test("a no given while the stored answer is still being read stays a no", async () => {
+  const { dir } = await setup();
+  for (const file of [true, false]) {
+    if (!file) await rm(join(dir, "analytics.json"));
+    const sent: string[] = [];
+    const next = new Analytics({
+      dir, apiBase: "https://api.dosya.dev", platform: "macos", version: "3.1.11", channel: "direct",
+      fetchImpl: (async (url: string) => { sent.push(url); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+    });
+    const loading = next.load();
+    const answered = next.setConsent(false);
+    await Promise.all([loading, answered]);
+    assert.equal(next.consent(), "denied", file ? "with a stored yes" : "at the first launch");
+    next.track("share_create");
+    await next.flush();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(JSON.parse(await readFile(join(dir, "analytics.json"), "utf8")), { consent: false });
+  }
+});
+
+test("a yes given while the stored answer is still being read counts once", async () => {
+  const { dir } = await setup();
+  const names: string[] = [];
+  const next = new Analytics({
+    dir, apiBase: "https://api.dosya.dev", platform: "macos", version: "3.1.11", channel: "direct",
+    fetchImpl: (async (_url: string, init: { body: string }) => { names.push(...JSON.parse(init.body).events.map((e: { name: string }) => e.name)); return new Response(null, { status: 204 }); }) as unknown as typeof fetch,
+  });
+  await Promise.all([next.load(), next.setConsent(true)]);
+  await next.flush();
+  assert.equal(next.consent(), "granted");
+  assert.deepEqual(names, ["app_open"]);
 });
 
 test("posts a batch to the relay with no cookie on it", async () => {

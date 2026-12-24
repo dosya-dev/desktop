@@ -17,6 +17,8 @@ export interface ShellBatch {
   dirs: string[];
   hadDirectory: boolean;
   skipped: number;
+  /** What could not be read, by its path in what was handed over. */
+  unreadable: string[];
 }
 
 /** An item in the dosya drive or a synced folder that File Explorer asked to share. */

@@ -16,6 +16,8 @@ const keyOf = (pairId: string, localPath: string): string => `${pairId}\0${local
 export class ConflictStore {
   private byId = new Map<string, SyncConflict>();
   private byPath = new Map<string, string>();
+  /** Ids of conflicts to ask about again once the local file was saved again. */
+  private untilSaved = new Set<string>();
   private snapshot: SyncConflict[] | null = null;
 
   get size(): number {
@@ -27,13 +29,28 @@ export class ConflictStore {
     return this.byPath.has(keyOf(pairId, localPath));
   }
 
+  /** The conflict listed for this pair and local path. */
+  atPath(pairId: string, localPath: string): SyncConflict | undefined {
+    return this.byId.get(this.byPath.get(keyOf(pairId, localPath)) ?? "");
+  }
+
   get(id: string): SyncConflict | undefined {
     return this.byId.get(id);
   }
 
-  /** Add at the end. A second conflict for a listed path replaces nothing and is ignored. */
+  /** Let a later conflict for the same path replace this one if the local file was saved in between. */
+  askAgainOnceSaved(id: string): void {
+    if (this.byId.has(id)) this.untilSaved.add(id);
+  }
+
+  /** Add at the end. A second conflict for a listed path replaces nothing and is ignored (see askAgainOnceSaved). */
   add(conflict: SyncConflict): boolean {
     const key = keyOf(conflict.pairId, conflict.localPath);
+    const listed = this.byId.get(this.byPath.get(key) ?? "");
+    if (listed && this.untilSaved.has(listed.id)
+        && (listed.localMtimeMs !== conflict.localMtimeMs || listed.localSizeBytes !== conflict.localSizeBytes)) {
+      this.remove(listed.id);
+    }
     if (this.byPath.has(key) || this.byId.has(conflict.id)) return false;
     this.byId.set(conflict.id, conflict);
     this.byPath.set(key, conflict.id);
@@ -45,10 +62,17 @@ export class ConflictStore {
     const c = this.byId.get(id);
     if (!c) return undefined;
     this.byId.delete(id);
+    this.untilSaved.delete(id);
     const key = keyOf(c.pairId, c.localPath);
     if (this.byPath.get(key) === id) this.byPath.delete(key);
     this.snapshot = null;
     return c;
+  }
+
+  /** The file is not at this path any more, so there is nothing left to ask about it there. */
+  removePath(pairId: string, localPath: string): void {
+    const id = this.byPath.get(keyOf(pairId, localPath));
+    if (id !== undefined) this.remove(id);
   }
 
   removePair(pairId: string): void {
@@ -58,6 +82,7 @@ export class ConflictStore {
   clear(): void {
     this.byId.clear();
     this.byPath.clear();
+    this.untilSaved.clear();
     this.snapshot = null;
   }
 

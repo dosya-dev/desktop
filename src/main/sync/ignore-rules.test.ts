@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  foldName, hasProtectedSegment, ignoreReason, isProtectedName, isRemotePathIgnored,
-  shouldIgnoreEntry, windowsUnsafePath, windowsUnsafeSegment, CHOKIDAR_IGNORED,
+  foldName, hasProtectedSegment, icloudStandInFor, icloudStandInName, ignoreReason, isProtectedName, isRemotePathIgnored,
+  pathIgnoreTest, shouldIgnoreEntry, windowsUnsafePath, windowsUnsafeSegment,
   REMOTE_FOLDS_CASE,
 } from "./ignore-rules.ts";
 
@@ -144,7 +144,6 @@ test("the sync root's trash folder is never scanned, watched or written from the
   assert.ok(ignoreReason(".DOSYA-TRASH", true));
   assert.equal(isRemotePathIgnored(".dosya-trash/a.txt", false, [], "/u/Docs", true), true);
   assert.equal(isRemotePathIgnored("sub/.dosya-trash", true, [], "/u/Docs", false), true);
-  assert.ok(CHOKIDAR_IGNORED.includes("**/.dosya-trash/**"));
 });
 
 test("remote paths meet excludes case-folded whatever the OS, since the sync volume may fold case", () => {
@@ -156,4 +155,225 @@ test("remote paths meet excludes case-folded whatever the OS, since the sync vol
     assert.equal(isRemotePathIgnored(p, false, excludes, "/mnt/nas/proj", REMOTE_FOLDS_CASE), true, p);
   }
   assert.equal(isRemotePathIgnored("src/Node_Modules.md", false, excludes, "/mnt/nas/proj", REMOTE_FOLDS_CASE), false);
+});
+
+// ── Patterns with a slash or a wildcard ─────────────────────────────
+
+const ROOT = "/Users/me/Docs";
+
+/** The files a pattern leaves out, on this computer or as they are named on the server. */
+function leftOut(patterns: string[], files: string[], side: "here" | "server" = "here", root = ROOT): string[] {
+  return files.filter((f) => isRemotePathIgnored(f, false, patterns, root, side === "server"));
+}
+
+function onPlatform<T>(platform: string, run: () => T): T {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...real, value: platform });
+  try { return run(); } finally { Object.defineProperty(process, "platform", real); }
+}
+
+test("one secret file, spelled the ways people spell it", () => {
+  const top = "secret.txt";
+  const sub = "sub/secret.txt";
+  const spellings: [pattern: string, leavesOut: string[], onServer?: string[]][] = [
+    ["secret.txt", [top, sub]],
+    ["./secret.txt", [top]],
+    ["**/secret.txt", [top, sub]],
+    ["sub/secret.txt", [sub]],
+    ["secret.txt  ", [top, sub]],
+    ["*.txt", [top, sub]],
+    ["*secret*", [top, sub]],
+    ["sub", [sub]],
+    ["sub/", [sub]],
+    ["sub/*", [sub]],
+    ["sub/**", [sub]],
+    ["**/sub/**", [sub]],
+    // A leading slash is a path on this computer, as in the default "/tmp".
+    ["/secret.txt", []],
+    ["/sub/secret.txt", []],
+    ["/sub", []],
+    ["/sub/", []],
+    // A plain name is compared letter by letter with what is on the disk.
+    ["SECRET.TXT", [], [top, sub]],
+    // Not a language of its own: these are names, however odd.
+    ["\\secret.txt", []],
+    ["secret.txt # my note", []],
+    ["secret[.]txt", []],
+    ["secret.{txt,md}", []],
+    ["!secret.txt", []],
+  ];
+  assert.equal(spellings.length, 22);
+  for (const [pattern, here, onServer] of spellings) {
+    assert.deepEqual(leftOut([pattern], [top, sub]), here, `${pattern}, here`);
+    assert.deepEqual(leftOut([pattern], [top, sub], "server"), onServer ?? here, `${pattern}, server`);
+  }
+});
+
+test("a pattern with a slash says where in the synced folder", () => {
+  const cache = ["private/cache/a.txt", "private/cache/deep/b.txt"];
+  const near = ["private/a.txt", "private/cached/a.txt", "private/cache.txt", "other/private/cache/a.txt", "cache/a.txt"];
+  for (const pattern of ["private/cache/", "private/cache", "./private/cache/", "private//cache/", "private/./cache", "Private/Cache/"]) {
+    assert.deepEqual(leftOut([pattern], [...cache, ...near]), cache, pattern);
+    assert.equal(shouldIgnoreEntry("cache", true, [pattern], `${ROOT}/private/cache`, false, "private/cache"), true, pattern);
+    assert.equal(shouldIgnoreEntry("private", true, [pattern], `${ROOT}/private`, false, "private"), false, pattern);
+  }
+  // What is in the folder, but not the folder.
+  assert.deepEqual(leftOut(["private/cache/**"], [...cache, ...near]), cache);
+  assert.equal(shouldIgnoreEntry("cache", true, ["private/cache/**"], `${ROOT}/private/cache`, false, "private/cache"), false);
+
+  const files = ["a.tmp", "subfolder/a.tmp", "subfolder/B.TMP", "subfolder/a.tmp.txt", "subfolder/deep/a.tmp", "x/subfolder/a.tmp"];
+  assert.deepEqual(leftOut(["subfolder/*.tmp"], files), ["subfolder/a.tmp", "subfolder/B.TMP"]);
+  assert.deepEqual(leftOut(["subfolder/**/*.tmp"], files), ["subfolder/a.tmp", "subfolder/B.TMP", "subfolder/deep/a.tmp"]);
+  assert.deepEqual(leftOut(["**/subfolder/*.tmp"], files), ["subfolder/a.tmp", "subfolder/B.TMP", "x/subfolder/a.tmp"]);
+
+  assert.deepEqual(leftOut(["node_modules/"], ["node_modules/a.js", "app/node_modules/x/b.js", "app/node_modules.md", "app/my_node_modules/c.js"]),
+    ["node_modules/a.js", "app/node_modules/x/b.js"]);
+  // An NFD name on the disk, an NFC one in the list.
+  assert.deepEqual(leftOut(["B\u00FCro/geheim/"], ["Bu\u0308ro/geheim/a.txt"]), ["Bu\u0308ro/geheim/a.txt"]);
+});
+
+test("a wildcard works anywhere in a name", () => {
+  const files = ["my-secret-notes.txt", "sub/Secret.txt", "app.min.js", "app.js", "foo-1-bar", "foobar", "foo-bar.txt", "photo_1.jpg", "photo_12.jpg"];
+  assert.deepEqual(leftOut(["*secret*"], files), ["my-secret-notes.txt", "sub/Secret.txt"]);
+  assert.deepEqual(leftOut(["*.min.*"], files), ["app.min.js"]);
+  assert.deepEqual(leftOut(["foo*bar"], files), ["foo-1-bar", "foobar"]);
+  assert.deepEqual(leftOut(["photo_?.jpg"], files), ["photo_1.jpg"]);
+});
+
+test("a pattern that names nothing leaves nothing out", () => {
+  const files = ["a.txt", "Makefile", "sub/b.txt", "sub/deep/c.txt", ".profile"];
+  const nothing = [
+    "", " ", "\t", "/", "//", "///", "./", ".", "..", "../", "././", "\\", ".\\", "\\\\", "*", "**", "***", "*.*", "?*", "*/", "**/", "*/*", "**/*", "./*", "./**", "*/**",
+    "/*", "/**", "/Users/**", "/Users/me/**", ROOT, `${ROOT}/`, `${ROOT}/*`, `${ROOT}/**`, `${ROOT}/**/*`, "C:\\", "C:\\*", "C:\\**", "c:/", "/Users", "/Users/me",
+  ];
+  for (const platform of ["darwin", "linux", "win32"]) {
+    onPlatform(platform, () => {
+      for (const pattern of nothing) {
+        for (const root of [ROOT, "/", "C:\\Users\\me\\Docs", "C:\\"]) {
+          for (const side of ["here", "server"] as const) {
+            assert.deepEqual(leftOut([pattern], files, side, root), [], `${JSON.stringify(pattern)} on ${platform} in ${root}, ${side}`);
+          }
+        }
+      }
+      // A list with something else in it that a person edited by hand.
+      assert.deepEqual(leftOut([null, 7, {}, "a.txt"] as unknown as string[], files), ["a.txt"]);
+    });
+  }
+});
+
+test("a path on this computer: the whole path as before, and with wildcards below the synced folder", () => {
+  const files = ["private/a.tmp", "private/b.txt", "private/deep/c.tmp", "tmp/d.txt", "bin/e"];
+  assert.deepEqual(leftOut([`${ROOT}/private`], files), files.slice(0, 3));
+  assert.deepEqual(leftOut([`${ROOT}/private/`], files), files.slice(0, 3));
+  assert.deepEqual(leftOut([`${ROOT}/private/*.tmp`], files), ["private/a.tmp"]);
+  assert.deepEqual(leftOut(["/tmp", "/bin", "/lib"], files), []);
+  assert.deepEqual(leftOut(["/tmp", "/bin", "/lib"], files, "here", "/"), ["tmp/d.txt", "bin/e"]);
+  // The server's PRIVATE lands in this computer's private where the disk folds case.
+  assert.deepEqual(leftOut([`${ROOT}/private`], ["PRIVATE/a.txt"], "server"), ["PRIVATE/a.txt"]);
+  assert.deepEqual(leftOut([`${ROOT}/private`], ["PRIVATE/a.txt"]), []);
+});
+
+test("on Windows a backslash is a slash, and a path starts with a drive or a server", () => {
+  const files = ["private/cache/a.txt", "private/b.txt", "subfolder/c.tmp", "app/node_modules/d.js"];
+  const cases: [pattern: string, leavesOut: string[]][] = [
+    ["private\\cache\\", ["private/cache/a.txt"]],
+    ["private\\\\cache", ["private/cache/a.txt"]],
+    [".\\private", ["private/cache/a.txt", "private/b.txt"]],
+    ["subfolder\\*.tmp", ["subfolder/c.tmp"]],
+    ["node_modules\\", ["app/node_modules/d.js"]],
+    ["C:\\Users\\me\\Docs\\private", ["private/cache/a.txt", "private/b.txt"]],
+    ["c:\\users\\ME\\docs\\Private\\", ["private/cache/a.txt", "private/b.txt"]],
+    ["C:/Users/me/Docs/subfolder/*.tmp", ["subfolder/c.tmp"]],
+    ["D:\\Users\\me\\Docs\\private", []],
+    ["\\private", []], // "\\x" is the top of the drive there, like "/x"
+    ["/bin", []],
+  ];
+  onPlatform("win32", () => {
+    for (const [pattern, expected] of cases) assert.deepEqual(leftOut([pattern], files, "here", "C:\\Users\\me\\Docs"), expected, pattern);
+    assert.deepEqual(leftOut(["\\\\nas\\Share\\private"], files, "here", "\\\\nas\\share"), ["private/cache/a.txt", "private/b.txt"]);
+    assert.deepEqual(leftOut(["\\\\nas\\share\\*\\cache"], files, "here", "\\\\nas\\share"), ["private/cache/a.txt"]);
+  });
+  // Elsewhere it is a character of the name.
+  for (const platform of ["darwin", "linux"]) {
+    onPlatform(platform, () => {
+      assert.deepEqual(leftOut(["private\\cache"], ["private/cache/a.txt", "private\\cache"]), ["private\\cache"]);
+    });
+  }
+});
+
+test("plain names, endings, beginnings and full paths leave out exactly what they always did", () => {
+  // The rules as they were before a slash meant anything.
+  const before = (name: string, absPath: string, pattern: string, fold: boolean): boolean => {
+    if (pattern.startsWith("/")) return absPath === (pattern.length > 1 && pattern.endsWith("/") ? pattern.slice(0, -1) : pattern);
+    const [n, p] = fold ? [foldName(name), foldName(pattern)] : [name.normalize("NFC"), pattern.normalize("NFC")];
+    return n === p || (p.startsWith("*.") && n.endsWith(p.slice(1))) || (p.endsWith("*") && !p.startsWith("*") && n.startsWith(p.slice(0, -1)));
+  };
+  const patterns = [
+    "node_modules", ".git", ".env", ".env.local", ".DS_Store", "Thumbs.db", "__pycache__", "*.tmp", "*.swp", "*.log", ".Trash", "$RECYCLE.BIN",
+    "desktop.ini", "*.part", "/bin", "/tmp", "/lost+found", "/Users/me/Docs/tmp", "/Users/me/Docs/sub/", "test_*", ".env*", "Cache", "a b", "[draft]", "caf\u00E9", "*.tar.gz", "*.",
+  ];
+  const names = [
+    "node_modules", "Node_Modules", "node_modules.md", ".env", ".ENV", ".env.local", ".envrc", "a.tmp", "A.TMP", "tmp", "bin", "sub", "test_", "test_1", "Test_1", "my_test_1",
+    "cache", "Cache", "a b", "[draft]", "d", "cafe\u0301", "x.tar.gz", "x.gz", "ends.", "$RECYCLE.BIN", "lost+found", "desktop.ini", "x.log.txt",
+  ];
+  let checked = 0;
+  for (const pattern of patterns) {
+    for (const name of names) {
+      for (const dir of ["", "sub2/"]) {
+        for (const root of [ROOT, ""]) {
+          for (const fold of [false, true]) {
+            const abs = `${root}/${dir}${name}`;
+            if (pattern === ".git" || (fold && pattern.startsWith("/"))) continue; // never synced at all; tested above
+            assert.equal(shouldIgnoreEntry(name, true, [pattern], abs, fold, `${dir}${name}`), before(name, abs, pattern, fold), `${pattern} and ${abs}, fold ${fold}`);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 5_000, String(checked));
+});
+
+test("before a watcher has looked, only what holds for files and folders alike counts", () => {
+  const judge = pathIgnoreTest(ROOT, ["private", "docs/*.tmp"]);
+  assert.equal(judge("archive~", undefined), null); // a folder may be called that
+  assert.equal(judge("archive~", true), null);
+  assert.equal(judge("archive~", false), "editor backup file");
+  assert.equal(judge("private", undefined), 'excluded by pattern "private"');
+  assert.equal(judge("private/._x", undefined), 'excluded by pattern "private"');
+  assert.equal(judge("docs/a.tmp", undefined), 'excluded by pattern "docs/*.tmp"');
+  assert.equal(judge("", true), null); // the synced folder itself
+  assert.equal(judge("../elsewhere", undefined), null);
+});
+
+test("the answers for folders are kept without changing any of them", () => {
+  const judge = pathIgnoreTest(ROOT, ["b", "x/y/"]);
+  const paths = ["a/b/c/d", "a/b", "a", "a/c/b/e", "a/c/f", "a/c", "x/y/z", "x/y", "x/yy/z", "x", "/a/b/", "a//b//c", "b"];
+  for (const round of [1, 2]) {
+    for (const p of round === 1 ? paths : [...paths].reverse()) {
+      for (const isDir of [true, false]) {
+        assert.equal(judge(p, isDir), pathIgnoreTest(ROOT, ["b", "x/y/"])(p, isDir), `${p} ${isDir}`);
+      }
+    }
+  }
+  assert.equal(judge("a/b/c/d", false), 'excluded by pattern "b"');
+  assert.equal(judge("a/c/f", false), null);
+});
+
+test("a pattern full of wildcards is answered at once", () => {
+  const started = Date.now();
+  const name = "a".repeat(255);
+  const deep = Array.from({ length: 60 }, () => "aaaa").join("/");
+  assert.deepEqual(leftOut([`${"*a".repeat(120)}*b`, `${"**/a*/".repeat(60)}b`, `${"?*".repeat(100)}b`], [name, deep]), []);
+  assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+});
+
+test("what iCloud leaves behind for a file it took off the disk is not a file of its own", () => {
+  assert.equal(icloudStandInFor(".photo.jpg.icloud"), "photo.jpg");
+  assert.equal(icloudStandInFor("..hidden.icloud"), ".hidden");
+  assert.equal(icloudStandInFor(icloudStandInName("Ünal ß.pages")), "Ünal ß.pages");
+  for (const own of [".icloud", "..icloud", "x.icloud", ".photo.jpg", "photo.icloud.jpg"]) assert.equal(icloudStandInFor(own), null, own);
+  assert.match(ignoreReason(".photo.jpg.icloud", false)!, /iCloud/);
+  assert.equal(ignoreReason(".photo.jpg.icloud", true), null);
+  assert.equal(ignoreReason("x.icloud", false), null);
 });

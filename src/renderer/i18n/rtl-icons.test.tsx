@@ -124,7 +124,7 @@ describe("media and book keys keep their meaning", () => {
 
   it("BookViewer: ArrowLeft in Arabic still turns to the previous page", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
-    current = await renderInLocale(<BookViewer file={{ id: "bk", name: "Book.epub" }} />, "ar");
+    current = await renderInLocale(<BookViewer file={{ id: "bk", name: "Book.epub" }} rawUrl="https://api.test/raw" />, "ar");
     await settle();
     const frame = current.container.querySelector<HTMLIFrameElement>("[data-testid=book-frame]")!;
     const win = frame.contentWindow as unknown as Record<string, unknown>;

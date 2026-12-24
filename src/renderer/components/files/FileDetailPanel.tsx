@@ -57,8 +57,17 @@ interface Comment {
   is_edited: number;
   created_at: number;
   user_name: string;
-  user_email: string;
+  /** Null on other people's comments when the caller's role may not see the team. */
+  user_email: string | null;
   user_avatar: string | null;
+}
+
+/**
+ * What to call the author, or null. An account can have an empty name; its
+ * address stands in, for a reader the server gives the address to.
+ */
+function authorName(c: Comment): string | null {
+  return c.user_name || c.user_email || null;
 }
 
 interface FileDetailPanelProps {
@@ -379,7 +388,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                                   className="flex h-5 items-center rounded border px-1.5 text-[9px] font-medium hover:bg-[var(--color-bg-tertiary)]"
                                   style={borderStyle}
                                   title={t("files.tooltip.downloadVVersionNumber", { versionNumber: String(v.version_number) })}
-                                  onClick={(e) => { e.stopPropagation(); downloadViaDialog(file, v.version_number); }}
+                                  onClick={(e) => { e.stopPropagation(); downloadViaDialog(file, v.version_number, unlockToken); }}
                                 >
                                   <Download size={10} />
                                 </button>
@@ -474,7 +483,7 @@ export function FileDetailPanel({ file, workspaceId, initialTab = "info", showVe
                     <button
                       className="flex h-10 w-full items-center justify-start gap-2 rounded-lg px-3 text-xs font-medium text-[var(--color-primary-fg)]"
                       style={{ background: "var(--color-primary)" }}
-                      onClick={() => downloadViaDialog(file)}
+                      onClick={() => downloadViaDialog(file, undefined, unlockToken)}
                     >
                       <Download size={14} /> {t("common.action.download")}
                     </button>
@@ -528,7 +537,7 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
     // gone) must not overwrite this one: abort it and ignore whatever settles.
     let live = true;
     const ctrl = new AbortController();
-    fetch(fileRawUrl({ fileId: file.id, query: utSuffix.replace(/^\?/, "") }), { credentials: "include", signal: ctrl.signal })
+    fetch(fileRawUrl({ fileId: file.id, newest: file.current_version, query: utSuffix.replace(/^\?/, "") }), { credentials: "include", signal: ctrl.signal })
       .then((r) => (r.ok ? r.text() : Promise.reject()))
       .then((text) => { if (live) setTextContent(text.slice(0, 2000)); })
       .catch(() => { if (live) setPreviewError(true); });
@@ -537,9 +546,9 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
       ctrl.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file.id, file.name, utSuffix]);
+  }, [file.id, file.name, file.current_version, utSuffix]);
 
-  const rawWithUt = fileRawUrl({ fileId: file.id, query: utSuffix.replace(/^\?/, "") });
+  const rawWithUt = fileRawUrl({ fileId: file.id, newest: file.current_version, query: utSuffix.replace(/^\?/, "") });
 
   if (previewError || (!isImage(file.name) && !isVideo(file.name) && !file.name.toLowerCase().endsWith(".pdf") && !isText(file.name) && !isAudio(file.name))) {
     const ext = extOf(file.name).toUpperCase() || t("common.label.fileUppercase");
@@ -556,6 +565,7 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
         <FilePreviewImage
           fileId={file.id}
           fileName={file.name}
+          version={file.current_version}
           query={utSuffix.replace(/^\?/, "")}
           size={512}
           className="h-full w-full object-contain"
@@ -577,7 +587,7 @@ export function FilePreview({ file, utSuffix }: { file: ViewerFile; utSuffix: st
             it never takes arrows or Space from the file list. A failure shows
             the panel's own icon fallback below instead of the player's card. */}
         <DosyaVideo
-          identity={`${file.id}:${utSuffix}`}
+          identity={rawWithUt}
           src={rawWithUt}
           className="flex h-full w-full items-center justify-center"
           compact
@@ -646,7 +656,7 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
   const [replyTo, setReplyTo] = useState<Comment | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
-  const { userId, roleName } = usePermissions();
+  const { userId, roleId } = usePermissions();
   const queryClient = useQueryClient();
   // Report and Block, offered on other people's comments (Guideline 1.2).
   const [reportComment, setReportComment] = useState<Comment | null>(null);
@@ -750,11 +760,10 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
     comment: c,
     canEdit: !!userId && c.user_id === userId,
     // The author, or an owner/admin on anyone's comment - the rule the API
-    // enforces. Compared case-insensitively: role_name comes from the roles
-    // table and the server's check is lowercase.
+    // enforces. By the role's id: a role somebody made can be named "Admin" too.
     canDelete:
       (!!userId && c.user_id === userId) ||
-      ["owner", "admin"].includes((roleName ?? "").toLowerCase()),
+      roleId === "role_owner" || roleId === "role_admin",
     editing: editId === c.id,
     editBody,
     busy: editMut.isPending || deleteMut.isPending,
@@ -819,7 +828,7 @@ function CommentsTab({ file, workspaceId }: { file: ViewerFile; workspaceId: str
       )}
       {blockComment && (
         <BlockConfirmDialog
-          name={blockComment.user_name}
+          name={authorName(blockComment)}
           target={{ userId: blockComment.user_id }}
           onClose={() => setBlockComment(null)}
           onBlocked={() => { if (replyTo?.user_id === blockComment.user_id) setReplyTo(null); }}
@@ -897,7 +906,7 @@ function CommentAvatar({ comment }: { comment: Comment }) {
         className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-medium text-[var(--color-primary-fg)]"
         style={{ background: "var(--color-primary)" }}
       >
-        {comment.user_name?.charAt(0).toUpperCase() || "?"}
+        {authorName(comment)?.charAt(0).toUpperCase() || "?"}
       </div>
     );
   }
@@ -933,6 +942,8 @@ function CommentBubble(props: {
   const ownDir = useAutoDir();
   const { comment } = props;
   const t = useT();
+  const author = authorName(comment);
+  const blockLabel = author ? t("safety.action.blockName", { name: author }) : t("safety.action.blockThisPerson");
   return (
     <div
       data-testid={`comment-${comment.id}`}
@@ -941,7 +952,7 @@ function CommentBubble(props: {
       <div className="mb-1 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <CommentAvatar comment={comment} />
-          <span dir={ownDir} className="text-xs font-medium">{comment.user_name}</span>
+          <span dir={ownDir} className="text-xs font-medium">{author ?? t("files.label.unknown")}</span>
           <span className="text-[10px] text-[var(--color-text-muted)]">
             {timeAgo(comment.created_at)}
             {comment.is_edited === 1 && (
@@ -996,8 +1007,8 @@ function CommentBubble(props: {
               <button
                 data-testid={`comment-${comment.id}-block`}
                 onClick={props.onBlock}
-                title={t("safety.action.blockName", { name: comment.user_name })}
-                aria-label={t("safety.action.blockName", { name: comment.user_name })}
+                title={blockLabel}
+                aria-label={blockLabel}
                 className="rounded p-0.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"
               >
                 <Ban size={12} />

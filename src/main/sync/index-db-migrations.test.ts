@@ -197,7 +197,7 @@ for (const v of [2, 3, 4, 5, 6, 7, 8]) {
       raw.close();
 
       const idx = SyncIndex.open(path);
-      assert.equal(idx.getMeta("schema_version"), "9");
+      assert.equal(idx.getMeta("schema_version"), "10");
       // Rows read back as the current code expects: the legacy mtime-0 row
       // is adopted (no onDisk), the legacy error has no kind.
       assert.equal(idx.getFileById("p", "real")?.localMtimeMs, 1234.5);
@@ -236,6 +236,8 @@ const CRASHES: [string, number, string][] = [
     "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT;"],
   ["after every schema 9 column, before the version bump", 8,
     "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT; ALTER TABLE file_errors ADD COLUMN kind_at INTEGER;"],
+  ["after schema 10 added listed_mtime_s, before listed_sha256", 8,
+    "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT; ALTER TABLE file_errors ADD COLUMN kind_at INTEGER; ALTER TABLE files ADD COLUMN listed_mtime_s INTEGER;"],
 ];
 
 for (const [name, v, partial] of CRASHES) {
@@ -248,7 +250,7 @@ for (const [name, v, partial] of CRASHES) {
       const before = counts(raw);
       raw.close();
       const idx = SyncIndex.open(path);
-      assert.equal(idx.getMeta("schema_version"), "9");
+      assert.equal(idx.getMeta("schema_version"), "10");
       assert.equal(idx.getFileById("p", "real")?.remoteId, "real");
       idx.close();
       assert.deepEqual(shape(path), want);
@@ -298,7 +300,7 @@ test("a current index still works under the older builds, and their writes read 
       remoteName: "x", remoteFolderId: null, remoteSizeBytes: 10, remoteUpdatedAt: 1, remoteVersion: 1,
       localSizeBytes: 10, syncedAt: 1,
     };
-    idx.upsertFile("p", { ...base, remoteId: "adopted", localPath: "adopted.txt", localMtimeMs: 0 });
+    idx.upsertFile("p", { ...base, remoteId: "adopted", localPath: "adopted.txt", localMtimeMs: 0, listed: { mtimeSeconds: 7, sha256: null } });
     idx.upsertFile("p", { ...base, remoteId: "real", localPath: "real.txt", localMtimeMs: 5000, onDisk: true });
     idx.upsertFile("p", { ...base, remoteId: "y1970", localPath: "y1970.txt", localMtimeMs: 0, onDisk: true });
     idx.upsertError("p", { filePath: "e.txt", error: "Upload failed: x", retryCount: 1, lastAttemptAt: 100, permanent: false, kind: "upload" });
@@ -324,9 +326,10 @@ test("a current index still works under the older builds, and their writes read 
 
     const back = SyncIndex.open(path);
     try {
-      assert.equal(back.getMeta("schema_version"), "9");
+      assert.equal(back.getMeta("schema_version"), "10");
       // Downloaded by the old build: a real mtime, on disk.
       assert.equal(back.getFileById("p", "adopted")?.localMtimeMs, 7000);
+      assert.equal(back.getFileById("p", "adopted")?.listed, undefined);
       // Re-adopted by the old build: adopted again, never a real 1970 file.
       assert.equal(back.getFileById("p", "real")?.onDisk, undefined);
       assert.equal(back.getFileById("p", "new")?.onDisk, undefined);

@@ -131,6 +131,37 @@ describe("SyncPage when the sync engine is unreachable", () => {
   });
 });
 
+describe("The notice about a file changed in two places", () => {
+  const message = 'Both versions were kept - look for a "conflict copy" beside it and delete the one you do not want.';
+  const showPair = (syncMode: string) => useSyncStore.setState({
+    status: {
+      pairs: [{
+        pairId: "p1", workspaceId: "ws1", workspaceName: "Team", remoteFolderName: "Projects", localPath: "/Users/sam/Projects", syncMode,
+        status: "idle", lastSyncedAt: null, errorMessage: null, notices: [{ kind: "conflict-copy", message, since: 0 }],
+        fileErrors: [], fileErrorCount: 0, pendingDeletion: null,
+      }],
+      activeTransfers: [], recentLogs: [], globalPaused: false,
+    } as never,
+    loadFailed: false,
+  });
+
+  it("opens the folder where both versions are", async () => {
+    showPair("two-way");
+    await renderPage();
+    await click(buttonStartingWith("Issues"));
+    expect(text()).toContain("Both versions were kept");
+    expect(buttonStartingWith("Show both versions")).toBeTruthy();
+  });
+
+  it("does not send people to a folder that has only one of them", async () => {
+    showPair("push");
+    await renderPage();
+    await click(buttonStartingWith("Issues"));
+    expect(text()).toContain("Both versions were kept");
+    expect(buttonStartingWith("Show both versions")).toBeUndefined();
+  });
+});
+
 describe("Add sync folder: the remote folder picker", () => {
   it("a failed folder tree shows an error, not 'a new one will be created', and Try again refetches", async () => {
     useSyncStore.setState({ status: { pairs: [], activeTransfers: [], recentLogs: [], globalPaused: false } as never, loadFailed: false });

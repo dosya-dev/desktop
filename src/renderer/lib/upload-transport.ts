@@ -4,11 +4,13 @@
 // shared API client, bytes through XMLHttpRequest (fetch has no upload
 // progress in Chromium), complete through fetch. Kept apart from the pure
 // helper so the helper stays loadable under `node --test`.
-import { api, apiBase, ApiError } from "./api-client";
+import { api, apiBase, ApiError, NetworkError } from "./api-client";
+import { EDGE_CHALLENGE_CODE, isEdgeChallenge } from "./request-failure";
 import { isSessionLossResponse, sessionLoss } from "./session-loss";
 import { tl } from "./locale-state";
-import { trackUpload } from "./analytics";
+import { trackEvent, trackUpload } from "./analytics";
 import { currentBudget } from "./resource-budget";
+import { ONE_SHOT_MARKER_HEADER } from "../../main/sync/one-shot-upload";
 import {
   cancelledError,
   type HttpResult,
@@ -32,7 +34,9 @@ function xhrPut(opts: PutOptions): Promise<HttpResult> {
     for (const [k, v] of Object.entries(opts.headers ?? {})) xhr.setRequestHeader(k, v);
     xhr.timeout = REQUEST_TIMEOUT_MS;
 
+    let begun = false;
     xhr.upload.onprogress = (e) => {
+      if (e.loaded > 0) begun = true;
       if (e.lengthComputable) opts.onProgress?.(e.loaded);
     };
     const onAbort = () => xhr.abort();
@@ -41,11 +45,30 @@ function xhrPut(opts: PutOptions): Promise<HttpResult> {
 
     xhr.onload = () => {
       let data: unknown = {};
-      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // Not JSON, so not the API's own answer. A small file has no init call
+        // before it any more, so a security check in front of the API can show
+        // here first: say what it was, as api-client.ts does.
+        if (isEdgeChallenge({ get: (name) => xhr.getResponseHeader(name) })) {
+          data = { ok: false, error: tl("common.error.ourSecurityCheckBlockedThisRequest"), code: EDGE_CHALLENGE_CODE };
+        }
+      }
       if (isSessionLossResponse(opts.path, xhr.status)) sessionLoss.report();
-      resolve({ status: xhr.status, data });
+      resolve({
+        status: xhr.status,
+        data,
+        marker: xhr.getResponseHeader(ONE_SHOT_MARKER_HEADER),
+        retryAfter: xhr.getResponseHeader("Retry-After"),
+      });
     };
-    xhr.onerror = () => reject(new Error(tl("common.error.networkError")));
+    // Nothing of the file was sent, so the server cannot be reached. A small
+    // file has no init call before it any more that would say it: say it here,
+    // with the error and the words of api-client.ts.
+    xhr.onerror = () => reject(begun
+      ? new Error(tl("common.error.networkError"))
+      : new NetworkError(tl("common.error.couldNotReachDosyaCheckYourConnectionAndTryAgain")));
     xhr.ontimeout = () => reject(new Error(tl("common.error.uploadTimedOut")));
     // Aborting an XHR fires `abort` (not `error`), so settle the promise
     // here - otherwise it hangs forever.
@@ -63,15 +86,22 @@ export const uploadTransport: Transport = {
       return await api.post<InitResponse>("/api/upload/init", body);
     } catch (err) {
       // The API client throws on non-2xx; the helper wants the refusal as
-      // data so it can surface the server's sentence (quota, size cap...).
-      if (err instanceof ApiError) return { ok: false, error: err.message };
+      // data so it can surface the server's sentence (quota, size cap...) and,
+      // for a version conflict, the version the server holds. The status and
+      // Retry-After tell it a rate limit that it can wait for.
+      if (err instanceof ApiError) return { ...err.data, ok: false, error: err.message, status: err.status, retryAfter: err.retryAfter };
       if (err instanceof DOMException && err.name === "AbortError") throw cancelledError();
       throw err;
     }
   },
   put: xhrPut,
-  // A finished upload, for usage analytics: its size band and nothing else.
-  done: trackUpload,
+  // A finished upload, for usage analytics: its size band and nothing else. The
+  // init call counts the start (api-client.ts); an upload in one request has no
+  // init call, so its start is counted here.
+  done(bytes, inOneRequest) {
+    if (inOneRequest) trackEvent("upload_start");
+    trackUpload(bytes);
+  },
   async post(path, headers, signal) {
     let res: Response;
     try {
@@ -88,6 +118,6 @@ export const uploadTransport: Transport = {
     }
     if (isSessionLossResponse(path, res.status)) sessionLoss.report();
     const data = await res.json().catch(() => ({}));
-    return { status: res.status, data };
+    return { status: res.status, data, retryAfter: res.headers.get("Retry-After") };
   },
 };

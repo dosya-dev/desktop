@@ -1,3 +1,4 @@
+import { foldForMatch } from "@/lib/fold";
 import { useState } from "react";
 import { ErrorState } from "@/components/ErrorState";
 import { EmptyState } from "@/components/EmptyState";
@@ -135,7 +136,7 @@ export function SharedLinksPage() {
     if (tab === "shared" && l.is_mine) return false;
     if (tab === "shared" && l.created_by && blockedIds.has(l.created_by)) return false;
     if (statusFilter !== "all" && l.status !== statusFilter) return false;
-    if (search && !l.display_name.toLowerCase().includes(search.toLowerCase()))
+    if (search && !foldForMatch(l.display_name).includes(foldForMatch(search)))
       return false;
     return true;
   });

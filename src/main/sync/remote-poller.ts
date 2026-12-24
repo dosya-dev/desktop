@@ -23,7 +23,7 @@ export class TruncatedListingError extends Error {
 /** The snapshot endpoint answered with something other than a listing. */
 export class SnapshotUnavailableError extends Error {
   constructor() {
-    super("Snapshot endpoint unavailable - deploy /api/sync/snapshot");
+    super("The server did not send the list of files");
   }
 }
 
@@ -171,6 +171,11 @@ export class RemotePoller extends EventEmitter {
     }
   }
 
+  /** Several polls in a row went wrong: not a hiccup any more. */
+  get keepsFailing(): boolean {
+    return this.consecutiveErrors >= 3;
+  }
+
   /**
    * Hand a poll failure to the engine, if anyone is still listening.
    *
@@ -205,7 +210,9 @@ export class RemotePoller extends EventEmitter {
       // retry/change must still reach the reconciler; remote equality says
       // nothing about the local version or a corrected access error.
       const hash = this.hashSnapshot(snapshot);
-      if (hash !== this.lastSnapshotHash || this.snapshotRequested) {
+      // After failures that were shown the listing goes out as well, unchanged
+      // or not: the run it starts is what takes the message away.
+      if (hash !== this.lastSnapshotHash || this.snapshotRequested || this.keepsFailing) {
         this.snapshotRequested = false;
         this.lastSnapshotHash = hash;
         this.lastChangeAt = Date.now(); // reset idle timer
@@ -327,8 +334,9 @@ export class RemotePoller extends EventEmitter {
       const fast = await this.client.fetchSnapshotFast(this.pair.workspaceId, this.pair.remoteFolderId, since, onProgress);
       if (!fast) throw new SnapshotUnavailableError();
       // A truncated delta withholds every tombstone (see fetchInMemory):
-      // take a full listing now instead.
-      let deltaOk = !fast.truncated;
+      // take a full listing now instead. The same when a locked folder is
+      // open again: its files did not change, so no delta names them.
+      let deltaOk = !fast.truncated && !store.hasOpened(fast.withheld ?? new Set(), fast.folders);
       if (deltaOk) {
         store.applyDelta({
           files: fast.files,
@@ -336,6 +344,7 @@ export class RemotePoller extends EventEmitter {
           deletedFolders: fast.deleted.folders,
           folders: fast.folders,
           foldersComplete: fast.foldersComplete === true,
+          withheld: fast.withheld,
         });
         // A folder delta must match the server's fingerprint over its full
         // visible list once merged (see fetchInMemory); otherwise the full
@@ -352,6 +361,7 @@ export class RemotePoller extends EventEmitter {
               deletedFolders: again.deleted.folders,
               folders: again.folders,
               foldersComplete: true,
+              withheld: again.withheld,
             });
           } else {
             deltaOk = false;
@@ -411,7 +421,7 @@ export class RemotePoller extends EventEmitter {
       store.abortFull();
       throw new TruncatedListingError();
     }
-    store.endFull();
+    store.endFull(fast.withheld);
     this.storeReady = true;
     this.lastPollTimestamp = beforePoll;
     this.lastFullSnapshotAt = now;

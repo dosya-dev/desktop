@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SyncEngine } from "./index";
@@ -44,10 +44,18 @@ describe("remote-derived sync paths", () => {
       upsertError: (_pairId: string, error: { filePath: string; error: string; retryCount: number; permanent: boolean }) => { errors.set(error.filePath, error); },
       clearError: (_pairId: string, path: string) => { errors.delete(path); },
       getFileById: (_pairId: string, id: string) => files.get(id),
+      listFilesAtPath: (_pairId: string, path: string) => [...files.values()].filter((r) => (r as SyncFileRecord).localPath === path),
       iterFiles: () => files.values(),
       countFiles: () => files.size,
       upsertFile: (_pairId: string, record: { remoteId: string }) => { files.set(record.remoteId, record); },
       deleteFileById: (_pairId: string, id: string) => { files.delete(id); },
+      deleteUnconfirmedFiles: () => 0,
+      countErrors: () => errors.size,
+      pruneErrors: () => 0,
+      getFolder: () => undefined,
+      iterFolders: () => [],
+      getFileByPath: (_pairId: string, path: string) => [...files.values()].find((r) => (r as SyncFileRecord).localPath === path),
+      transaction: (fn: () => unknown) => fn(),
     };
     const writeDownload = vi.fn(async (_idOrUrl: string, target: string) => {
       await writeFile(`${target}.dosya-sync-tmp`, bytes);
@@ -226,9 +234,10 @@ describe("remote-derived sync paths", () => {
 
       await rm(join(root, "shared"));
       await mkdir(join(root, "shared"));
-      // The synced bytes: a delete now re-checks the file against its record
+      // The synced file: a delete now re-checks the file against its record
       // and keeps one that changed (S5), which is not what this case tests.
       await writeFile(join(root, victim.localPath), bytes);
+      victim.localMtimeMs = (await stat(join(root, victim.localPath))).mtimeMs;
       await deleteOnce();
       expect(trash).toHaveBeenCalledWith(join(await realpath(root), victim.localPath));
       await expect(readFile(join(root, victim.localPath))).rejects.toMatchObject({ code: "ENOENT" });
@@ -338,17 +347,23 @@ describe("remote-derived sync paths", () => {
         files: new Map([[file.id, { ...file, name: "private.txt", folder_id: null, updated_at: 2 }]]),
         folders: new Map(),
       });
-      expect(client.downloadFile).not.toHaveBeenCalled();
       const contents = await Promise.all(
         (await readdir(root)).filter(name => name !== "shared").map(name => readFile(join(root, name), "utf8")),
       );
       expect(contents).toContain("LOCAL-PRIVATE");
       if (strategy === "last-write-wins") {
+        expect(client.downloadFile).not.toHaveBeenCalled();
         expect(await readFile(join(root, "private.txt"), "utf8")).toBe("LOCAL-PRIVATE");
         expect(engine.conflicts.size).toBe(1);
         expect(engine.conflicts.list()[0].localPath).toBe(join(root, "private.txt"));
+        expect((files.get(file.id) as SyncFileRecord).localPath).toBe("tracked.txt");
+      } else {
+        // Moved aside first, the local file left the name to the server's one.
+        expect(await readFile(join(root, "private.txt"), "utf8")).toBe(bytes);
+        expect(contents).toHaveLength(3);
+        expect(engine.conflicts.size).toBe(0);
+        expect((files.get(file.id) as SyncFileRecord).localPath).toBe("private.txt");
       }
-      expect((files.get(file.id) as SyncFileRecord).localPath).toBe("tracked.txt");
     },
   );
 

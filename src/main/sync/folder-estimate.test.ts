@@ -47,3 +47,14 @@ test("a nonexistent root estimates as empty, not an error", async () => {
   const est = await estimateFolder(join(tmpdir(), "dosya-est-definitely-missing"));
   assert.deepEqual(est, { files: 0, folders: 0, truncated: false });
 });
+
+test("stops inside a folder that holds everything by itself", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dosya-est-flat-"));
+  try {
+    for (let i = 0; i < 40; i++) await writeFile(join(root, `f${i}`), "");
+    assert.deepEqual(await estimateFolder(root, { maxEntries: 10 }), { files: 10, folders: 0, truncated: true });
+    assert.deepEqual(await estimateFolder(root, { maxEntries: 40 }), { files: 40, folders: 0, truncated: false });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

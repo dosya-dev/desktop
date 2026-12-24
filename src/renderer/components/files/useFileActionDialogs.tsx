@@ -16,10 +16,11 @@ import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api-client";
 import { autoDir } from "@/lib/bidi-ui";
 import { nameError } from "@/lib/policy-error";
-import { isLiveStill } from "@/lib/live-photos";
+import { liveTwinIdOf } from "@/lib/live-photos";
 import { LIBRARY_QUERY_ROOT, type LibraryItem } from "@/lib/library-request";
 import { ALBUMS_QUERY_ROOT } from "@/lib/use-albums";
 import { isUploadCancelled, uploadFileInParts } from "@/lib/upload-in-parts";
+import { runUpload } from "@/lib/upload-run";
 import { uploadTransport } from "@/lib/upload-transport";
 import { useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
@@ -66,14 +67,6 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
   const [panel, setPanel] = useState<{ file: LibraryItem; tab: "info" | "comments"; versions?: boolean } | null>(null);
   const versionInput = useRef<HTMLInputElement | null>(null);
   const versionTarget = useRef<string | null>(null);
-  const alive = useRef(true);
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => {
-    alive.current = true;
-    abort.current = new AbortController();
-    return () => { alive.current = false; abort.current?.abort(); };
-  }, []);
-
   const refresh = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ["files"] });
     void qc.invalidateQueries({ queryKey: [LIBRARY_QUERY_ROOT] });
@@ -82,7 +75,7 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
     onChanged?.();
   }, [qc, wsId, onChanged]);
   const fail = (e: unknown, fallback: string) => toast.error(e instanceof ApiError ? autoDir(e.message) : e instanceof Error ? e.message : fallback);
-  const twinOf = (f: LibraryItem) => (isLiveStill(f) ? (f as LibraryItem & { live_video_id: string }).live_video_id : null);
+  const twinOf = (f: LibraryItem) => liveTwinIdOf(f, (id) => api.get(`/api/files/${id}`));
 
   const renameMut = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) => {
@@ -103,10 +96,14 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
     mutationFn: async ({ mode, file, target }: { mode: "copy" | "move"; file: LibraryItem; target: string | null }) => {
       const call = (id: string) => (mode === "copy" ? api.post(`/api/files/${id}/copy`, { folder_id: target }) : api.put(`/api/files/${id}/move`, { folder_id: target }));
       await call(file.id);
-      const twin = twinOf(file);
+      const twin = await twinOf(file);
       // A Live Photo goes as a pair; a refusal for the video is a warning, the photo already went.
       if (twin) {
-        try { await call(twin); } catch { toast.warning(t(mode === "copy" ? "files.error.photoCopiedButVideoCouldNotBeCopied" : "common.error.moveFailed")); }
+        try { await call(twin); } catch (e) {
+          // One that is in the folder already has nothing left to do.
+          if (e instanceof ApiError && e.data?.code === "same_place") return;
+          toast.warning(mode === "copy" ? t("files.error.photoCopiedButVideoCouldNotBeCopied") : t("files.error.countLivePhotoVideosCouldNotBeMoved", { count: 1 }));
+        }
       }
     },
     onSuccess: (_d, v) => {
@@ -119,14 +116,16 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
 
   const del_ = useMutation({
     mutationFn: async (f: LibraryItem) => {
-      await api.delete(`/api/files/${f.id}`);
-      const twin = twinOf(f);
+      const twin = await twinOf(f);
+      // trash_only: a plain DELETE erases a file that is in the trash already.
+      await api.delete(`/api/files/${f.id}?trash_only=1`);
       if (twin) {
-        try { await api.delete(`/api/files/${twin}`); } catch { toast.warning(t("files.error.photoDeletedButVideoCouldNotBeDeleted")); }
+        try { await api.delete(`/api/files/${twin}?trash_only=1`); } catch { toast.warning(t("files.error.photoDeletedButVideoCouldNotBeDeleted")); }
       }
+      return twin;
     },
-    onSuccess: (_d, f) => {
-      onGone?.([f.id, ...(twinOf(f) ? [twinOf(f)!] : [])]);
+    onSuccess: (twin, f) => {
+      onGone?.([f.id, ...(twin ? [twin] : [])]);
       toast.success(t("files.heading.deleted"));
       refresh();
       setDel(null);
@@ -134,21 +133,21 @@ export function useFileActionDialogs({ wsId, onGone, onChanged, onView }: {
     onError: (e) => fail(e, t("common.error.deleteFailed")),
   });
 
-  const uploadVersion = async (fileId: string, file: File) => {
+  const uploadVersion = async (fileId: string, file: File) => runUpload(async (signal) => {
     try {
       await uploadFileInParts(
-        { file, fileName: file.name, mimeType: file.type, workspaceId: wsId, fileId, lastModifiedMs: file.lastModified, signal: abort.current?.signal },
+        { file, fileName: file.name, mimeType: file.type, workspaceId: wsId, fileId, lastModifiedMs: file.lastModified, signal },
         uploadTransport,
       );
-      if (!alive.current) return;
+      if (signal.aborted) return;
       toast.success(t("files.label.versionUploaded"), { description: t("files.description.theFileNowPointsToYourNewVersion") });
       refresh();
     } catch (err) {
-      if (!alive.current || isUploadCancelled(err)) return;
+      if (signal.aborted || isUploadCancelled(err)) return;
       const why = err instanceof ApiError && err.message ? autoDir(err.message) : err instanceof Error && err.message ? err.message : t("files.error.theNewVersionCouldNotBeUploaded");
       toast.error(t("common.error.uploadFailed"), { description: why });
     }
-  };
+  });
 
   const handlersFor = (f: LibraryItem): Omit<FileMenuHandlers, "onView" | "onFavourite"> => ({
     onOpenInEditor: () => navigate(`/editor/${f.id}`),

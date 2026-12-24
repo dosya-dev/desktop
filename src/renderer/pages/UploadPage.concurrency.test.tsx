@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { maxConcurrentUploads } from "./UploadPage";
+import { maxConcurrentUploads } from "@/lib/upload-queue";
 import { computeBudget } from "../../main/resource-budget";
 
 const GiB = 1024 ** 3;

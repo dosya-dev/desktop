@@ -147,9 +147,10 @@ export async function ensureDeviceId(dir: string): Promise<string> {
  * The id if it has already been loaded, otherwise null.
  *
  * For the two upload paths that build their headers inside a Promise executor
- * and cannot await. They run long after the first API call has resolved the id,
- * so in practice this is never null there - and omitting the header on a raw
- * byte upload costs nothing anyway, since only /api/sync/commit reads it.
+ * and cannot await. Something before them always has: an earlier JSON call, or
+ * the one-request upload itself, so in practice this is never null there. And
+ * omitting the header on a raw byte upload costs nothing anyway, since only
+ * /api/sync/commit reads it.
  */
 export function currentDeviceId(): string | null {
   return resolved;

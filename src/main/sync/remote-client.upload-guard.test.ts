@@ -85,16 +85,20 @@ describe("presigned PUT refuses a file that changed underneath it", () => {
 // plain error, so the cloud kept a possibly torn copy while the base record
 // kept the old version (the retry then 409'd into a false conflict), and the
 // server's own digest of the bytes was never compared with what was sent.
+//
+// Two such PUTs exist: the one request a small file takes, and the PUT after
+// init, which larger files take and every file on a server without the first.
 import { createHash as s8Hash } from "node:crypto";
 import { UploadNotCleanError } from "./remote-client";
 import { setSyncDataDir } from "./config";
 
-describe("single-PUT upload integrity", () => {
+describe.each([["in one request", true], ["after init", false]])("single-PUT upload integrity, %s", (_door, oneRequest) => {
   let dir: string;
   let server: Server;
   let base: string;
   let reply: (body: Buffer) => any;
   let onPut: (() => Promise<void>) | null = null;
+  let commits: string[] = [];
   const env = {
     ...NULL_ENV,
     getSessionCookies: async () => [{ name: "dosya_session", value: "v", domain: "127.0.0.1" }],
@@ -103,6 +107,7 @@ describe("single-PUT upload integrity", () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "dosya-put-integrity-"));
     setSyncDataDir(dir); // the device id lives beside the sync config
+    commits = [];
     server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c));
@@ -112,6 +117,12 @@ describe("single-PUT upload integrity", () => {
           res.end(JSON.stringify({ ok: true, session_id: "s1" }));
           return;
         }
+        if (!oneRequest && req.url !== "/api/upload/s1") {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ ok: false, error: "Not found" }));
+          return;
+        }
+        commits.push(req.url!.split("?")[0]);
         await onPut?.();
         res.statusCode = 201;
         res.end(JSON.stringify({ ok: true, file: reply(Buffer.concat(chunks)) }));
@@ -140,12 +151,16 @@ describe("single-PUT upload integrity", () => {
     const r = await client.uploadFile(file, "ws", null, "auto", "f9");
     expect(r).toMatchObject({ fileId: "f9", version: 4, updatedAt: 1_700_000_123 });
     expect(r.md5).toBe(s8Hash("md5").update("hello integrity").digest("hex"));
+    expect(commits).toEqual([oneRequest ? "/api/upload/file" : "/api/upload/s1"]);
   });
 
-  it("reports the committed version when the server's digest disagrees", async () => {
+  it.each([
+    ["SHA-256", { content_hash: "0".repeat(64) }],
+    ["MD5", { etag: "0".repeat(32) }],
+  ])("reports the committed version when the server's %s disagrees", async (_digest, wrong) => {
     const file = join(dir, "b.txt");
     await writeFile(file, "hello integrity");
-    reply = (body) => ({ ...honest(body), content_hash: "0".repeat(64) });
+    reply = (body) => ({ ...honest(body), ...wrong });
     const client = new RemoteClient(base, env);
     const err = await client.uploadFile(file, "ws", null, "auto", "f9").catch((e) => e);
     expect(err).toBeInstanceOf(UploadNotCleanError);
@@ -162,5 +177,37 @@ describe("single-PUT upload integrity", () => {
     expect(err).toBeInstanceOf(UploadNotCleanError);
     expect(err.message).toMatch(/changed during upload/);
     expect(err.committed.version).toBe(4);
+  });
+});
+
+describe("finding the file the server already has under a name", () => {
+  // Rows as GET /api/files sends them: they never say which folder they are in.
+  const rows = [
+    { id: "f1", name: "old notes.txt", size_bytes: 9, current_version: 1, updated_at: 5 },
+    { id: "f2", name: "notes.txt", size_bytes: 9, current_version: 3, updated_at: 5 },
+  ];
+  const ask = async (folderId: string | null, name: string, size: number) => {
+    const client = new RemoteClient("https://api.dosya.dev", NULL_ENV);
+    let path = "";
+    (client as unknown as { fetchOnce: unknown }).fetchOnce = async (p: string) => {
+      path = p;
+      return { status: 200, headers: {}, json: async () => ({ ok: true, files: rows }), buffer: async () => Buffer.alloc(0) };
+    };
+    return { found: await client.findFileInFolder("ws", folderId, name, size), asked: new URL(path, "https://api.dosya.dev").searchParams };
+  };
+
+  it("finds it in a folder as well as at the top level", async () => {
+    const inside = await ask("d1", "notes.txt", 9);
+    expect(inside.asked.get("folder_id")).toBe("d1");
+    expect(inside.found).toMatchObject({ id: "f2", current_version: 3, folder_id: "d1" });
+
+    const top = await ask(null, "notes.txt", 9);
+    expect(top.asked.has("folder_id")).toBe(false);
+    expect(top.found).toMatchObject({ id: "f2", folder_id: null });
+  });
+
+  it("takes only the exact name with the exact size", async () => {
+    expect((await ask("d1", "notes", 9)).found).toBeNull();
+    expect((await ask("d1", "notes.txt", 8)).found).toBeNull();
   });
 });

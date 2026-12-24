@@ -3,12 +3,16 @@ import assert from "node:assert/strict";
 
 import {
   DEFAULT_SENTRY_DSN,
+  addressNamesFile,
   isSentryEnabled,
   releaseName,
   isExpectedState,
+  prepareEnvelope,
   prepareEvent,
   resolveDsn,
+  scrubBreadcrumb,
   scrubEvent,
+  withoutFileName,
 } from "./telemetry-config.ts";
 
 /**
@@ -20,17 +24,25 @@ import {
  */
 
 test("the checked-in DSN is used when nothing is configured", () => {
-  assert.equal(resolveDsn({}), DEFAULT_SENTRY_DSN);
+  assert.equal(resolveDsn({}, true), DEFAULT_SENTRY_DSN);
+  assert.equal(resolveDsn({}, false), DEFAULT_SENTRY_DSN);
 });
 
-test("DOSYA_SENTRY_DSN overrides the default, trimmed", () => {
-  assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "  https://k@o1.ingest.de.sentry.io/2 " }), "https://k@o1.ingest.de.sentry.io/2");
+test("DOSYA_SENTRY_DSN names another project in a development run, trimmed", () => {
+  assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "  https://k@o1.ingest.de.sentry.io/2 " }, false), "https://k@o1.ingest.de.sentry.io/2");
 });
 
-test("an empty DOSYA_SENTRY_DSN switches reporting off", () => {
-  assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "" }), null);
-  assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "   " }), null);
-  assert.equal(isSentryEnabled({ DOSYA_SENTRY_DSN: "" }, true), false);
+test("an installed copy reports to our project only, whatever DOSYA_SENTRY_DSN names", () => {
+  assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "https://k@crash.other.example/1" }, true), DEFAULT_SENTRY_DSN);
+  assert.equal(isSentryEnabled({ DOSYA_SENTRY_DSN: "https://k@crash.other.example/1" }, true), true);
+});
+
+test("an empty DOSYA_SENTRY_DSN switches reporting off, in an installed copy too", () => {
+  for (const packaged of [true, false]) {
+    assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "" }, packaged), null);
+    assert.equal(resolveDsn({ DOSYA_SENTRY_DSN: "   " }, packaged), null);
+    assert.equal(isSentryEnabled({ DOSYA_SENTRY_DSN: "", DOSYA_SENTRY_DEV: "1" }, packaged), false);
+  }
 });
 
 test("packaged builds report; dev runs do not unless DOSYA_SENTRY_DEV=1", () => {
@@ -60,6 +72,47 @@ test("scrubEvent leaves an event with no user untouched", () => {
   assert.deepEqual(scrubEvent({ message: "x" }), { message: "x" });
 });
 
+test("scrubEvent keeps the screen and the path of an address, not what was searched for", () => {
+  const event = scrubEvent({
+    message: "GET https://api.dosya.dev/api/search?q=passport failed",
+    request: { url: "app://bundle/index.html#/search?q=passport%20scan" },
+  });
+  assert.deepEqual(event, {
+    message: "GET https://api.dosya.dev/api/search failed",
+    request: { url: "app://bundle/index.html#/search" },
+  });
+});
+
+test("while usage data is off only errors leave, and the note of how a run ended", () => {
+  const leaves = (usageDataOn: boolean, ...types: string[]): boolean =>
+    prepareEnvelope([{}, types.map((type) => [{ type }, {}])], usageDataOn) !== null;
+  for (const type of ["event", "session", "feedback"]) assert.equal(leaves(false, type), true, type);
+  assert.equal(leaves(false, "event", "attachment"), true);
+  for (const type of ["transaction", "span", "profile", "profile_chunk", "log", "trace_metric", "something_new"]) {
+    assert.equal(leaves(false, type), false, type);
+    assert.equal(leaves(true, type), true, type);
+  }
+  assert.equal(leaves(false, "transaction", "attachment"), false);
+});
+
+test("an envelope is cleaned whatever is in it, and an attached crash file is left alone", () => {
+  const minidump = new Uint8Array([63, 113, 61]);
+  const envelope = [
+    { sent_at: "2026-01-01T00:00:00.000Z" },
+    [
+      [{ type: "span" }, { description: "GET /api/search?q=passport", data: { "http.query": "?q=passport" } }],
+      [{ type: "attachment", filename: "crash.dmp" }, minidump],
+    ],
+  ];
+  assert.deepEqual(prepareEnvelope(envelope, true), [
+    { sent_at: "2026-01-01T00:00:00.000Z" },
+    [
+      [{ type: "span" }, { description: "GET /api/search", data: {} }],
+      [{ type: "attachment", filename: "crash.dmp" }, minidump],
+    ],
+  ]);
+});
+
 test("release name is the one the source-map upload uses", () => {
   assert.equal(releaseName("3.1.0"), "dosya-desktop@3.1.0");
 });
@@ -76,4 +129,31 @@ test("prepareEvent keeps and scrubs every other event", () => {
   assert.deepEqual(event.user, { id: "u" });
   assert.equal(isExpectedState({ message: "x" } as never), false);
   assert.equal(isExpectedState({ exception: { values: [{ value: "SESSION_EXPIRED" }, { value: "TypeError: boom" }] } }), false);
+});
+
+test("the trail of requests keeps a small file's upload, not the file's name", () => {
+  const url = "https://api.dosya.dev/api/upload/file?workspace_id=ws1&file_name=passport.pdf";
+  assert.equal(addressNamesFile(url), true);
+  assert.deepEqual(
+    scrubBreadcrumb({ category: "xhr", data: { method: "PUT", url, status_code: 201 } }),
+    { category: "xhr", data: { method: "PUT", url: "https://api.dosya.dev/api/upload/file", status_code: 201 } },
+  );
+});
+
+test("every other trail entry stays as it is", () => {
+  for (const url of ["https://api.dosya.dev/api/files?folder_id=f1", "https://api.dosya.dev/api/upload/init", "https://api.dosya.dev/api/upload/s1/part/2"]) {
+    assert.equal(addressNamesFile(url), false, url);
+    assert.deepEqual(scrubBreadcrumb({ category: "xhr", data: { url } }), { category: "xhr", data: { url } });
+  }
+  assert.deepEqual(scrubBreadcrumb({ category: "console", message: "x" }), { category: "console", message: "x" });
+});
+
+test("a text loses the file's name from every upload address in it, and nothing else", () => {
+  assert.equal(
+    withoutFileName('PUT "https://api.dosya.dev/api/upload/file?file_name=a.pdf&workspace_id=ws1" failed, then https://api.dosya.dev/api/upload/file?file_name=b%27c.pdf too'),
+    'PUT "https://api.dosya.dev/api/upload/file" failed, then https://api.dosya.dev/api/upload/file too',
+  );
+  for (const text of ["", "https://api.dosya.dev/api/upload/file", "Access to fetch at 'https://api.dosya.dev/api/files?folder_id=f1' was blocked"]) {
+    assert.equal(withoutFileName(text), text);
+  }
 });

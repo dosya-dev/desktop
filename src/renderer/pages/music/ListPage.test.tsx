@@ -242,6 +242,7 @@ describe("Music > list page", () => {
         { principal_type: "user", principal_id: "u2", role: "editor" },
         { principal_type: "user", principal_id: "u3", role: "viewer" },
       ],
+      base: [{ principal_type: "user", principal_id: "u2", role: "viewer" }],
     }]);
     expect(dq('[data-testid="share-dialog"]')).toBeNull();
   });

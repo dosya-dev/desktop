@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   directConcurrencyFor,
+  partConcurrencyFor,
+  PARTS_PER_FILE,
   TRANSFER_CONCURRENCY_CAP,
   TINY_FILE_MAX_BYTES,
   TINY_TRANSFER_CONCURRENCY_CAP,
@@ -53,4 +55,21 @@ test("the budget's transfer ceiling caps tiny-file depth at twice the ceiling", 
   assert.equal(directConcurrencyFor(3, 1, 6), 12);  // standard tier: unchanged
   assert.equal(directConcurrencyFor(1, 1, 1), 2);   // critical: never below standard
   assert.equal(directConcurrencyFor(3, 5 * 1024 * 1024, 3), 6); // non-tiny untouched
+});
+
+test("one large file alone gets four parts at once", () => {
+  assert.equal(PARTS_PER_FILE, 4);
+  assert.equal(partConcurrencyFor(3), 4); // the default setting
+  assert.equal(partConcurrencyFor(2), 4);
+});
+
+test("many large files together get no more streams than the setting allowed when each was one", () => {
+  assert.equal(partConcurrencyFor(4), 4);
+  assert.equal(partConcurrencyFor(6), 6); // the highest ceiling the budget gives
+});
+
+test("a 1-transfer setting, and a budget down to one, get two parts", () => {
+  assert.equal(partConcurrencyFor(1), 2);
+  assert.equal(partConcurrencyFor(0), 2);
+  assert.equal(partConcurrencyFor(NaN as unknown as number), 2);
 });

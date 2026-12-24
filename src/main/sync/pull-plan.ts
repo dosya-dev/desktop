@@ -1,20 +1,22 @@
 /**
  * What a pull / pull-safe pass works on, from either listing holder.
  *
- * The pass (SyncEngine.handleRemoteChanges) downloads every listed file whose
- * base row is missing or out of step (updated_at or size differ), refuses
- * case-colliding names, and in pull mode removes local copies of base rows
- * the listing no longer has. Every other listed file is a no-op for it. With
- * the in-memory snapshot that meant walking every listed file and reading
- * its base row (twice), building every path and every case group in memory,
- * on every change. Over the SQLite store (remote-store.ts) the same three
- * sets come from indexed queries, so the JS heap holds only what is acted on.
+ * The pass (SyncEngine.handleRemoteChanges) visits every listed file whose
+ * base row is missing or out of step (updated_at, size or path differ) and
+ * downloads or renames it, refuses case-colliding names, and in pull mode
+ * removes local copies of base rows the listing no longer has. Every other
+ * listed file is a no-op for it. With the in-memory snapshot that meant
+ * walking every listed file and reading its base row (twice), building every
+ * path and every case group in memory, on every change. Over the SQLite store
+ * (remote-store.ts) the same three sets come from indexed queries, so the JS
+ * heap holds only what is acted on.
  *
  * Both holders give the same answers (pull-plan.test.ts); the in-memory one
  * stays for callers that hand the pass a plain snapshot.
  */
 
 import { findCaseCollisions, type RemotePathRef } from "./case-collisions";
+import { pathKey } from "./paths";
 import type { ListedFile, RemoteListing, SqliteRemoteStore } from "./remote-store";
 import type { SyncFileRecord } from "./types";
 
@@ -56,16 +58,26 @@ export function pullCollisions(
   return groups;
 }
 
-/** Listed files the pass may have to download, in listing order. */
+/** Whether the server names a later change than the one this row knows. A rename is one too. */
+export function changedSince(f: ListedFile, row: SyncFileRecord): boolean {
+  return f.updatedAt !== row.remoteUpdatedAt || f.sizeBytes !== row.remoteSizeBytes;
+}
+
+/**
+ * The path is looked at as well: a renamed folder changes no file in it, and
+ * a file renamed right after another change keeps the date it had.
+ */
+function isOutOfStep(f: ListedFile, row: SyncFileRecord | undefined): boolean {
+  return !row || changedSince(f, row) || (f.relPath !== null && pathKey(f.relPath) !== pathKey(row.localPath));
+}
+
+/** Listed files the pass may have to download or rename, in listing order. */
 export function* pullOutOfStep(listing: RemoteListing, base: PullBase): Iterable<ListedFile> {
   if (isStore(listing)) {
     yield* listing.filesOutOfStep();
     return;
   }
-  for (const f of listing.iterFiles()) {
-    const existing = base.getFileById(f.id);
-    if (!existing || f.info.updated_at !== existing.remoteUpdatedAt || f.info.size_bytes !== existing.remoteSizeBytes) yield f;
-  }
+  for (const f of listing.iterFiles()) if (isOutOfStep(f, base.getFileById(f.id))) yield f;
 }
 
 /** Base rows whose remote id the listing no longer has. */
@@ -108,7 +120,7 @@ export function pullDelta(
       if (existing) notListed.push(existing);
       continue;
     }
-    if (!existing || f.updatedAt !== existing.remoteUpdatedAt || f.sizeBytes !== existing.remoteSizeBytes) outOfStep.push(f);
+    if (isOutOfStep(f, existing)) outOfStep.push(f);
   }
   const keys = [...new Set(outOfStep.filter((f) => f.relPath !== null).map((f) => pathKeyOf(f.relPath!)))];
   const byKey = new Map<string, RemotePathRef[]>();

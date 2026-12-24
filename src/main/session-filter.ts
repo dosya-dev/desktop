@@ -87,7 +87,7 @@
  * as the security boundary.
  *
  * Deliberately excluded: the ONLYOFFICE document-server origin (`docsBase`
- * in session.ts, `process.env.ONLYOFFICE_SERVER_URL || "https://docs.dosya.dev"`).
+ * in session.ts, https://docs.dosya.dev unless a development run names another).
  * It is named in the CSP's *policy text* (script-src/frame-src, so the
  * editor iframe and its api.js are allowed to load) but neither hook reads
  * or writes anything scoped to a request to or from it - they only ever

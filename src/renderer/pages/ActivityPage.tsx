@@ -191,7 +191,8 @@ export function ActivityPage() {
                       {tags.map((tag, ti) => (
                         <span
                           key={ti}
-                          className="rounded-full bg-[var(--color-bg-tertiary)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-secondary)]"
+                          title={tag}
+                          className="max-w-full truncate rounded-full bg-[var(--color-bg-tertiary)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-secondary)]"
                         >
                           {tag}
                         </span>

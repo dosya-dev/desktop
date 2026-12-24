@@ -120,6 +120,7 @@ const VERSIONS_OPEN_KEY = "dosya_viewer_versions_open";
 async function downloadViaDialog(
   file: ViewerFile,
   version?: number,
+  unlockToken?: string | null,
   archiveEntryIndex?: number,
   archiveEntryName?: string,
 ): Promise<void> {
@@ -129,6 +130,7 @@ async function downloadViaDialog(
       archiveEntryName ?? file.name,
       version,
       archiveEntryIndex,
+      unlockToken ?? undefined,
     );
     if (res.canceled) return;
     if (res.ok && res.path) {
@@ -229,13 +231,20 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
       ? activeVersion
       : undefined;
 
-  // Build the raw URL for the active version. The viewer is read-only, so there
-  // is no cache-buster: a stable URL keeps video/audio/PDF from restarting and
+  // An archive's pane asks for its files by number, and a number only means
+  // something inside one version. So it is always told which one is on show,
+  // the newest included (previewVersion leaves that one unnamed).
+  const archiveVersion = previewVersion ?? versions[0]?.version_number ?? file.current_version;
+
+  // Build the raw URL for the active version. It carries the number of the newest
+  // version known, never a time: a stable URL keeps video/audio/PDF from restarting and
   // text from re-downloading on every unrelated re-render - it only changes
-  // when the file or the shown version changes.
+  // when the file or the shown version changes. A locked file is read with the
+  // token its password bought.
+  const newestVersion = Math.max(file.current_version ?? 0, versions[0]?.version_number ?? 0);
   const rawUrl = useMemo(
-    () => fileRawUrl({ fileId: file.id, version: previewVersion }),
-    [file.id, previewVersion],
+    () => fileRawUrl({ fileId: file.id, version: previewVersion, newest: newestVersion, query: unlockToken ? `ut=${encodeURIComponent(unlockToken)}` : undefined }),
+    [file.id, previewVersion, newestVersion, unlockToken],
   );
 
   // Navigate version
@@ -262,7 +271,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
       // (closing the archive) and up/down changed the file's version. Same
       // guard the web viewer's own handler carries.
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
       if (e.key === "Escape") { handleClose(); return; }
       // Left and right follow the page: in a right-to-left language the next
       // file sits to the left, where the mirrored header puts its button.
@@ -287,18 +296,19 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
 
   // Every other viewer in FileContent calls this with no arguments, downloading
   // the file itself. ArchiveViewer is the one caller that passes an entry's
-  // index and name - `archiveEntryIndex` >= 0 is a real entry (0 is valid, so
-  // this cannot be a truthy check); -1 is its own sentinel for "not one entry,
-  // download the archive itself" (used by its top-level error card).
+  // index and name, with the version its list was read from -
+  // `archiveEntryIndex` >= 0 is a real entry (0 is valid, so this cannot be a
+  // truthy check); -1 is its own sentinel for "not one entry, download the
+  // archive itself" (used by its top-level error card).
   const onDownload = useCallback(
-    (archiveEntryIndex?: number, archiveEntryName?: string) => {
+    (archiveEntryIndex?: number, archiveEntryName?: string, fromVersion?: number) => {
       if (archiveEntryIndex !== undefined && archiveEntryIndex >= 0) {
-        void downloadViaDialog(file, previewVersion, archiveEntryIndex, archiveEntryName);
+        void downloadViaDialog(file, fromVersion, unlockToken, archiveEntryIndex, archiveEntryName);
       } else {
-        void downloadViaDialog(file, previewVersion);
+        void downloadViaDialog(file, previewVersion, unlockToken);
       }
     },
-    [file, previewVersion],
+    [file, previewVersion, unlockToken],
   );
 
   // ── Thumb strip ─────────────────────────────────────────
@@ -382,7 +392,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
             Archive joins it for the same reason: its own two-column layout
             (tree + preview) is a surface, not an object sitting on one. */}
         <div className={`flex min-h-0 min-w-0 flex-1 bg-[var(--color-bg-secondary)] ${isAudio(file.name) || isArchive(file.name) ? "overflow-hidden" : isVideo(file.name) ? "items-center justify-center overflow-hidden p-6" : "items-center justify-center overflow-auto p-6"}${overlay ? " relative" : ""}`}>
-          <FileContent file={file} files={files} rawUrl={rawUrl} version={previewVersion} onDownload={onDownload} onNavigate={onNavigate} workspaceId={workspaceId} />
+          <FileContent file={file} files={files} rawUrl={rawUrl} version={previewVersion} archiveVersion={archiveVersion} unlockToken={unlockToken} onDownload={onDownload} onNavigate={onNavigate} workspaceId={workspaceId} />
           {overlay && <div data-testid="viewer-overlay" className="pointer-events-none absolute inset-0 z-10">{overlay}</div>}
         </div>
 
@@ -478,6 +488,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
                 <FilePreviewImage
                   fileId={f.id}
                   fileName={f.name}
+                  version={isActive ? newestVersion || undefined : f.current_version}
                   size={128}
                   className="h-full w-full object-cover"
                   fallback={<img src={fileIconSrc(f.name)} alt="" className="h-6 w-6" />}
@@ -500,7 +511,7 @@ export function FileViewer({ file, files, onClose, onNavigate, workspaceId, onEd
 
 // ── File content renderer ─────────────────────────────────
 
-function FileContent({ file, files, rawUrl, version, onDownload, onNavigate, workspaceId }: { file: ViewerFile; files: ViewerFile[]; rawUrl: string; version?: number; onDownload: () => void; onNavigate: (f: ViewerFile) => void; workspaceId?: string }) {
+function FileContent({ file, files, rawUrl, version, archiveVersion, unlockToken, onDownload, onNavigate, workspaceId }: { file: ViewerFile; files: ViewerFile[]; rawUrl: string; version?: number; archiveVersion?: number; unlockToken?: string | null; onDownload: () => void; onNavigate: (f: ViewerFile) => void; workspaceId?: string }) {
   const ownDir = useAutoDir();
   const t = useT();
   const ext = extOf(file.name);
@@ -524,13 +535,16 @@ function FileContent({ file, files, rawUrl, version, onDownload, onNavigate, wor
 
   if (isImage(file.name)) {
     if (isLiveStill(file)) {
-      return <LivePhotoStage key={file.live_video_id!} file={file} twinId={file.live_video_id!} version={version} />;
+      return <LivePhotoStage key={file.live_video_id!} file={file} twinId={file.live_video_id!} version={archiveVersion} query={unlockToken ? `ut=${encodeURIComponent(unlockToken)}` : undefined} />;
     }
     return (
       <FilePreviewImage
         fileId={file.id}
         fileName={file.name}
-        version={version}
+        // Named even when it is the current one: a picture made for a version is
+        // kept for good, so an address without it would show the old one.
+        version={archiveVersion}
+        query={unlockToken ? `ut=${encodeURIComponent(unlockToken)}` : undefined}
         size={1600}
         className="max-h-full max-w-full rounded-md object-contain"
         alt={file.name}
@@ -592,14 +606,14 @@ function FileContent({ file, files, rawUrl, version, onDownload, onNavigate, wor
   // Before the text check: an .epub is a zip, so isTextReadable could not claim
   // it, but a .fb2 is XML and would otherwise render as markup instead of a book.
   if (isBook(file.name)) {
-    return <BookViewer file={file} />;
+    return <BookViewer key={rawUrl} file={file} rawUrl={rawUrl} />;
   }
 
   // An archive is browsed, not rendered: the pane lists its entries and points
   // the existing viewers at one entry at a time. After isBook on purpose -
   // .cbz and .epub are zips too, and they already have a better home.
   if (isArchive(file.name)) {
-    return <ArchiveViewer key={file.id} file={file} version={version} onDownload={onDownload} workspaceId={workspaceId} />;
+    return <ArchiveViewer key={file.id} file={file} version={archiveVersion} unlockToken={unlockToken} onDownload={onDownload} workspaceId={workspaceId} />;
   }
 
   // Ahead of the text check: these are text with a better shape available

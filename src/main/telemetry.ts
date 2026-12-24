@@ -1,7 +1,32 @@
 import * as Sentry from "@sentry/electron/main";
 import { app } from "electron";
-import { TRACES_SAMPLE_RATE, isSentryEnabled, releaseName, resolveDsn, prepareEvent } from "./telemetry-config";
-import { detectDistribution } from "./distribution";
+import {
+  TRACES_SAMPLE_RATE,
+  isSentryEnabled,
+  prepareEnvelope,
+  prepareEvent,
+  releaseName,
+  resolveDsn,
+  scrubEvent,
+} from "./telemetry-config.ts";
+import { getAnalytics } from "./analytics.ts";
+import { detectDistribution } from "./distribution.ts";
+
+/**
+ * The SDK's own way to the network behind our last check. The usage-data
+ * answer is read for each report, so the switch counts at once. Before it has
+ * been read from the disk it counts as a no.
+ */
+const checkedTransport: typeof Sentry.makeElectronTransport = (options) => {
+  const transport = Sentry.makeElectronTransport(options);
+  return {
+    ...transport,
+    send: async (envelope) => {
+      const checked = prepareEnvelope(envelope, getAnalytics()?.consent() === "granted");
+      return checked ? transport.send(checked) : {};
+    },
+  };
+};
 
 /**
  * Main-process crash reporting (Sentry, org dosya-pty-ltd, project
@@ -21,7 +46,7 @@ import { detectDistribution } from "./distribution";
  */
 export function initSentryMain(): void {
   Sentry.init({
-    dsn: resolveDsn() ?? "",
+    dsn: resolveDsn(process.env, app.isPackaged) ?? "",
     enabled: isSentryEnabled(process.env, app.isPackaged),
     environment: app.isPackaged ? "production" : "development",
     release: releaseName(app.getVersion()),
@@ -29,6 +54,11 @@ export function initSentryMain(): void {
     includeServerName: false,
     tracesSampleRate: TRACES_SAMPLE_RATE,
     beforeSend: prepareEvent,
+    // `beforeSend` is asked about errors only.
+    beforeSendTransaction: scrubEvent,
+    // The SDK's default, which keeps reports on the disk while there is no
+    // network, with our check between that queue and the network.
+    transport: Sentry.makeElectronOfflineTransport(checkedTransport),
   });
   // The same version ships as a direct download, a Microsoft Store package and
   // a snap. A crash that only reproduces inside one of those sandboxes is

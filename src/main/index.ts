@@ -18,17 +18,19 @@ import { flushSentry, initSentryMain } from "./telemetry";
 initSentryMain();
 import { registerIpcHandlers, appVersion } from "./ipc";
 import { Analytics, platformOf, setAnalytics, syncSettled } from "./analytics";
+import { anonymousFetch } from "./api-fetch";
 import { makeIpcGate, rendererOrigin } from "./ipc-sender";
 import { installFileLogger } from "./file-logger";
 import { clearQuitting, isQuitting, markQuitting } from "./quit-state";
 import { createQuitGuard } from "./quit-guard";
 import { createWindowReclaimer } from "./window-reclaim";
-import { onPlayerHoldChange, playerHoldsWindow, setMiniPlayerOpen, setPlayerPlaying } from "./player-state";
-import { captureWindowState, readWindowState, resolveWindowState, writeWindowState } from "./window-state";
+import { onPlayerHoldChange, playerHoldsWindow, setMiniPlayerOpen, setPlayerPlaying, setUploadsRunning } from "./player-state";
+import { MAIN_WINDOW_SIZE, captureWindowState, readWindowState, resolveWindowState, writeWindowState } from "./window-state";
 import { readZoom, writeZoom } from "./zoom";
 import { probeDirectory, validateSyncDeepLinkPath } from "./deep-link-path";
 import { DEEP_LINK_SCHEME, findDeepLinkArg, macProtocolRepairNeeded, protocolClientRegistration } from "./deep-link";
-import { browserSignInUrl, PROD_WEB_APP_BASE } from "./oauth-start";
+import { browserSignInUrl } from "./oauth-start";
+import { keepCertificateChecks, serverBases } from "./dev-env";
 import { linuxProtocolInstallPlan } from "./linux-protocol";
 import { setupSession, appDocumentCsp } from "./session";
 import { isReaderDocument, readerCsp } from "./csp";
@@ -47,6 +49,7 @@ import { SyncEngineHost, engineNotNeeded, type SyncEngineHandle } from "./sync/e
 import { loadConfig } from "./sync/config-file";
 import { holdNote } from "./held-notes";
 import { registerSyncIpcHandlers } from "./sync/ipc-handlers";
+import { batteryPause } from "./battery-pause";
 import { shouldRunEngineInProcess } from "./sync/engine-selection";
 import { LazySyncEngine } from "./lazy-sync-engine";
 import { initAutoUpdater, checkForUpdatesNow, installUpdateNow, openStoreUpdates, getUpdateStatus, onUpdateStatus, setInstallQuitGate, setUpdateNotificationClick } from "./updater";
@@ -63,10 +66,12 @@ import { ensureIdentity, removeIdentity } from "./win-shell/identity";
 import { hasModernMenu, IDENTITY_AUMID, windowsBuild } from "./win-shell/identity-model";
 import { queueShellUpload, readShellRange, releaseShellBatch, takeShellBatches } from "./win-shell/shell-upload";
 import { AttentionTracker } from "./sync-attention";
-import type { SyncConfig, SyncStatus } from "./sync/types";
+import type { SyncStatus } from "./sync/types";
 import { currentDistribution } from "./distribution";
 import { rendererLogLine, type RendererConsoleDetails } from "./renderer-log";
 import { abortAllSinks } from "./lan-receive";
+import { stopPhoneReceive } from "./phone-receive/host";
+import { abortAllDownloads } from "./save-download";
 import { abortAllVaultSinks } from "./vault-save";
 import { confirmDangerousAction } from "./confirm-action";
 import { startResourceMonitor, type ResourceMonitor } from "./resource-monitor";
@@ -106,13 +111,9 @@ process.on("unhandledRejection", (reason) => {
   console.error("[crash] Unhandled rejection:", reason);
 });
 
-// The API split off the marketing site when the monorepo was created:
-// dosya.dev is the Astro marketing site (no /api routes), the API lives on
-// api.dosya.dev (prod) / localhost:4322 (apps/api dev server, 4321 is the site).
-const API_BASE = process.env.API_BASE || (app.isPackaged ? "https://api.dosya.dev" : "http://localhost:4322");
-// The web app, for sign-ins that must finish there. Dev points at apps/web's
-// Vite server so a dev build never receives a production session token.
-const WEB_APP_BASE = process.env.WEB_APP_BASE || (app.isPackaged ? PROD_WEB_APP_BASE : "http://localhost:5173");
+// The environment has no say in these in an installed copy (dev-env.ts).
+keepCertificateChecks(app.isPackaged, process.env);
+const { apiBase: API_BASE, webAppBase: WEB_APP_BASE } = serverBases(app.isPackaged, process.env);
 
 // ── Custom renderer scheme (packaged builds) ───────────────────────
 // Packaged builds serve the renderer from app://bundle/ instead of file://.
@@ -700,12 +701,12 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   const { bounds: savedBounds, maximized: savedMaximized } = resolveWindowState(
     readWindowState(stateDir),
     screen.getAllDisplays().map((d) => d.workArea),
-    { width: 1200, height: 800, minWidth: 900, minHeight: 600 },
+    MAIN_WINDOW_SIZE,
   );
 
   mainWindow = new BrowserWindow({
-    width: savedBounds?.width ?? 1200,
-    height: savedBounds?.height ?? 800,
+    width: savedBounds?.width ?? MAIN_WINDOW_SIZE.width,
+    height: savedBounds?.height ?? MAIN_WINDOW_SIZE.height,
     ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : {}),
     // 900 was wide enough that the app could not be used beside anything else -
     // no macOS split view on a 13" laptop, no half-screen next to a browser.
@@ -715,8 +716,8 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
     //
     // Restored bounds are clamped to these by Electron, so a window saved at
     // an older, larger minimum still reopens at whatever the user last chose.
-    minWidth: 700,
-    minHeight: 560,
+    minWidth: MAIN_WINDOW_SIZE.minWidth,
+    minHeight: MAIN_WINDOW_SIZE.minHeight,
     show: false,
     icon: join(__dirname, "../../build/icon.png"),
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
@@ -848,6 +849,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   // An open mini window holds it too, paused or not: its queue lives in this
   // renderer (player-state.ts playerHoldsWindow).
   setPlayerPlaying(false);
+  setUploadsRunning(false);
   reclaimer.setPlaying(playerHoldsWindow());
   const offPlayerPlaying = onPlayerHoldChange((hold) => reclaimer.setPlaying(hold));
 
@@ -937,6 +939,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   win.webContents.on("did-navigate", () => {
     editorQuitGuard.rendererGone();
     setPlayerPlaying(false);
+    setUploadsRunning(false);
     miniPlayer.mainRendererGone(); // the queue went with the old page
   });
 
@@ -947,6 +950,7 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
   win.webContents.on("render-process-gone", (_event, details) => {
     editorQuitGuard.rendererGone();
     setPlayerPlaying(false); // the player died with its renderer
+    setUploadsRunning(false);
     miniPlayer.mainRendererGone();
     // Destroying a window kills its renderer, so this fires for INTENTIONAL
     // teardown too - memory reclaim and quit both land here. Recreating the
@@ -961,6 +965,8 @@ function createWindow(opts: { showOnReady?: boolean } = {}): void {
     // their partial files, or four crashes exhaust MAX_OPEN_SINKS and LAN
     // Transfer refuses every later receive for the rest of the session.
     void abortAllSinks().catch(() => {});
+    // The page that was receiving from a phone is gone; nobody is left to stop it.
+    void stopPhoneReceive().catch(() => {});
     // A Vault download's sink is owned by that renderer too, and its id died
     // with it, so the partial plaintext could never be completed or removed.
     void abortAllVaultSinks().catch(() => {});
@@ -1142,6 +1148,7 @@ if (UNINSTALL_CLEANUP) {
       channel: currentDistribution(),
       locale: () => app.getLocale() || null,
       defaultOn: process.env.NODE_ENV !== "test",
+      fetchImpl: anonymousFetch,
     });
     setAnalytics(analytics);
     void analytics.load();
@@ -1339,37 +1346,9 @@ if (UNINSTALL_CLEANUP) {
       console.error("[crash] Child process gone:", details.type, details.name ?? "", details.reason, "exitCode:", details.exitCode);
     });
 
-    // Battery-aware pausing: when "pause on battery" is enabled, pause on
-    // unplug and resume on plug-in - but only auto-resume what WE auto-paused,
-    // so a manual pause is never clobbered. Declared before the sync block,
-    // whose startSyncOnce calls it.
-    let batteryPaused = false;
-    const applyBatteryState = async (onBattery: boolean) => {
-      if (!syncEngine) return;
-      // Never rejects: three of its callers (the startup reconcile and the
-      // on-battery/on-ac listeners) do not catch. On a slow engine start the
-      // config read timed out and surfaced as an unhandled "The sync engine
-      // did not answer getConfig in time." (Sentry 167941153, 3.1.10). Battery
-      // state is reconciled again on the next power event or wake.
-      let cfg: SyncConfig;
-      try {
-        cfg = await syncEngine.getConfig();
-      } catch (err) {
-        console.warn("[sync] battery state not applied, config unavailable:", err instanceof Error ? err.message : err);
-        return;
-      }
-      if (!cfg.pauseOnBattery) return;
-      // Transient pause: never persists pausedGlobally. If the app dies on
-      // battery before the resume, the next launch must not come up wedged
-      // in a paused state nobody chose (the 2026-08-20 empty-Sync-tab trap).
-      if (onBattery && !syncEngine.getStatus().globalPaused) {
-        batteryPaused = true;
-        syncEngine.pauseAllTransient().catch(() => {});
-      } else if (!onBattery && batteryPaused) {
-        batteryPaused = false;
-        syncEngine.resumeAllTransient().catch(() => {});
-      }
-    };
+    // "Pause on battery". Declared before the sync block, whose startSyncOnce
+    // calls it.
+    const applyBatteryState = batteryPause(() => syncEngine ?? null);
 
     try {
       // The engine runs in its own utilityProcess so a crash, hang or OOM
@@ -1395,7 +1374,9 @@ if (UNINSTALL_CLEANUP) {
       // A fresh engine process is when memory moves most; sample soon even
       // if the monitor had gone to sleep.
       syncEngine.on("forked", () => resourceMonitor?.nudge());
-      registerSyncIpcHandlers(syncEngine);
+      registerSyncIpcHandlers(syncEngine, () => {
+        try { void applyBatteryState(powerMonitor.isOnBatteryPower()); } catch {}
+      });
       // "Try again" on a parked engine: both restart ladders reset, then a
       // normal start. Gated like every other channel.
       handle("sync:restart-engine", async () => {
@@ -1867,6 +1848,9 @@ if (UNINSTALL_CLEANUP) {
       // path the user chose. abortAllSinks() is what removes it; nothing
       // called it before (DSK-008).
       abortAllSinks().catch(() => {}),
+      stopPhoneReceive().catch(() => {}),
+      // A download or ZIP that is still being saved: remove what it has so far.
+      abortAllDownloads().catch(() => {}),
       // Same contract for a Vault download, which writes decrypted plaintext
       // through its own sink family: a quit part-way must not leave a
       // truncated plaintext document that looks complete.

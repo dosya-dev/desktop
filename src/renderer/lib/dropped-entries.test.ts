@@ -57,7 +57,7 @@ function dataTransfer(entries: FileSystemEntry[], files: File[] = [], neuter = f
 
 const tree = (paths: string[], dirs: string[]): DroppedTree => ({
   entries: paths.map((p, i) => ({ path: p, file: new File(["x"], `f${i}.txt`) })),
-  dirs, hadDirectory: dirs.length > 0, skipped: 0,
+  dirs, hadDirectory: dirs.length > 0, skipped: 0, unreadable: [],
 });
 
 test("a plain file drop gets an empty folder path", async () => {
@@ -182,4 +182,27 @@ test("the folder picker honours the batch cap", () => {
   const res = entriesFromPickedFiles([picked("a", "P/a"), picked("b", "P/b"), picked("c", "P/c")], 2);
   assert.equal(res.entries.length, 2);
   assert.equal(res.skipped, 1);
+});
+
+test("names what could not be read, and keeps the rest", async () => {
+  const broken = { isFile: true, isDirectory: false, name: "gone.txt", file: (_ok: unknown, fail: (e: Error) => void) => fail(new Error("NotReadable")) } as unknown as FileSystemEntry;
+  const shut = { isFile: false, isDirectory: true, name: "Private", createReader: () => ({ readEntries: (_ok: unknown, fail: (e: Error) => void) => fail(new Error("NotAllowed")) }) } as unknown as FileSystemEntry;
+  let calls = 0;
+  const cut = { isFile: false, isDirectory: true, name: "Cut", createReader: () => ({ readEntries: (ok: (e: FileSystemEntry[]) => void, fail: (e: Error) => void) => (calls++ === 0 ? ok([fileEntry("first.txt")]) : fail(new Error("gone"))) }) } as unknown as FileSystemEntry;
+  const res = await readDroppedEntries(dataTransfer([dirEntry("Trip", [broken, fileEntry("a.txt")]), shut, cut]));
+  assert.deepEqual(res.unreadable, ["Trip/gone.txt", "Private", "Cut"]);
+  assert.deepEqual(res.entries.map((e) => `${e.path}/${e.file.name}`), ["Trip/a.txt", "Cut/first.txt"]);
+  assert.equal(res.skipped, 0);
+});
+
+test("for a target without folders, a folder is not walked and takes no place under the cap", async () => {
+  let opened = 0;
+  const trip = dirEntry("Trip", [fileEntry("1.txt"), fileEntry("2.txt")]);
+  const createReader = trip.createReader.bind(trip);
+  trip.createReader = () => { opened++; return createReader(); };
+  const res = await readDroppedEntries(dataTransfer([trip, fileEntry("a.txt"), fileEntry("b.txt"), fileEntry("c.txt")]), 2, true);
+  assert.deepEqual(res.entries.map((e) => [e.path, e.file.name]), [["", "a.txt"], ["", "b.txt"]]);
+  assert.equal(res.skipped, 1);
+  assert.equal(res.hadDirectory, true);
+  assert.equal(opened, 0);
 });

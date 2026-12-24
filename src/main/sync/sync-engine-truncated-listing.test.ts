@@ -48,6 +48,9 @@ describe("initial reconcile refuses a truncated listing", () => {
       upsertFile: vi.fn((_p: string, r: any) => { files.set(r.remoteId, r); }),
       upsertFolder: vi.fn(),
       deleteFileById: vi.fn((_p: string, id: string) => { files.delete(id); }),
+      deleteUnconfirmedFiles: () => 0,
+      countErrors: () => 0,
+      pruneErrors: () => 0,
       iterErrors: () => [],
       getError: () => undefined,
       txDepth: 0,
@@ -98,8 +101,11 @@ describe("initial reconcile refuses a truncated listing", () => {
     expect(index.deleteFileById).not.toHaveBeenCalled();
     expect(engine.putPairMeta).not.toHaveBeenCalled();
     expect(engine.logs.some((l: any) => /incomplete/i.test(l.message))).toBe(true);
-    expect(rt.status).toBe("idle");
+    // Nothing was compared, so it does not say that everything is in sync.
+    expect(rt.status).toBe("error");
+    expect(rt.errorMessage).toMatch(/incomplete/i);
     expect(rt.syncing).toBe(false);
+    clearTimeout(rt.retryTimer);
   });
 
   it("empty base (pre-populate path): no base rows are written", async () => {
@@ -111,7 +117,19 @@ describe("initial reconcile refuses a truncated listing", () => {
     expect(engine.executeActions).not.toHaveBeenCalled();
     expect(engine.putPairMeta).not.toHaveBeenCalled();
     expect(engine.logs.some((l: any) => /incomplete/i.test(l.message))).toBe(true);
-    expect(rt.status).toBe("idle");
+    expect(rt.status).toBe("error");
+    clearTimeout(rt.retryTimer);
+  });
+
+  it("no listing at all: the pair says so and tries again by itself", async () => {
+    const { engine, rt, client } = await fixture(true);
+    client.fetchSnapshotFast.mockImplementation(async () => null as any);
+    await engine.runInitialReconcile("pair");
+    expect(rt.status).toBe("error");
+    expect(rt.errorMessage).toMatch(/list of files/i);
+    expect(rt.retryTimer).toBeTruthy();
+    clearTimeout(rt.retryTimer);
+    expect(engine.executeActions).not.toHaveBeenCalled();
   });
 
   it("a complete listing seeds its base rows inside one index transaction", async () => {

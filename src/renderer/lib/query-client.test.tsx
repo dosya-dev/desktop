@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { evictUnobservedUnderPressure } from "./query-client";
+import { MutationObserver, QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
+import { evictUnobservedUnderPressure, queryClient } from "./query-client";
 
 function setup(level: string) {
   let pressure = level;
@@ -39,5 +39,21 @@ describe("query eviction under memory pressure", () => {
     observe("files");
     runDeferred();
     expect(client.getQueryData(["files"])).toEqual({ rows: 1 });
+  });
+});
+
+describe("an action while offline", () => {
+  it("fails at once and is not run later", async () => {
+    let calls = 0;
+    onlineManager.setOnline(false);
+    try {
+      const action = new MutationObserver(queryClient, { mutationFn: async () => { calls++; throw new TypeError("Failed to fetch"); } });
+      await expect(action.mutate()).rejects.toThrow("Failed to fetch");
+      onlineManager.setOnline(true);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(calls).toBe(1);
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 });

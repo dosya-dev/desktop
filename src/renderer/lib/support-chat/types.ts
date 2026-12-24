@@ -33,7 +33,7 @@ export type ServerFrame =
   | { v: 1; type: "typing"; by: "user" | "staff"; on: boolean; persona_name: string | null }
   | { v: 1; type: "conversation"; conversation: Conversation }
   | { v: 1; type: "presence"; staff_online: boolean; persona_online: boolean; persona: Persona | null }
-  | { v: 1; type: "error"; code: "bad_frame" | "too_long" | "rate_limited" | "not_available" | "too_many_attachments" | "conversation_ended" | "rating_closed" | "not_ended" | "too_many_conversations" | "persona_required" | "conversation_empty"; message: string };
+  | { v: 1; type: "error"; code: "bad_frame" | "too_long" | "rate_limited" | "not_available" | "too_many_attachments" | "conversation_ended" | "rating_closed" | "not_ended" | "too_many_conversations" | "persona_required" | "conversation_empty"; message: string; /** The message that was refused, when it is about one (older servers never say). */ id?: string };
 export type SocketRole = "user" | "staff";
 export interface SocketAttachment { role: SocketRole; actorId: string; actorName: string }
 export const CHAT_LIMITS = { bodyBytes: 10_240, messagesPerMinute: 30, attachmentsPerMessage: 10, socketsPerUser: 5, readyMessages: 50 } as const;

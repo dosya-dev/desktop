@@ -7,13 +7,13 @@
  * shelves and the home page at once.
  */
 import { useEffect, useMemo, useRef } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api-client';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { api, ApiError } from '@/lib/api-client';
 import { useWorkspace } from '@/lib/workspace-context';
 import {
   listMusic, createMusicList, getMusicList, updateMusicList, deleteMusicList, listItems, addItems, removeItems,
   reorderItems, getMembers, setMembers, ensureMusicHomeFolder, getLibrary, getMusicHome, recordPlay,
-  type LibraryParams, type MusicCreateInput, type MusicKind, type MusicListPatch, type MusicMember,
+  type LibraryParams, type MusicCreateInput, type MusicKind, type MusicListPatch, type MusicMemberEntry,
 } from '@/lib/music-api';
 
 export const MUSIC_QUERY_ROOT = 'music';
@@ -43,9 +43,30 @@ export function useMusicItems(id: string | null | undefined) {
   return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'items', id ?? ''], queryFn: () => listItems(ws, id!), enabled: !!ws && !!id });
 }
 
+export const musicMembersQueryKey = (ws: string, id: string) => [MUSIC_QUERY_ROOT, ws, 'members', id] as const;
+
+/** Who has access, for the share dialog: never fresh, so every opening asks again behind the list it has. */
 export function useMusicMembers(id: string | null | undefined, enabled = true) {
   const ws = useWs();
-  return useQuery({ queryKey: [MUSIC_QUERY_ROOT, ws, 'members', id ?? ''], queryFn: () => getMembers(ws, id!), enabled: !!ws && !!id && enabled });
+  return useQuery({ queryKey: musicMembersQueryKey(ws, id ?? ''), queryFn: () => getMembers(ws, id!), enabled: !!ws && !!id && enabled, staleTime: 0 });
+}
+
+/**
+ * Read that list again for a dialog that has to go on from it. Asked beside the
+ * query on purpose: when another refresh takes the place of the query's own
+ * read, that read ends with the list as it was.
+ */
+export function useRereadMusicMembers(id: string) {
+  const ws = useWs();
+  const qc = useQueryClient();
+  return async () => {
+    const key = musicMembersQueryKey(ws, id);
+    const seen = qc.getQueryState(key)?.dataUpdateCount;
+    const fresh = await getMembers(ws, id);
+    // A save or a refetch that landed meanwhile is newer than this answer.
+    if (qc.getQueryState(key)?.dataUpdateCount === seen) qc.setQueryData(key, fresh);
+    return fresh;
+  };
 }
 
 export function useMusicLibrary(params: LibraryParams = {}, enabled = true) {
@@ -133,8 +154,11 @@ export function useMusicHome() {
   });
 }
 
-/** A mutation bound to the active workspace that refreshes every Music query on success. */
-function useMusicMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>) {
+/**
+ * A mutation bound to the active workspace that refreshes every Music query on
+ * success. `keep` runs first and puts what the answer says into the cache.
+ */
+function useMusicMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>, keep?: (qc: QueryClient, ws: string, vars: V, answer: R) => void) {
   const qc = useQueryClient();
   const wsRef = useRef(useWs());
   wsRef.current = useWs();
@@ -144,7 +168,8 @@ function useMusicMutation<V, R>(fn: (ws: string, vars: V) => Promise<R>) {
     // in flight still refreshes the workspace that was written to.
     onMutate: () => ({ ws: wsRef.current }),
     mutationFn: (vars: V) => fn(wsRef.current, vars),
-    onSuccess: (_data, _vars, ctx) => {
+    onSuccess: (answer, vars, ctx) => {
+      keep?.(qc, ctx.ws, vars, answer);
       void qc.invalidateQueries({ queryKey: musicQueryKey(ctx.ws) });
     },
   });
@@ -155,15 +180,31 @@ export const useUpdateMusicList = () => useMusicMutation((ws, v: { id: string; p
 export const useDeleteMusicList = () => useMusicMutation((ws, v: { id: string; keepFolder: boolean }) => deleteMusicList(ws, v.id, v.keepFolder));
 export const useAddMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => addItems(ws, v.id, v.fileIds));
 export const useRemoveMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => removeItems(ws, v.id, v.fileIds));
-export const useReorderMusicItems = () => useMusicMutation((ws, v: { id: string; fileIds: string[] }) => reorderItems(ws, v.id, v.fileIds));
+/**
+ * Stores moves one after the other: two sent at once can arrive the wrong way round, and the older order
+ * would stay. They wait here and not in react-query's `scope`, which starts a waiting write only in a
+ * visible window, and in whichever workspace is open by then.
+ */
+let lastReorder: Promise<unknown> = Promise.resolve();
+function reorderInTurn(ws: string, v: { id: string; fileIds: string[] }): Promise<void> {
+  const mine = lastReorder.then(() => reorderItems(ws, v.id, v.fileIds));
+  lastReorder = mine.catch(() => {});
+  return mine;
+}
+export const useReorderMusicItems = () => useMusicMutation(reorderInTurn);
+/** The stored list goes straight into the cache: a dialog opened next starts from it. */
 export const useSetMusicMembers = () =>
-  useMusicMutation((ws, v: { id: string; members: Array<Pick<MusicMember, 'principal_type' | 'principal_id' | 'role'>> }) => setMembers(ws, v.id, v.members));
+  useMusicMutation(
+    (ws, v: { id: string; members: MusicMemberEntry[]; base?: MusicMemberEntry[] }) => setMembers(ws, v.id, v.members, v.base),
+    (qc, ws, v, members) => { if (members) qc.setQueryData(musicMembersQueryKey(ws, v.id), members); },
+  );
 export const useEnsureMusicHomeFolder = () => useMusicMutation((ws, v: { id: string }) => ensureMusicHomeFolder(ws, v.id));
 
 /** Fire-and-forget play history: does not refresh queries (Listen now reloads when opened). */
 export function useRecordPlay() {
   const ws = useWs();
-  return useMutation({ mutationFn: (v: { fileId: string; listId?: string | null }) => recordPlay(ws, v.fileId, v.listId) });
+  // Nobody pressed anything: a play offline may be written down once the connection is back.
+  return useMutation({ networkMode: 'online', mutationFn: (v: { fileId: string; listId?: string | null }) => recordPlay(ws, v.fileId, v.listId) });
 }
 
 /** One workspace member, as GET /api/team lists them (the Share dialog and "Added by"). */
@@ -177,18 +218,30 @@ export interface RosterMember {
 /** PUT members takes at most this many entries. */
 export const MAX_MUSIC_MEMBERS = 100;
 
+/** A role that may not list the members: asking again cannot help. */
+const isRefused = (err: unknown) => err instanceof ApiError && (err.status === 403 || err.status === 404);
+
 /**
  * The workspace's members, or `unavailable` when this role may not list them.
  * Kept outside the Music root so a Music write does not re-read the roster.
+ *
+ * `reread` is for a dialog that saves a member list: it asks again at every
+ * opening, and `loaded` waits for that answer. Names read earlier do not know
+ * somebody who has joined since, and a save must not drop them for it. If only
+ * that second read fails, the names it has are still good to pick from.
  */
-export function useMusicRoster(enabled = true) {
+export function useMusicRoster(enabled = true, reread = false) {
   const ws = useWs();
   const q = useQuery({
     queryKey: ['music-roster', ws],
     queryFn: async () => (await api.get<{ ok: boolean; members?: RosterMember[] }>(`/api/team?workspace_id=${encodeURIComponent(ws)}`)).members ?? [],
     enabled: !!ws && enabled,
     retry: false,
-    staleTime: 60_000,
+    staleTime: reread ? 0 : 60_000,
   });
-  return { members: q.data ?? [], unavailable: q.isError, loaded: q.isSuccess, error: q.error, retry: () => { void q.refetch(); }, retrying: q.isFetching };
+  return {
+    members: q.data ?? [], unavailable: q.isError && (!q.data || isRefused(q.error)),
+    loaded: q.isSuccess && (!reread || q.fetchStatus === 'idle'),
+    error: q.error, retry: () => { void q.refetch(); }, retrying: q.isFetching,
+  };
 }

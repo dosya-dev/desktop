@@ -45,12 +45,13 @@ export class ShellFileSource {
 /** Every waiting batch as one tree for enqueueTree, plus the ids to release later. */
 export function batchesToTree(batches: readonly ShellBatch[], read: Reader): { tree: DroppedTree; ids: string[] } {
   const dirs = new Set<string>();
-  const tree: DroppedTree = { entries: [], dirs: [], hadDirectory: false, skipped: 0 };
+  const tree: DroppedTree = { entries: [], dirs: [], hadDirectory: false, skipped: 0, unreadable: [] };
   for (const b of batches) {
     for (const f of b.files) tree.entries.push({ path: f.path, file: new ShellFileSource(f, read) as unknown as File });
     for (const d of b.dirs) dirs.add(d);
     tree.hadDirectory ||= b.hadDirectory;
     tree.skipped += b.skipped;
+    tree.unreadable.push(...b.unreadable);
   }
   tree.dirs = [...dirs];
   return { tree, ids: batches.map((b) => b.id) };

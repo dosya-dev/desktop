@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  captureWindowState, resolveWindowState, readWindowState, writeWindowState, WINDOW_STATE_FILE,
+  MAIN_WINDOW_SIZE, captureWindowState, resolveWindowState, readWindowState, writeWindowState, WINDOW_STATE_FILE,
 } from "./window-state.ts";
 
 /**
@@ -84,4 +84,9 @@ test("a corrupt state file reads as null, not a crash", async () => {
 
 test("a missing state file reads as null", async () => {
   assert.equal(readWindowState(await tempDir()), null);
+});
+
+test("a window made as small as the app allows reopens as small", () => {
+  const saved = { x: 10, y: 10, width: 700, height: 560, maximized: false };
+  assert.deepEqual(resolveWindowState(saved, [DISPLAY], MAIN_WINDOW_SIZE).bounds, { x: 10, y: 10, width: 700, height: 560 });
 });

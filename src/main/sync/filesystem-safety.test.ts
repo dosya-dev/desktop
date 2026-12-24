@@ -1,10 +1,21 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { moveNoReplace, prepareSafeSyncPath, prepareSyncTrashPath, UnsafeSyncPathError } from "./filesystem-safety";
+
+/** Whether the disk has hard links: FAT, exFAT and some shares do not. */
+const disk = vi.hoisted(() => ({ links: true }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    link: (from: string, to: string) => disk.links ? fs.link(from, to)
+      : Promise.reject(Object.assign(new Error("ENOTSUP: operation not supported on socket, link"), { code: "ENOTSUP" })),
+  };
+});
 
 describe("prepareSafeSyncPath", () => {
   let base: string;
@@ -98,17 +109,24 @@ describe("prepareSafeSyncPath", () => {
   });
 });
 
-describe("moveNoReplace", () => {
+describe.each([["a disk", true], ["a disk without hard links", false]])("moveNoReplace on %s", (_disk, links) => {
   let base: string;
 
-  beforeEach(async () => { base = await mkdtemp(join(tmpdir(), "dosya-move-")); });
-  afterEach(async () => { await rm(base, { recursive: true, force: true }); });
+  beforeEach(async () => { base = await mkdtemp(join(tmpdir(), "dosya-move-")); disk.links = links; });
+  afterEach(async () => { disk.links = true; await rm(base, { recursive: true, force: true }); });
 
-  it("moves to a free name", async () => {
+  it("moves to a free name, without a copy", async () => {
     await writeFile(join(base, "a.txt"), "A");
+    const { ino, mtimeMs } = await lstat(join(base, "a.txt"));
     await moveNoReplace(join(base, "a.txt"), join(base, "b.txt"));
     expect(await readFile(join(base, "b.txt"), "utf8")).toBe("A");
     await expect(lstat(join(base, "a.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await lstat(join(base, "b.txt"))).toMatchObject({ ino, mtimeMs });
+  });
+
+  it("leaves nothing at the new name when there is nothing to move", async () => {
+    await expect(moveNoReplace(join(base, "a.txt"), join(base, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(base)).toEqual([]);
   });
 
   it("never replaces a file that holds the destination", async () => {

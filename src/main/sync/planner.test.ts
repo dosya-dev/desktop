@@ -442,3 +442,14 @@ test("an adopted row (mtime 0, no onDisk) is still never a deletion", () => {
   assert.deepEqual(kinds(twoWay), ["download-new"]);
   assert.deepEqual(run({ remote: null, base: makeBase([adopted]) }), []);
 });
+
+test("push: an adopted row does not say that the file here is the same, whatever its date", () => {
+  for (const mtimeMs of [1_700_000_000_000, 0]) {
+    const ops = run({
+      remote: null,
+      local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs }]),
+      base: makeBase([baseRecord({ localMtimeMs: 0 })]),
+    });
+    assert.deepEqual(ops, [{ kind: "check-content", relPath: "a.txt", sizeBytes: 10, baseRemoteId: "f_1" }]);
+  }
+});

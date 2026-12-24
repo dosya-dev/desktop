@@ -1,5 +1,5 @@
 import { addIntegration, browserTracingIntegration, captureException, init, setUser } from "@sentry/electron/renderer";
-import { TRACES_SAMPLE_RATE } from "../../main/telemetry-config";
+import { TRACES_SAMPLE_RATE, addressNamesFile, scrubBreadcrumb } from "../../main/telemetry-config";
 
 /**
  * Renderer-side crash reporting. No DSN here: the renderer SDK hands every
@@ -21,10 +21,11 @@ export function initSentryRenderer(): void {
     integrations: [],
     tracesSampleRate: TRACES_SAMPLE_RATE,
     dataCollection: { userInfo: false, httpBodies: [] },
+    beforeBreadcrumb: scrubBreadcrumb,
   });
   const addTracing = (): void => {
     try {
-      addIntegration(browserTracingIntegration());
+      addIntegration(browserTracingIntegration({ shouldCreateSpanForRequest: (url) => !addressNamesFile(url) }));
     } catch {
       // tracing is optional; error reporting is already running
     }

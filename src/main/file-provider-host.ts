@@ -82,7 +82,8 @@ export async function writePreference(dir: string, enabled: boolean): Promise<vo
 export interface MintDeps {
   /** The session cookie as a ready `name=value` header, or null when signed out. */
   cookieHeader: () => Promise<string | null>;
-  fetch: typeof globalThis.fetch;
+  /** Sends the session cookie along by itself (api-fetch.ts). */
+  fetch(url: string, init: RequestInit): Promise<Response>;
 }
 
 /**
@@ -96,12 +97,11 @@ export interface MintDeps {
  * leaves whatever was stored alone.
  */
 export async function mintLinkedSession(apiBase: string, deps: MintDeps): Promise<MintedSession> {
-  const cookie = await deps.cookieHeader();
-  if (!cookie) throw new Error("not signed in");
+  if (!(await deps.cookieHeader())) throw new Error("not signed in");
 
   const res = await deps.fetch(`${apiBase}/api/auth/desktop/linked-session`, {
     method: "POST",
-    headers: { Cookie: cookie, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ purpose: "files-macos" }),
   });
   if (!res.ok) throw new Error(`the linked session was refused (${res.status})`);

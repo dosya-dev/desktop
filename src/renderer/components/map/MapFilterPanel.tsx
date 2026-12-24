@@ -66,7 +66,8 @@ export function MapFilterPanel({ value, onChange, workspaceId }: {
             folderName: id ? (folders.find((f) => f.id === id)?.name ?? null) : null,
           });
         }}
-        className={field}
+        // A select is as wide as the longest name in its list.
+        className={`${field} max-w-48`}
         style={{ borderColor: "var(--color-border)" }}
       >
         <option value="">{t("map.option.everywhere")}</option>

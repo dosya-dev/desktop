@@ -1,8 +1,7 @@
-import { open as fsOpen, unlink, type FileHandle } from "fs/promises";
-import { basename, join } from "path";
+import { join } from "path";
 import { randomUUID } from "crypto";
 import { createRequire } from "node:module";
-import { longPath } from "./sync/paths";
+import { beginSave, type PendingSave } from "./save-download";
 import { tMain as t } from "./i18n";
 
 // No top-level `import { app, dialog } from "electron"` here on purpose:
@@ -32,6 +31,9 @@ function realLanOpenDeps(): LanOpenDeps {
  * first, so "../../../.ssh/authorized_keys" arrives as a suggested filename
  * and nothing more.
  *
+ * The file gets the chosen name only when it is complete (save-download.ts):
+ * a sender that gives up half way costs nobody the older copy.
+ *
  * Bytes are appended as they arrive rather than buffered: a LAN transfer is
  * as large as the sender's disk, and holding it in the renderer's heap first
  * would cap the feature at whatever Chromium allows.
@@ -43,7 +45,7 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024; // 64 GiB
 const MAX_OPEN_SINKS = 4;
 
 interface Sink {
-  handle: FileHandle;
+  save: PendingSave;
   path: string;
   written: number;
   limit: number;
@@ -88,8 +90,11 @@ export async function openSink(
   if (sinks.size + pendingOpens >= MAX_OPEN_SINKS) throw new Error(t("lan-transfer.error.tooManyTransfersInProgress"));
   pendingOpens++;
   try {
-    // Reduce to a leaf name, then strip anything that could still steer a path.
-    const safeName = basename(name).replace(/[/\\]/g, "_").replace(/^\.+/, "") || "received-file";
+    // Reduce to a leaf name, then strip anything that could still steer a path
+    // or, by turning the text around, make the name read as another file type
+    // than it is.
+    const leaf = name.split(/[/\\]/).pop() ?? "";
+    const safeName = leaf.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "").replace(/^\.+/, "").trim() || "received-file";
 
     const { canceled, filePath } = await deps.showSaveDialog({
       title: t("lan-transfer.window.saveFileFromTheOtherDevice"),
@@ -97,12 +102,12 @@ export async function openSink(
     });
     if (canceled || !filePath) return { ok: false };
 
-    const handle = await fsOpen(longPath(filePath), "w");
+    const save = await beginSave(filePath);
     const id = randomUUID();
     // The limit is the declared size where there is one: a sender that keeps
     // streaming past what it announced is stopped by the write path too, not
     // only by the renderer's own accounting.
-    sinks.set(id, { handle, path: filePath, written: 0, limit: declared || MAX_FILE_BYTES, declared });
+    sinks.set(id, { save, path: filePath, written: 0, limit: declared || MAX_FILE_BYTES, declared });
     return { ok: true, id };
   } finally {
     // Released on every path, or the reservation leaks and tightens the limit.
@@ -118,7 +123,7 @@ export async function writeSink(id: unknown, bytes: unknown): Promise<void> {
     : null;
   if (!buf) throw new Error(t("common.error.invalidChunk"));
   if (sink.written + buf.byteLength > sink.limit) {
-    await destroySink(id as string, true);
+    await destroySink(id as string);
     throw new Error(t("lan-transfer.error.transferExceededTheSizeTheSenderDeclared"));
   }
   // A failed write must END the transfer, not just report an error for this
@@ -131,9 +136,9 @@ export async function writeSink(id: unknown, bytes: unknown): Promise<void> {
   // `vault-save.ts` already treats a write error this way; this is the same
   // contract on the LAN path.
   try {
-    await sink.handle.write(buf);
+    await sink.save.write(buf);
   } catch (err) {
-    await destroySink(id as string, true);
+    await destroySink(id as string);
     // The byte count goes in as text: a raw number, never locale-grouped.
     throw new Error(
       t("lan-transfer.error.writeFailedAfterWrittenBytesThePartialFileWas", {
@@ -151,29 +156,25 @@ export async function closeSink(id: unknown): Promise<{ path: string }> {
   // the peer's file-end says. Remove it rather than keep a truncated file
   // under the name the user chose (F50; the renderer checks this too).
   if (sink.declared > 0 && sink.written !== sink.declared) {
-    await destroySink(id as string, true);
+    await destroySink(id as string);
     throw new Error(t("lan-transfer.error.theConnectionClosedMidTransfer"));
   }
-  try {
-    await sink.handle.close();
-  } finally {
-    // In a finally, not after the await: a close that rejects left the entry
-    // in the map forever, permanently burning one of MAX_OPEN_SINKS and
-    // leaving an id the renderer could call again. There is no handle left to
-    // retry with either way. (Same contract as `closeVaultSink`.)
-    sinks.delete(id as string);
-  }
+  // Before the await, not after it: whichever way it ends there is nothing
+  // left to retry with, and an entry that stayed would burn one of
+  // MAX_OPEN_SINKS for good. A commit that fails removes what it wrote.
+  sinks.delete(id as string);
+  await sink.save.commit();
   return { path: sink.path };
 }
 
 export async function abortSink(id: unknown): Promise<void> {
   if (typeof id !== "string" || !sinks.has(id)) return; // already gone
-  await destroySink(id, true);
+  await destroySink(id);
 }
 
 /** Close every open sink and remove the partial files - used at shutdown. */
 export async function abortAllSinks(): Promise<void> {
-  for (const id of [...sinks.keys()]) await destroySink(id, true);
+  for (const id of [...sinks.keys()]) await destroySink(id);
 }
 
 function requireSink(id: unknown): Sink {
@@ -183,11 +184,10 @@ function requireSink(id: unknown): Sink {
   return sink;
 }
 
-async function destroySink(id: string, removeFile: boolean): Promise<void> {
+async function destroySink(id: string): Promise<void> {
   const sink = sinks.get(id);
   if (!sink) return;
   sinks.delete(id);
-  try { await sink.handle.close(); } catch { /* already closed */ }
   // A half-written file must not be left looking like a real one.
-  if (removeFile) { try { await unlink(longPath(sink.path)); } catch { /* nothing to remove */ } }
+  await sink.save.discard();
 }

@@ -38,13 +38,13 @@ import {
   FolderPlus,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api-client";
-import { isUploadCancelled, uploadFileInParts } from "@/lib/upload-in-parts";
+import { isUploadCancelled, UploadVersionConflictError, uploadFileInParts } from "@/lib/upload-in-parts";
 import { uploadTransport } from "@/lib/upload-transport";
 import {
   purgeTrashedFolder, purgeSummary, bulkPurgeSummary,
   type PurgeResponse, type PurgeMessage, type UnfinishedFolder,
 } from "@/lib/folder-purge";
-import { ErrorState } from "@/components/ErrorState";
+import { ErrorState, errorReason } from "@/components/ErrorState";
 import { EmptyState } from "@/components/EmptyState";
 import { checkBatchFitsQuota } from "@dosya-dev/shared";
 import { folderPathError, nameError, uploadFileError, rejectionsSummary } from "@/lib/policy-error";
@@ -103,6 +103,9 @@ import {
 import {
   collapseLiveTwins, twinsUnderStills, isLiveStill, isLiveTwin, liveTwinIds, twinDeleteEndpoint,
 } from "@/lib/live-photos";
+import { moveFilesToTrash } from "@/lib/batch-trash";
+import { runUpload, sayUnreadable } from "@/lib/upload-run";
+import { idChunks } from "@/lib/id-chunks";
 import { LiveBadge } from "@/components/files/LiveBadge";
 import { intlLocale } from "@/lib/locale-state";
 import { useDir, useLocale, useT } from "@/lib/i18n";
@@ -124,6 +127,8 @@ interface FilesResponse {
   can_lock: boolean;
   can_hide: boolean;
   folder_view_only: boolean;
+  /** The trash left out what was deleted from a folder that is locked for this person. */
+  locked_items_hidden?: boolean;
 }
 
 type ViewMode = "table" | "card";
@@ -164,6 +169,8 @@ const NO_FILES: FileRow[] = [];
 
 /** A table row before it is measured: py-2 around a 28px thumbnail, plus the border. */
 const TABLE_ROW_ESTIMATE = 45;
+/** A folder takes its whole content along, so one request carries fewer of them than of files. */
+const FOLDERS_PER_DELETE = 50;
 /** Card strips (windowed card view): the narrowest card, and the gap-3 between cards. */
 const CARD_MIN = 180;
 const CARD_GAP = 12;
@@ -344,6 +351,7 @@ export function FileBrowserPage() {
   // single-file soft-delete sites (keyboard shortcut, context menu, detail
   // panel) - a Live Photo still offers to take its twin video along.
   const [deleteConfirm, setDeleteConfirm] = useState<{ ids: string[]; names: string[]; kinds: ("file" | "folder")[]; bulk?: boolean; folderIds?: string[]; permanent?: boolean; fileCount?: number; twin?: { id: string; name: string } | null; withTwin?: boolean } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Viewer + detail panel + modals (web parity)
   const [viewerFile, setViewerFile] = useState<FileRow | null>(null);
@@ -361,19 +369,12 @@ export function FileBrowserPage() {
   // cancelling the OS picker still re-fires the picker.
   const versionUploadTargetRef = useRef<string | null>(null);
 
-  // Uploads started from this page must not outlive it. The PUT fetches get
-  // this signal so logout/navigation aborts them, and pageAliveRef gates the
-  // result toasts - the app-root <Toaster> outlives this page, so without the
-  // gate an upload finishing after logout pops a toast on the login screen.
+  // A new blank file is opened or selected in this list once it exists; that
+  // part ends with the page. The uploads themselves go on (lib/upload-run.ts).
   const pageAliveRef = useRef(true);
-  const uploadAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     pageAliveRef.current = true;
-    uploadAbortRef.current = new AbortController();
-    return () => {
-      pageAliveRef.current = false;
-      uploadAbortRef.current?.abort();
-    };
+    return () => { pageAliveRef.current = false; };
   }, []);
 
   // Favourites
@@ -590,19 +591,12 @@ export function FileBrowserPage() {
 
   // ── Mutations ──────────────────────────────────────────────
 
-  const deleteMut = useMutation({
-    mutationFn: ({ id, kind }: { id: string; kind: "file" | "folder" }) =>
-      api.delete(`/api/${kind === "folder" ? "folders" : "files"}/${id}`),
-    onSuccess: () => {
-      refresh();
-    },
-  });
-
   const createFolderMut = useMutation({
     mutationFn: (name: string) => {
-      // The field takes a path, so this is the path validator: 500 total, 100
-      // per segment, single-segment character policy on each. Same function the
-      // API runs, so the thrown message is the one it would have returned.
+      // The field takes a path, so this is the path validator: a cap on the
+      // whole path and on each name, single-segment character policy on each.
+      // Same function the API runs, so the thrown message is the one it would
+      // have returned.
       const problem = folderPathError(name);
       if (problem) throw new Error(problem);
       return api.post("/api/folders", {
@@ -625,7 +619,7 @@ export function FileBrowserPage() {
 
   const renameMut = useMutation({
     mutationFn: ({ id, name, kind }: { id: string; name: string; kind: string }) => {
-      // Files cap at 255, folders at 100, both single-segment. Checked before
+      // Files and folders cap at 255, both single-segment. Checked before
       // the request so a slash in the name fails instantly with the reason.
       const problem = nameError(name, kind === "folder" ? "folder" : "file");
       if (problem) throw new Error(problem);
@@ -675,11 +669,11 @@ export function FileBrowserPage() {
 
   const openFileInSystemApp = useCallback(async (fileId: string, fileName: string) => {
     try {
-      await window.electronAPI.openFile(fileId, fileName);
+      await window.electronAPI.openFile(fileId, fileName, unlockedFiles.get(fileId));
     } catch {
       toast.error(t("files.error.failedToOpenFile"));
     }
-  }, [t]);
+  }, [t, unlockedFiles]);
 
   // One of the two feeds, chosen here so nothing below has to know which.
   const allFolders = isLibraryView ? NO_FOLDERS : data?.folders ?? NO_FOLDERS;
@@ -1059,14 +1053,33 @@ export function FileBrowserPage() {
    * The one move runner. `bulk` keeps the two paths' own rules: a single item
    * is one request whose refusal moveMut has already toasted (returns false,
    * so the picker can stay open for another choice), while a bulk move tries
-   * every item, lets a refused one fail on its own toast, reports the count
-   * the user picked and clears the selection. Either way a Live Photo still
+   * every item, lets a refused one fail on its own toast, reports how many
+   * went and clears the selection. Either way a Live Photo still
    * takes its twin video along - looked up from the full listing, since the
    * twin's own row may be paged, filtered or collapsed under the still.
    */
   const runMove = async ({ fileIds, folderIds, targetId, bulk }: {
     fileIds: string[]; folderIds: string[]; targetId: string | null; bulk: boolean;
   }): Promise<boolean> => {
+    // The photo of a video has moved already, so a refusal here is said beside
+    // the move and not as one of its own.
+    let videosLeft = 0;
+    let whyLeft: React.ReactNode = null;
+    const moveVideo = async (id: string) => {
+      try {
+        await api.put(`/api/files/${id}/move`, { folder_id: targetId });
+      } catch (e) {
+        // One that is there already has nothing left to do.
+        if (e instanceof ApiError && e.data?.code === "same_place") return;
+        videosLeft += 1;
+        if (e instanceof ApiError) whyLeft ||= autoDir(e.message);
+      }
+    };
+    const sayMoved = (title: string, description?: string) => {
+      if (videosLeft === 0) { toast.success(title, description ? { description } : undefined); return; }
+      const left = t("files.error.countLivePhotoVideosCouldNotBeMoved", { count: videosLeft });
+      toast.warning(title, { description: <>{[description, left].filter(Boolean).join(" ")} {whyLeft}</> });
+    };
     if (!bulk) {
       const kind: "file" | "folder" = fileIds.length > 0 ? "file" : "folder";
       const id = kind === "file" ? fileIds[0] : folderIds[0];
@@ -1081,23 +1094,25 @@ export function FileBrowserPage() {
       }
       if (kind === "file") {
         const still = allFiles.find((f) => f.id === id);
-        if (still && isLiveStill(still)) {
-          // The still already moved; a twin refusal is toasted by onError.
-          try { await moveMut.mutateAsync({ id: still.live_video_id!, kind: "file", targetId }); } catch {}
-        }
+        if (still && isLiveStill(still)) await moveVideo(still.live_video_id!);
       }
-      toast.success(t("files.status.movedSuccessfully"));
+      sayMoved(t("files.status.movedSuccessfully"));
     } else {
-      // The twins are appended rather than counted: the toast reports the
-      // selection the user made, not the rows the request touched.
-      const twinIds = liveTwinIds(files, new Set(fileIds));
-      for (const id of [...fileIds, ...twinIds]) {
-        try { await moveMut.mutateAsync({ id, kind: "file", targetId }); } catch {}
-      }
-      for (const id of folderIds) {
-        try { await moveMut.mutateAsync({ id, kind: "folder", targetId }); } catch {}
-      }
-      toast.success(t("files.status.moved"), { description: t("files.description.movedItemCount", { count: String(fileIds.length + folderIds.length) }) });
+      // The twins are sent along but not counted: nobody picked them. One whose
+      // photo was refused stays too: moved alone, it would pair up with the
+      // photo that has its name over there.
+      let moved = 0;
+      const picked = new Set(fileIds);
+      const went = new Set<string>();
+      const move = async (id: string, kind: "file" | "folder") => {
+        try { await moveMut.mutateAsync({ id, kind, targetId }); return 1; } catch { return 0; }
+      };
+      for (const id of fileIds) if (await move(id, "file")) { moved += 1; went.add(id); }
+      for (const id of liveTwinIds(files, went)) if (!picked.has(id)) await moveVideo(id);
+      for (const id of folderIds) moved += await move(id, "folder");
+      // The counted text has no form for one item.
+      if (moved === 1) sayMoved(t("files.status.movedSuccessfully"));
+      else if (moved > 0) sayMoved(t("files.status.moved"), t("files.description.movedItemCount", { count: String(moved) }));
       clearSelection();
     }
     refresh();
@@ -1386,12 +1401,14 @@ export function FileBrowserPage() {
 
   // Takes an explicit folder per file rather than reading `folderId` for all of
   // them: a dropped folder tree lands across many folders in one batch.
-  const uploadFiles = useCallback(async (targets: { file: File; folderId: string | null }[]) => {
+  const uploadFiles = useCallback(async (targets: { file: File; folderId: string | null }[], signal: AbortSignal, onlyIfNew = false) => {
     // fileIds/errors: what New > file needs - the id to open or select, and
     // the server's sentence when it refused.
     const fileIds: string[] = [];
     const errors: string[] = [];
-    if (!active?.id) return { uploaded: 0, failed: 0, fileIds, errors };
+    // Set when `onlyIfNew` met a file of that name.
+    let nameInUse = false;
+    if (!active?.id) return { uploaded: 0, failed: 0, fileIds, errors, nameInUse };
     let uploaded = 0;
     let failed = 0;
     for (const { file, folderId: target } of targets) {
@@ -1403,21 +1420,23 @@ export function FileBrowserPage() {
             file, fileName: file.name, mimeType: file.type,
             workspaceId: active.id, folderId: target,
             lastModifiedMs: file.lastModified,
-            signal: uploadAbortRef.current?.signal,
+            expectedVersion: onlyIfNew ? 0 : undefined,
+            signal,
           },
           uploadTransport,
         );
         uploaded++;
         if (out.fileId) fileIds.push(out.fileId);
       } catch (err) {
-        // Page unmounted (logout/navigation) mid-upload - stop silently,
+        // Signed out mid-upload - stop silently,
         // don't count the aborted-and-unattempted rest as failures.
         if (isUploadCancelled(err) || (err as { name?: string })?.name === "AbortError") break;
         failed++;
+        if (err instanceof UploadVersionConflictError) nameInUse = true;
         if (err instanceof Error && err.message) errors.push(err.message);
       }
     }
-    return { uploaded, failed, fileIds, errors };
+    return { uploaded, failed, fileIds, errors, nameInUse };
   }, [active?.id]);
 
   /** Find-or-create one folder; the server reuses an existing row by name. */
@@ -1465,10 +1484,11 @@ export function FileBrowserPage() {
       return err instanceof Error && err.message ? err.message : t("files.error.fileCouldNotBeCreated");
     }
     const file = new File([blankFileBytes(kind)], name, { type: NEW_FILE_TYPES[kind].mime });
-    const { uploaded, fileIds, errors } = await uploadFiles([{ file, folderId: target }]);
+    const { uploaded, fileIds, errors, nameInUse } = await runUpload((signal) => uploadFiles([{ file, folderId: target }], signal, true));
     if (!pageAliveRef.current) return null;
+    if (nameInUse) return taken;
     if (uploaded === 0) {
-      // Nothing failed either: the upload was cancelled because the page is going away.
+      // Nothing failed either: the upload was cancelled by signing out.
       if (errors.length === 0) return null;
       toast.error(t("files.error.fileCouldNotBeCreated"), { description: errors[0] });
       return "";
@@ -1535,7 +1555,11 @@ export function FileBrowserPage() {
   const uploadDropped = (dataTransfer: DataTransfer, root: string | null) => {
     if (showDeleted || !active?.id) return;
 
-    void readDroppedEntries(dataTransfer).then(async (tree) => {
+    // The entries must be taken before this handler returns (see readDroppedEntries).
+    const dropped = readDroppedEntries(dataTransfer);
+    void runUpload(async (signal) => {
+      let tree = await dropped;
+      sayUnreadable(tree.unreadable);
       if (tree.entries.length === 0 && tree.dirs.length === 0) return;
 
       // Screen before a single folder is created. The tree recreation below is
@@ -1543,7 +1567,7 @@ export function FileBrowserPage() {
       // never going to accept is the expensive half of finding out late.
       if (tree.entries.length > 0) {
         const limits = await fetchUploadLimits(active.id);
-        if (!pageAliveRef.current) return;
+        if (signal.aborted) return;
         const rejected: { name: string; reason: string }[] = [];
         const accepted = tree.entries.filter((entry) => {
           const reason = uploadFileError(
@@ -1582,8 +1606,8 @@ export function FileBrowserPage() {
         toast.info(t("common.label.uploadingFolder"), {
           description: t("common.description.recreatingFolderThenUploadingFile", { dirCount: dirs.length, entryCount: tree.entries.length }),
         });
-        plan = await createFolderTree(dirs, root, createFolder);
-        if (!pageAliveRef.current) return;
+        plan = await createFolderTree(dirs, root, createFolder, signal);
+        if (signal.aborted) return;
         if (plan.failed.length > 0) {
           toast.error(t("common.error.someFoldersCouldNotBeCreated"), {
             description: t("common.error.folderFailedError", { failedCount: plan.failed.length, error: plan.error ?? "" }).trim(),
@@ -1594,12 +1618,12 @@ export function FileBrowserPage() {
       }
 
       const { targets, skipped } = resolveTargets(tree.entries, plan, root);
-      if (skipped > 0 && pageAliveRef.current) {
+      if (skipped > 0) {
         toast.error(t("common.label.someFilesWereSkipped"), {
           description: t("common.description.fileHadNoFolderToGoIn", { skipped }),
         });
       }
-      if (tree.skipped > 0 && pageAliveRef.current) {
+      if (tree.skipped > 0) {
         toast.error(t("common.error.tooManyFilesInOneGo"), {
           description: t("files.description.onlyTheFirstMaxDroppedFilesFilesWereUploadedSkippedLeft", {
             maxDroppedFiles: MAX_DROPPED_FILES.toLocaleString(intlLocale()), skipped: String(tree.skipped),
@@ -1607,14 +1631,14 @@ export function FileBrowserPage() {
         });
       }
       if (targets.length === 0) {
-        if (tree.hadDirectory && plan.ids.size > 0 && pageAliveRef.current) {
+        if (tree.hadDirectory && plan.ids.size > 0) {
           toast.success(t("common.label.folderCreated"), { description: t("common.description.thereWereNoFilesInsideToUpload") });
         }
         return;
       }
 
-      const { uploaded, failed } = await uploadFiles(targets);
-      if (!pageAliveRef.current) return; // page (or session) is gone - no toasts
+      const { uploaded, failed } = await uploadFiles(targets, signal);
+      if (signal.aborted) return; // signed out - no toasts
       if (uploaded > 0) {
         toast.success(t("common.status.uploaded"), { description: t("files.message.fileUploaded", { count: uploaded }) });
         refresh();
@@ -1625,7 +1649,7 @@ export function FileBrowserPage() {
     });
   };
 
-  const handleVersionUpload = async (fileId: string, file: File) => {
+  const handleVersionUpload = async (fileId: string, file: File) => runUpload(async (signal) => {
     if (!active?.id) return;
     try {
       // No folderId: a new version stays in the file's own folder. Big
@@ -1635,19 +1659,19 @@ export function FileBrowserPage() {
           file, fileName: file.name, mimeType: file.type,
           workspaceId: active.id, fileId,
           lastModifiedMs: file.lastModified,
-          signal: uploadAbortRef.current?.signal,
+          signal,
         },
         uploadTransport,
       );
-      if (!pageAliveRef.current) return;
+      if (signal.aborted) return;
       toast.success(t("files.label.versionUploaded"), { description: t("files.description.theFileNowPointsToYourNewVersion") });
       refresh();
     } catch (err) {
-      if (!pageAliveRef.current || isUploadCancelled(err)) return;
+      if (signal.aborted || isUploadCancelled(err)) return;
       const why = err instanceof ApiError && err.message ? autoDir(err.message) : err instanceof Error && err.message ? err.message : t("files.error.theNewVersionCouldNotBeUploaded");
       toast.error(t("common.error.uploadFailed"), { description: why });
     }
-  };
+  });
 
   // Trigger the hidden file input when a version-upload target is set, then
   // clear the state right away (stashing the id in a ref for the change
@@ -1755,6 +1779,7 @@ export function FileBrowserPage() {
       if (e.defaultPrevented) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (viewerFile) return; // the viewer has its own shortcuts
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return; // and so has a dialog or menu
       // `panel` can no longer be set while showDeleted (openFileWithLockCheck
       // and the card's onComments both gate on it), so this is already inert
       // in the trash view - the explicit check just makes that guarantee
@@ -1796,8 +1821,9 @@ export function FileBrowserPage() {
     let ok = 0, fail = 0;
     // A second DELETE on an already-trashed item purges it. There is no /permanent
     // sub-route - the call this replaces 404'd silently and still reported success.
+    // `if_trashed`: what somebody restored since the list was read stays.
     for (const id of selected) {
-      try { await api.delete(`/api/files/${id}`); ok++; } catch { fail++; }
+      try { await api.delete(`/api/files/${id}?if_trashed=1`); ok++; } catch { fail++; }
     }
     // A trashed FOLDER empties in bounded passes: the server answers 202
     // `complete: false` when its round-trip budget runs out, and the call is
@@ -1808,7 +1834,7 @@ export function FileBrowserPage() {
     for (const id of selectedFolders) {
       const name = allFolders.find((f) => f.id === id)?.name ?? id;
       try {
-        const outcome = await purgeTrashedFolder(() => api.delete<PurgeResponse>(`/api/folders/${id}`));
+        const outcome = await purgeTrashedFolder(() => api.delete<PurgeResponse>(`/api/folders/${id}?if_trashed=1`));
         if (outcome.complete) ok++;
         else incomplete.push({ name, filesAffected: outcome.filesAffected, remaining: outcome.remaining });
       } catch { fail++; }
@@ -1816,6 +1842,105 @@ export function FileBrowserPage() {
     showPurgeMessage(bulkPurgeSummary({ deleted: ok, failed: fail, incomplete }));
     clearSelection();
     refresh();
+  };
+
+  const deleteFailed = (e: unknown) => {
+    if (e instanceof ApiError) toast.error(autoDir(e.message));
+    else toast.error(t("common.error.deleteFailed"), { description: errorReason(e) });
+  };
+
+  /**
+   * Moves one item to the trash. `trash_only`: a plain DELETE erases an item
+   * that is there already, for example one a colleague deleted a moment ago.
+   */
+  const trashItem = async (target: NonNullable<typeof deleteConfirm>): Promise<boolean> => {
+    const kind = target.kinds[0];
+    try {
+      await api.delete(`/api/${kind === "folder" ? "folders" : "files"}/${target.ids[0]}?trash_only=1`);
+    } catch (e) {
+      deleteFailed(e);
+      // Nothing left to try again on.
+      return e instanceof ApiError && e.status === 404;
+    }
+    const twin = twinDeleteEndpoint({ type: kind, twin: target.twin ?? null, withTwin: target.withTwin });
+    if (twin) {
+      // The photo is gone already: a video that stays is a leftover, not a failed delete.
+      try { await api.delete(twin); } catch { toast.warning(t("files.error.photoDeletedButVideoCouldNotBeDeleted")); }
+    }
+    toast.success(t("files.heading.deleted"));
+    return true;
+  };
+
+  /** Moves the selection to the trash and says how much of it went. False when nothing did. */
+  const trashSelection = async (target: NonNullable<typeof deleteConfirm>): Promise<boolean> => {
+    const wsId = active!.id;
+    const folderIds = target.folderIds ?? [];
+    let { moved, error } = await moveFilesToTrash(wsId, target.ids, files);
+    for (const part of idChunks(folderIds, FOLDERS_PER_DELETE)) {
+      try {
+        const res = await api.post<{ failed_folder_ids?: string[] }>("/api/files/batch-delete", { workspace_id: wsId, folder_ids: part });
+        moved += part.length - (res.failed_folder_ids?.length ?? 0);
+      } catch (e) {
+        error ??= e;
+      }
+    }
+    const went = t("files.description.deletedItemCount", { count: moved });
+    if (moved === target.ids.length + folderIds.length) {
+      toast.success(t("files.heading.deleted"), { description: went });
+      return true;
+    }
+    const reason = error instanceof ApiError ? autoDir(error.message) : errorReason(error);
+    if (moved === 0) {
+      toast.error(t("common.error.deleteFailed"), { description: reason ?? t("files.error.someItemsCouldNotBeDeleted") });
+      return false;
+    }
+    toast.error(t("files.error.someItemsCouldNotBeDeleted"), { description: reason ? <>{went}<br />{reason}</> : went });
+    return true;
+  };
+
+  const purgeItem = async (target: NonNullable<typeof deleteConfirm>): Promise<boolean> => {
+    const id = target.ids[0];
+    try {
+      if (target.kinds[0] !== "folder") {
+        await api.delete(`/api/files/${id}?if_trashed=1`);
+      } else {
+        // Same bounded purge as the bulk path: a folder is asked again until
+        // the server says it is finished, and a run that hits the pass cap says
+        // so instead of claiming the folder is gone.
+        const outcome = await purgeTrashedFolder(() => api.delete<PurgeResponse>(`/api/folders/${id}?if_trashed=1`));
+        if (!outcome.complete) {
+          showPurgeMessage(purgeSummary(outcome, target.names[0] ?? t("files.label.thatFolder")));
+          return true;
+        }
+      }
+      toast.success(t("files.status.permanentlyDeleted"));
+      return true;
+    } catch (e) {
+      deleteFailed(e);
+      // Gone, or put back by somebody: nothing left here to try again on.
+      return e instanceof ApiError && (e.status === 404 || e.data.code === "not_in_trash");
+    }
+  };
+
+  /** The delete dialog's button. The dialog stays open when nothing was deleted. */
+  const confirmDelete = async () => {
+    const target = deleteConfirm;
+    if (!target || deleting) return;
+    setDeleting(true);
+    try {
+      if (target.bulk && target.permanent) {
+        await bulkPermanentDelete();
+      } else {
+        const done = target.bulk ? await trashSelection(target) : target.permanent ? await purgeItem(target) : await trashItem(target);
+        refresh();
+        if (!done) return;
+        clearSelection();
+      }
+      setPanel((p) => (p && target.ids.includes(p.file.id) ? null : p));
+      setDeleteConfirm(null);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   /** One place decides which toast a purge outcome deserves. */
@@ -1933,7 +2058,14 @@ export function FileBrowserPage() {
   // New folder when the member may use them here).
   const canUploadHere = !showDeleted && !showHidden && can("upload_files");
   const canFolderHere = canCreateHere && can("create_folders");
-  const listingEmpty = showDeleted ? (
+  // What the trash left out is said, or somebody whose unlock has run out would
+  // take a deleted file for gone.
+  const lockedItemsNote = showDeleted && data?.locked_items_hidden
+    ? t("files.description.someItemsAreNotShownBecauseTheyWereDeletedFromALockedFolder")
+    : null;
+  const listingEmpty = lockedItemsNote ? (
+    <EmptyState testId="files-empty" icon={Trash2} cards="files" title={t("common.label.deleted")} body={lockedItemsNote} />
+  ) : showDeleted && !search ? (
     <EmptyState testId="files-empty" icon={Trash2} cards="files" title={t("files.empty.trashIsEmpty")} body={t("files.empty.trashBody")} />
   ) : search ? (
     <EmptyState
@@ -1972,10 +2104,10 @@ export function FileBrowserPage() {
       {/* Drop overlay */}
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary)]/5">
-          <div className="flex flex-col items-center gap-2 text-[var(--color-primary-text)]">
+          <div className="flex max-w-full flex-col items-center gap-2 px-6 text-[var(--color-primary-text)]">
             <Upload size={40} />
             <p className="text-sm font-semibold">{t("files.label.dropFilesOrFoldersToUpload")}</p>
-            <p className="text-xs opacity-70">{uploadHover
+            <p className="max-w-full truncate text-xs opacity-70">{uploadHover
               ? t("files.description.toValueName", { valueName: uploadHover.name })
               : uploadFolderId ? t("files.description.toValueName", { valueName: breadcrumbs.at(-1)?.name ?? t("files.label.folder") }) : t("files.label.toRootFolder")}</p>
           </div>
@@ -2352,6 +2484,9 @@ export function FileBrowserPage() {
           style={{ background: "var(--color-bg-tertiary)", color: "var(--color-text-secondary)" }}
         >
           {t("files.description.itemsInTheTrashStillCountAgainstYourStorage")}
+          {lockedItemsNote && (folders.length > 0 || files.length > 0) && (
+            <span className="mt-0.5 block text-[var(--color-text)]">{lockedItemsNote}</span>
+          )}
         </div>
       )}
 
@@ -2965,7 +3100,7 @@ export function FileBrowserPage() {
                     // second login for a document they already had open here.
                     onOpenInEditor: () => navigate(`/editor/${contextMenu.item.id}`),
                     onEditText: ctxFile ? () => navigate(`/text-editor/${ctxFile.id}`, { state: { back: true } }) : undefined,
-                    onDownload: () => { if (ctxFile) downloadViaDialog(ctxFile); },
+                    onDownload: () => { if (ctxFile) void downloadViaDialog(ctxFile, undefined, unlockedFiles.get(ctxFile.id)); },
                     onShare: () => setShareTarget({ target: { kind: "file", fileIds: [contextMenu.item.id] }, name: contextMenu.item.name }),
                     onComments: () => { if (ctxFile) setPanel({ file: ctxFile, tab: "comments" }); },
                     onFavourite: () => toggleFavourite(contextMenu.item.id),
@@ -3178,7 +3313,7 @@ export function FileBrowserPage() {
 
       {/* Delete Confirmation Modal */}
       {deleteConfirm && (
-        <Modal onClose={() => setDeleteConfirm(null)} role="alertdialog">
+        <Modal onClose={() => { if (!deleting) setDeleteConfirm(null); }} role="alertdialog">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50">
               <Trash2 size={20} className="text-[var(--color-danger)]" />
@@ -3225,6 +3360,7 @@ export function FileBrowserPage() {
                   <input
                     type="checkbox"
                     checked={deleteConfirm.withTwin !== false}
+                    disabled={deleting}
                     onChange={(e) => setDeleteConfirm({ ...deleteConfirm, withTwin: e.target.checked })}
                   />
                   {t("files.label.alsoDeleteTwinName", { twinName: deleteConfirm.twin.name })}
@@ -3242,83 +3378,16 @@ export function FileBrowserPage() {
               // The safe choice takes focus: Enter right after opening does not delete.
               data-autofocus
               onClick={() => setDeleteConfirm(null)}
-              className="rounded-lg border px-4 py-2 text-sm"
+              disabled={deleting}
+              className="rounded-lg border px-4 py-2 text-sm disabled:opacity-50"
               style={{ borderColor: "var(--color-border)" }}
             >
               {t("common.cancel")}
             </button>
             <button
-              onClick={async () => {
-                if (deleteConfirm.bulk && deleteConfirm.permanent) {
-                  // Row-by-row permanent DELETE (there's no bulk-purge route) -
-                  // reuses the same runner as the bulk-bar button so both
-                  // paths land here after this confirmation.
-                  await bulkPermanentDelete();
-                } else if (deleteConfirm.bulk) {
-                  try {
-                    // Selected Live Photo stills take their twin video along -
-                    // the count shown above stays the original selection, but
-                    // the request also clears the twins from storage.
-                    await api.post("/api/files/batch-delete", {
-                      workspace_id: active!.id,
-                      file_ids: [...deleteConfirm.ids, ...confirmTwinIds],
-                      folder_ids: deleteConfirm.folderIds ?? [],
-                    });
-                    const count = deleteConfirm.ids.length + (deleteConfirm.folderIds?.length ?? 0);
-                    toast.success(t("files.heading.deleted"), { description: t("files.description.deletedItemCount", { count }) });
-                    refresh();
-                    clearSelection();
-                  } catch (e: any) {
-                    toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.deleteFailed"));
-                  }
-                } else if (deleteConfirm.permanent) {
-                  // Same bounded purge as the bulk path: a folder is asked
-                  // again until the server says it is finished, and a run that
-                  // hits the pass cap says so instead of claiming the folder
-                  // is gone.
-                  try {
-                    let stillEmptying: PurgeMessage | null = null;
-                    for (let i = 0; i < deleteConfirm.ids.length; i++) {
-                      const id = deleteConfirm.ids[i];
-                      if (deleteConfirm.kinds[i] !== "folder") {
-                        await api.delete(`/api/files/${id}`);
-                        continue;
-                      }
-                      const outcome = await purgeTrashedFolder(() => api.delete<PurgeResponse>(`/api/folders/${id}`));
-                      if (!outcome.complete) {
-                        stillEmptying = purgeSummary(outcome, deleteConfirm.names[i] ?? t("files.label.thatFolder"));
-                      }
-                    }
-                    if (stillEmptying) showPurgeMessage(stillEmptying);
-                    else toast.success(t("files.status.permanentlyDeleted"));
-                  } catch (e) {
-                    toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.deleteFailed"));
-                  }
-                  refresh();
-                  clearSelection();
-                } else {
-                  deleteConfirm.ids.forEach((id, i) => deleteMut.mutate({ id, kind: deleteConfirm.kinds[i] }));
-                  // Deleting a still is always two requests (the still, then
-                  // the twin) - twinDeleteEndpoint pins when the checkbox
-                  // means the twin should go too.
-                  const twinEp = twinDeleteEndpoint({ type: "file", twin: deleteConfirm.twin ?? null, withTwin: deleteConfirm.withTwin, permanent: deleteConfirm.permanent });
-                  // A twin that refuses to follow is a leftover video, not a
-                  // failed delete - the still is already gone. Say so in its own
-                  // words instead of the mutation's bare failure, and refresh
-                  // either way so the list stops showing the deleted still.
-                  if (twinEp) deleteMut.mutate({ id: deleteConfirm.twin!.id, kind: "file" }, {
-                    onError: () => {
-                      toast.warning(t("files.error.photoDeletedButVideoCouldNotBeDeleted"));
-                      refresh();
-                    },
-                  });
-                  toast.success(t("files.heading.deleted"));
-                  clearSelection();
-                }
-                setPanel((p) => (p && deleteConfirm.ids.includes(p.file.id) ? null : p));
-                setDeleteConfirm(null);
-              }}
-              className="rounded-lg bg-[var(--color-danger)] px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+              onClick={() => { void confirmDelete(); }}
+              disabled={deleting}
+              className="rounded-lg bg-[var(--color-danger)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
             >
               {deleteConfirm.permanent ? t("files.action.deletePermanently") : t("common.delete")}
             </button>

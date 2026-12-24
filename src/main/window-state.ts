@@ -11,6 +11,9 @@ export interface SavedWindowState extends Rect { maximized: boolean }
 
 export const WINDOW_STATE_FILE = "window-state.json";
 
+/** The window's size when nothing is saved, and the smallest it can be made. One place: a saved size is held to the same limit. */
+export const MAIN_WINDOW_SIZE = { width: 1200, height: 800, minWidth: 700, minHeight: 560 } as const;
+
 /** Minimum visible sliver for a saved position to count as "still on a screen". */
 const MIN_VISIBLE_W = 100;
 const MIN_VISIBLE_H = 40;

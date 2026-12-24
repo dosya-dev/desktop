@@ -80,6 +80,9 @@ export interface SaveOutcome {
   rootFolderId: string | null;
 }
 
+/** The server's answer when the version a save reads from has been removed. */
+export const VERSION_GONE = 'Version not found';
+
 const messageOf = (err: unknown) => (err instanceof Error && err.message) || 'Request failed';
 const joinPath = (parts: string[]) => parts.join('/');
 
@@ -134,6 +137,7 @@ export async function runFolderSave(plan: SavePlan, destFolderId: string | null,
   let saved = 0;
   let attempted = 0;
   let cancelled = false;
+  let gone = false;
   for (const f of plan.files) {
     if (deps.isCancelled()) { cancelled = true; break; }
     const folderId = idFor.get(joinPath(f.relDir));
@@ -142,12 +146,17 @@ export async function runFolderSave(plan: SavePlan, destFolderId: string | null,
       // summary's counts add up to the plan and the user can find what did not
       // land.
       failed.push({ name: joinPath([...f.relDir, f.name]), message: 'Its folder could not be created' });
+    } else if (gone) {
+      // Every file of one save is read from one version. Once that is removed
+      // the answer is the same for all that are left: listed, not asked for.
+      failed.push({ name: joinPath([...f.relDir, f.name]), message: VERSION_GONE });
     } else {
       try {
         await deps.saveEntry(f.index, folderId, f.name);
         saved++;
       } catch (err) {
         failed.push({ name: joinPath([...f.relDir, f.name]), message: messageOf(err) });
+        gone = messageOf(err) === VERSION_GONE;
       }
     }
     attempted++;

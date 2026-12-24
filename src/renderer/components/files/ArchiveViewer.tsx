@@ -3,8 +3,9 @@
 //
 // 1. Downloads go through IPC, not `<a download>` - FileViewer.tsx's own
 //    header comment says the desktop viewer downloads via the file:download
-//    IPC (save dialog). This pane takes an `onDownload(index, name)` prop and
-//    calls it from every download affordance instead of rendering an anchor.
+//    IPC (save dialog). This pane takes an `onDownload(index, name, version)`
+//    prop and calls it from every download affordance instead of rendering an
+//    anchor.
 //    The file:download IPC (src/main/ipc.ts + src/preload/index.ts) accepts
 //    an optional archiveEntryIndex and fetches that one entry
 //    (`/api/files/:id/archive/entry?i=N&dl=1`) instead of the whole archive
@@ -42,6 +43,7 @@
 // An entry is addressed by its central-directory INDEX, never by its path.
 // That is the server's contract and the reason traversal is unreachable here;
 // do not "helpfully" switch to names.
+import { foldForMatch } from "@/lib/fold";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileArchive, Folder, Lock, Ban, Search, Download, Loader2, Save } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
@@ -49,7 +51,7 @@ import { toast } from "sonner";
 import { autoDir, Bdi, namedLine, useAutoDir } from "@/lib/bidi-ui";
 import { api, apiBase, ApiError } from "@/lib/api-client";
 import { buildArchiveTree, type ArchiveEntry, type TreeNode } from "@/lib/archive-tree";
-import { planFolderSave, runFolderSave, MAX_FOLDER_SAVE_FILES, type SavePlan } from "@/lib/archive-save";
+import { planFolderSave, runFolderSave, MAX_FOLDER_SAVE_FILES, VERSION_GONE, type SavePlan } from "@/lib/archive-save";
 import { FolderPickerModal, type PickerFolder } from "@/components/files/FolderPickerModal";
 import { colorFor, labelFor, humanSize, extOf, isImage, isVideo, isAudio, isPdf } from "@/lib/file-type";
 import { isTextReadable } from "@/lib/text-detect";
@@ -67,6 +69,28 @@ interface ArchiveIndex {
   truncated: boolean;
   entries: ArchiveEntry[];
 }
+
+/**
+ * The list on show, and where it was read from: `version=N`, with the unlock
+ * token (`ut=...`) of a locked file. Every archive route reads both off the
+ * URL (see the api's resolve-viewable.ts), the save included, and every request
+ * about an entry repeats this part of the list's own address.
+ *
+ * The version is named even when it is the newest one. An entry travels as its
+ * number inside one archive, and the same number is another file (or none) in
+ * another version. Without a version the server takes whatever is newest when
+ * the request lands, so a new upload, a restore, or a list Chromium kept
+ * (both reads answer `max-age=3600`) stored another file under the name that
+ * was clicked.
+ */
+type ShownIndex = ArchiveIndex & { version: number; from: string };
+
+/**
+ * What the folder picker is choosing a destination for, and where the list it
+ * was picked in was read from. A save reads what was on show at the click,
+ * whatever is on show or newest by the time it runs.
+ */
+type PendingSave = ({ kind: "entry"; node: TreeNode } | { kind: "folder"; plan: SavePlan }) & { from: string };
 
 /** Compression methods the server will actually stream (store and deflate). */
 const OPENABLE_METHODS = new Set([0, 8]);
@@ -86,12 +110,15 @@ const PROGRESS_TOAST_ID = "archive-save-progress";
 /**
  * lib/archive-save.ts is shared verbatim with web and mobile, so its own
  * failure sentences stay English there and are stable values; they are
- * translated here, where they are shown. Server text passes through as sent.
+ * translated here, where they are shown. Server text passes through as sent,
+ * but for the one that names a next step here: old versions are cleared away,
+ * also while this pane still shows one.
  */
 const ARCHIVE_SAVE_MESSAGES: Record<string, MessageKey> = {
   "Request failed": "common.error.requestFailed",
   "Folder could not be created": "common.error.folderCouldNotBeCreated",
   "Its folder could not be created": "common.error.itsFolderCouldNotBeCreated",
+  [VERSION_GONE]: "common.error.thisVersionNoLongerExists",
 };
 
 // Matches TextViewer's threshold in FileViewer.tsx (2 MB). The server bills
@@ -106,14 +133,8 @@ const TEXT_PREVIEW_MAX = 2 * 1024 * 1024;
 // not a fetch cap).
 const TEXT_RENDER_MAX = 200_000;
 
-// `version` is not optional detail: both archive routes accept `?version=N`
-// (see the api's resolve-viewable.ts) and both answer `Cache-Control: private,
-// max-age=3600` with no cache-buster. Leaving it off meant selecting v1 of a
-// zip listed and previewed v3's entries with no signal, and a re-uploaded zip
-// kept showing yesterday's contents for up to an hour. The version in the URL
-// fixes both - the server's cache key is version-specific already.
-function entryUrl(fileId: string, index: number, version?: number): string {
-  return `${apiBase()}/api/files/${fileId}/archive/entry?i=${index}${version ? `&version=${version}` : ""}`;
+function entryUrl(fileId: string, index: number, from: string): string {
+  return `${apiBase()}/api/files/${fileId}/archive/entry?i=${index}&${from}`;
 }
 
 // The preview stage is a closed dark scale regardless of the app's active
@@ -134,17 +155,21 @@ const STAGE_CAPTION_BG = "bg-[oklch(0.135_0.018_238.9)]";
 export function ArchiveViewer({
   file,
   version,
+  unlockToken,
   onDownload,
   workspaceId,
 }: {
   file: ViewerFile;
+  /** The version to show, by its number also when it is the newest one. */
   version?: number;
-  onDownload: (index: number, name: string) => void;
+  /** For a locked file: the token its password bought. */
+  unlockToken?: string | null;
+  onDownload: (index: number, name: string, version?: number) => void;
   /** Scope for the Save actions' destination picker. Without it, no Save is offered. */
   workspaceId?: string;
 }) {
   const t = useT();
-  const [index, setIndex] = useState<ArchiveIndex | null>(null);
+  const [index, setIndex] = useState<ShownIndex | null>(null);
   // `message` is the server's text; null means no response came back, shown
   // as the app's own network-error sentence in the current language.
   const [error, setError] = useState<{ status: number | null; message: string | null } | null>(null);
@@ -166,7 +191,8 @@ export function ArchiveViewer({
   // (the same React-documented pattern the web copy uses for prevFileId - see
   // FileViewer.tsx) rather than in the effect below, so the effect is left
   // doing only the fetch.
-  const key = `${file.id}:${version ?? ""}`;
+  const ut = unlockToken ? `ut=${encodeURIComponent(unlockToken)}` : "";
+  const key = `${file.id}:${version ?? ""}:${ut}`;
   const [prevKey, setPrevKey] = useState(key);
   if (prevKey !== key) {
     setPrevKey(key);
@@ -177,22 +203,26 @@ export function ArchiveViewer({
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .get<ArchiveIndex>(`/api/files/${file.id}/archive${version ? `?version=${version}` : ""}`)
-      .then((data) => {
-        if (!cancelled) setIndex(data);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError({
-          status: err instanceof ApiError ? err.status : null,
-          message: err instanceof ApiError ? err.message : null,
-        });
+    const load = async () => {
+      // The file listings send the number, search results do not. Without one,
+      // ask first: a list of "the newest" could not say which version it is of.
+      const shown = version || (await api.get<{ current_version: number }>(`/api/files/${file.id}/versions${ut && `?${ut}`}`)).current_version;
+      if (cancelled) return;
+      const from = `version=${shown}${ut && `&${ut}`}`;
+      const data = await api.get<ArchiveIndex>(`/api/files/${file.id}/archive?${from}`);
+      if (!cancelled) setIndex({ ...data, version: shown, from });
+    };
+    load().catch((err) => {
+      if (cancelled) return;
+      setError({
+        status: err instanceof ApiError ? err.status : null,
+        message: err instanceof ApiError ? err.message : null,
       });
+    });
     return () => {
       cancelled = true;
     };
-  }, [file.id, version, reloadNonce]);
+  }, [file.id, version, ut, reloadNonce]);
 
   const tree = useMemo(() => (index ? buildArchiveTree(index.entries) : []), [index]);
 
@@ -209,7 +239,7 @@ export function ArchiveViewer({
   // archive/save.ts); a folder is planned and driven from here one file at a
   // time through lib/archive-save.ts, the same module the web pane runs.
   // `pending` is what the folder picker is deciding a destination for.
-  const [pending, setPending] = useState<{ kind: "entry"; node: TreeNode } | { kind: "folder"; plan: SavePlan } | null>(null);
+  const [pending, setPending] = useState<PendingSave | null>(null);
   const [pickerFolder, setPickerFolder] = useState<string | null>(null);
   const [pickerFolders, setPickerFolders] = useState<PickerFolder[] | null>(null);
   const [pickerFailed, setPickerFailed] = useState<unknown>(null);
@@ -237,16 +267,17 @@ export function ArchiveViewer({
   // and bidi characters for display). Sent as the override so the file that
   // lands carries the name the user clicked, not a spoofed raw entry name.
   const saveEntry = useCallback(
-    (entryIndex: number, folderId: string | null, name: string) =>
+    (entryIndex: number, folderId: string | null, name: string, from: string) =>
       api.post<{ ok: boolean; file_id: string; name: string; size_bytes: number }>(
-        `/api/files/${file.id}/archive/save`,
+        `/api/files/${file.id}/archive/save?${from}`,
         { i: entryIndex, folder_id: folderId, name },
       ),
     [file.id],
   );
 
   // POST /api/folders/batch answers `folders` (the api's folders/batch.ts), one
-  // row per requested folder, existing or new, with its id.
+  // row per requested folder, existing or new, with its id. A folder it could
+  // not make has no row there: it stands in `skipped`.
   const createFolders = useCallback(
     async (parentId: string | null, names: string[]) => {
       const res = await api.post<{ ok: boolean; folders: { name: string; parent_id: string | null; id: string }[] }>(
@@ -259,6 +290,7 @@ export function ArchiveViewer({
   );
 
   const startFolderSave = (nodes: TreeNode[], rootName: string) => {
+    if (!index) return;
     const plan = planFolderSave(nodes, rootName);
     if ("tooMany" in plan) {
       toast.error(t("common.error.tooManyFilesToSaveAtOnce"), {
@@ -270,7 +302,7 @@ export function ArchiveViewer({
       return;
     }
     setPickerFolder(null);
-    setPending({ kind: "folder", plan });
+    setPending({ kind: "folder", plan, from: index.from });
   };
 
   const onPicked = async () => {
@@ -281,10 +313,12 @@ export function ArchiveViewer({
     if (job.kind === "entry") {
       if (job.node.index === null) return;
       try {
-        const out = await saveEntry(job.node.index, folderId, job.node.name);
+        const out = await saveEntry(job.node.index, folderId, job.node.name, job.from);
         toast.success(t("common.label.savedToDosya"), { description: autoDir(out.name) });
       } catch (err) {
-        toast.error(t("common.error.couldNotSaveThisFile"), { description: err instanceof ApiError ? autoDir(err.message) : err instanceof Error ? err.message : t("common.error.requestFailed") });
+        const message = err instanceof Error ? err.message : "Request failed";
+        const key = ARCHIVE_SAVE_MESSAGES[message];
+        toast.error(t("common.error.couldNotSaveThisFile"), { description: key ? t(key) : err instanceof ApiError ? autoDir(message) : message });
       }
       return;
     }
@@ -299,7 +333,7 @@ export function ArchiveViewer({
     progress(0);
     const out = await runFolderSave(job.plan, folderId, {
       createFolders,
-      saveEntry,
+      saveEntry: (entryIndex, parentId, name) => saveEntry(entryIndex, parentId, name, job.from),
       onProgress: (done) => progress(done),
       isCancelled: () => cancelRef.current,
     });
@@ -332,7 +366,9 @@ export function ArchiveViewer({
     // A request problem may pass; a verdict on the archive itself (or a file
     // that is gone or not yours) will not, so only the first offers Try again.
     const retryable = error.status !== 422 && error.status !== 413 && error.status !== 404 && error.status !== 403;
-    const download = { label: t("common.action.downloadTheFile"), icon: Download, onClick: () => onDownload(-1, file.name) };
+    const gone = error.message === VERSION_GONE;
+    // A version that is gone cannot be downloaded either.
+    const download = gone ? undefined : { label: t("common.action.downloadTheFile"), icon: Download, onClick: () => onDownload(-1, file.name) };
     return (
       <div className="flex-1 flex items-center justify-center overflow-y-auto">
         <EmptyState
@@ -341,7 +377,7 @@ export function ArchiveViewer({
           icon={FileArchive}
           cards="files"
           title={heading}
-          body={error.message ?? t("common.error.networkErrorPleaseTryAgain")}
+          body={gone ? t("common.error.thisVersionNoLongerExists") : error.message ?? t("common.error.networkErrorPleaseTryAgain")}
           primary={retryable ? { label: t("common.action.tryAgain"), onClick: () => { setError(null); setReloadNonce((n) => n + 1); }, attrs: { "data-error-retry": true } } : download}
           secondary={retryable ? download : undefined}
         />
@@ -461,9 +497,9 @@ export function ArchiveViewer({
         <EntryPreview
           file={file}
           node={selected}
-          version={version}
-          onDownload={onDownload}
-          onSave={canSave ? (n) => { setPickerFolder(null); setPending({ kind: "entry", node: n }); } : undefined}
+          from={index?.from}
+          onDownload={(entryIndex, name) => onDownload(entryIndex, name, index?.version)}
+          onSave={canSave ? (job) => { setPickerFolder(null); setPending(job); } : undefined}
         />
       </div>
 
@@ -514,8 +550,8 @@ function Row({
 }) {
   const ownDir = useAutoDir();
   const t = useT();
-  const q = filter.trim().toLowerCase();
-  const matches = q === "" || node.name.toLowerCase().includes(q);
+  const q = foldForMatch(filter.trim());
+  const matches = q === "" || foldForMatch(node.name).includes(q);
   // Closed unless explicitly opened - a filter match always forces a
   // directory open so the match underneath it is reachable, even collapsed.
   const open = openDirs.has(path) || (q !== "" && node.kind === "dir");
@@ -667,19 +703,19 @@ function DownloadCard({
 function EntryPreview({
   file,
   node,
-  version,
+  from,
   onDownload,
   onSave,
 }: {
   file: ViewerFile;
   node: TreeNode | null;
-  version?: number;
+  from: string | undefined;
   onDownload: (index: number, name: string) => void;
-  onSave?: (n: TreeNode) => void;
+  onSave?: (job: PendingSave) => void;
 }) {
   const ownDir = useAutoDir();
   const t = useT();
-  if (!node || node.index === null) {
+  if (!node || node.index === null || !from) {
     return (
       <div className="flex-1 flex items-center justify-center p-6">
         <p className={`text-[13px] ${STAGE_MUTED_TEXT}`}>{t("common.description.selectAFileToPreviewIt")}</p>
@@ -687,7 +723,7 @@ function EntryPreview({
     );
   }
 
-  const url = entryUrl(file.id, node.index, version);
+  const url = entryUrl(file.id, node.index, from);
 
   // Download and Save for the selected entry, above whatever the stage shows.
   // On the dark stage, so literal stage colors rather than theme tokens (see
@@ -708,7 +744,7 @@ function EntryPreview({
             type="button"
             data-testid="archive-save-entry"
             data-index={node.index}
-            onClick={() => onSave(node)}
+            onClick={() => onSave({ kind: "entry", node, from })}
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/15 text-[11px] font-medium hover:bg-white/10"
           >
             <Save className="size-3.5" aria-hidden="true" /> {t("common.action.saveToDosya")}

@@ -167,7 +167,8 @@ export declare function downloadFile(deps: FileDeps, folderId: string, fileId: s
  * fall and the bytes stop counting against the storage workspace (see
  * `commitFolderOps`'s doc comment for when removals are applied). A folder
  * entry is just dropped from its parent; its own index row stays on the
- * server, unreachable - reclaiming it is a follow-up. Like `updateFile`,
- * nothing is re-sealed here, so a concurrent re-key only retries the commit.
+ * server, unreachable - reclaiming it is a follow-up. Nothing is re-sealed
+ * here, but after a concurrent re-key the folder is read again (see
+ * `readAgainUnderNewKey`).
  */
 export declare function deleteEntry(deps: FileDeps, folderId: string, entryId: string): Promise<void>;

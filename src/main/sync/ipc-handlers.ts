@@ -19,6 +19,8 @@ import { confirmDangerousAction } from "../confirm-action";
 const VALID_SYNC_MODES: SyncMode[] = ["two-way", "push", "push-safe", "pull", "pull-safe"];
 const VALID_CONFLICT_STRATEGIES = ["last-write-wins", "keep-both"];
 const VALID_RESOLUTIONS = ["keep-local", "keep-remote", "keep-both"];
+/** An exclude can be a whole path, and this is the longest one Linux has. */
+const MAX_PATTERN_LENGTH = 4096;
 
 function assertString(val: unknown, name: string): asserts val is string {
   if (typeof val !== "string" || val.length === 0 || val.length > 1000) {
@@ -32,7 +34,11 @@ function assertStringArray(val: unknown, name: string): asserts val is string[] 
   }
 }
 
-export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
+export function registerSyncIpcHandlers(
+  engine: SyncEngineHandle,
+  /** After the settings were stored: some take effect outside the engine. */
+  onGlobalConfigSaved: () => void = () => {},
+): void {
   // ── Sender validation (S-1) ──────────────────────────────────────
   // Same gate as src/main/ipc.ts: every channel here refuses a message that
   // did not come from the app's own top-level renderer. `on` is not
@@ -73,13 +79,15 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
 
   handle("sync:get-config", () => engine.getConfig());
 
-  handle("sync:save-config", (_e, updates) => {
+  handle("sync:save-config", async (_e, updates) => {
     if (typeof updates !== "object" || updates === null) {
       throw new Error("Invalid config updates");
     }
     // Global settings only: `pairs` here would be saved verbatim and started
     // on the next launch, around every check sync:add-pair makes.
-    return engine.saveGlobalConfig(pickRendererConfig(updates as Record<string, unknown>));
+    const saved = await engine.saveGlobalConfig(pickRendererConfig(updates as Record<string, unknown>));
+    onGlobalConfigSaved();
+    return saved;
   });
 
   handle("sync:get-status", () => engine.getStatus());
@@ -117,15 +125,16 @@ export function registerSyncIpcHandlers(engine: SyncEngineHandle): void {
       throw new Error("bookmark must be a string");
     }
 
-    // Validate excludedPatterns
-    const excludedPatterns: string[] = [];
-    if (Array.isArray((opts as any).excludedPatterns)) {
-      for (const p of (opts as any).excludedPatterns) {
-        if (typeof p === "string" && p.length > 0 && p.length <= 200) {
-          excludedPatterns.push(p);
-        }
-      }
+    // An exclude keeps files on this computer, so one that cannot be kept
+    // refuses the pair: left out without a word, what it was written for
+    // would be uploaded.
+    const patterns: unknown = opts.excludedPatterns ?? [];
+    assertStringArray(patterns, "excludedPatterns");
+    const tooLong = patterns.find((p) => p.length > MAX_PATTERN_LENGTH);
+    if (tooLong !== undefined) {
+      throw new Error(`The exclude pattern "${tooLong.slice(0, 60)}..." is too long (max 4,096 characters). Use a shorter one.`);
     }
+    const excludedPatterns = patterns.filter((p) => p.length > 0);
 
     // Apply safe defaults for optional fields
     const pollInterval = typeof opts.pollIntervalMs === "number" && opts.pollIntervalMs >= 5000 && opts.pollIntervalMs <= 300000

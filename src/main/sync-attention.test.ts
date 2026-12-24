@@ -34,3 +34,18 @@ test("paused and offline are not attention", () => {
   assert.equal(t.next([p("paused")], false, 1).length, 0);
   assert.equal(t.next([p("offline")], false, 2).length, 0);
 });
+
+test("what came up while a window was focused is said once it is not", () => {
+  const t = new AttentionTracker();
+  t.next([p("idle")], true, 0);
+  assert.equal(t.next([p("error")], true, 1).length, 0);
+  assert.equal(t.next([p("error")], true, 2).length, 0);
+  assert.equal(t.next([p("error")], false, 3).length, 1);
+  assert.equal(t.next([p("error")], false, 4).length, 0);
+  // Nothing to say when it was over before that.
+  const fixed = new AttentionTracker();
+  fixed.next([p("idle")], true, 0);
+  fixed.next([p("error")], true, 1);
+  fixed.next([p("idle")], true, 2);
+  assert.equal(fixed.next([p("idle")], false, 3).length, 0);
+});

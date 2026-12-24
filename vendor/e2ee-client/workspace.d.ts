@@ -55,7 +55,9 @@ export type Workspace = {
      * Checked by version only, never by chain link: other members may have
      * committed any number of times since the mark was saved, and the client
      * has no way to fetch the intermediate roots, so `checkFreshness`'s
-     * `prevRootHash` link test would misreport every such gap as a fork. A
+     * `prevRootHash` link test would misreport every such gap as a fork. (For
+     * the same reason `lastSeen` compares links only with the very next
+     * version, see `checkAgainstMark`.) A
      * head OLDER than the floor is a rollback; one at the SAME version with a
      * different hash is a fork; a grant OLDER than `floor.wkVersion` is a key
      * rollback. Never mutated after `openWorkspace`.
@@ -157,6 +159,11 @@ export type Workspace = {
 export type HighWaterMark = {
     version: number;
     hash: Uint8Array;
+    wkVersion: number;
+};
+/** A workspace key and its epoch, taken together: a removal changes both. */
+type WorkspaceKey = {
+    wk: Uint8Array;
     wkVersion: number;
 };
 /**
@@ -393,8 +400,8 @@ export declare function grantAccess(api: ApiClient, session: Session, ws: Worksp
  * CONCURRENT-ROTATION STALENESS (hardening pass): on a `{conflict}` (409)
  * from `api.rotate`, the loop below does not just blindly retry - it first
  * RE-DERIVES `ws.wk`/`ws.wkVersion` from the caller's own CURRENT stored
- * grant (via the same `deriveWkFromStoredGrant` helper `openWorkspace` uses),
- * exactly as if the caller had freshly re-opened the workspace. This matters
+ * grant (`renewKey`), exactly as if the caller had freshly re-opened the
+ * workspace. This matters
  * because the conflict may have been caused by a DIFFERENT rotation landing
  * first (not just an ordinary folder/file commit) - in that case every
  * folder index and file manifest is now encrypted under a NEW wk/wkVersion,
@@ -402,10 +409,8 @@ export declare function grantAccess(api: ApiClient, session: Session, ws: Worksp
  * would throw an opaque AEAD-decrypt error deep inside it instead of simply
  * converging. `ws.selfFounded` is left untouched by this re-derivation (see
  * `Workspace.selfFounded`'s doc comment for why it must never be re-derived
- * from anything the server returns). `commitFolderOps` had this SAME latent
- * staleness on its own 409/rebase path - now fixed there too (hardening
- * pass), via the identical `deriveWkFromStoredGrant` re-derivation at its own
- * retry site.
+ * from anything the server returns). `commitFolderOps` does the same on its
+ * own 409/rebase path.
  */
 export declare function revokeAccess(api: ApiClient, session: Session, ws: Workspace, removed: {
     userId: string;
@@ -477,7 +482,7 @@ export type RotationPayload = {
  *
  * **THE OVERRIDING INVARIANT this composes toward: no file may become
  * unreadable.** For every folder's index and every file entry in it, the
- * SAME AD fields the readers (`downloadFile`/`listFolder`/`folderStateFromHead`
+ * SAME AD fields the readers (`downloadFile`/`listFolder`/`folderIndexFromHead`
  * in this file / `file.ts`) bind against are reproduced exactly, just under
  * `(wk2, newWkVersion)` instead of `(ws.wk, ws.wkVersion)`:
  *  - folder index: `encryptFolderIndex(plaintext, wk2, fmt, workspaceId,
@@ -531,12 +536,14 @@ export declare function listFolder(api: ApiClient, session: Session, ws: Workspa
 /**
  * `listFolder` plus the head version the state was derived from - what a
  * caller that goes on to `commitFolderOps` passes back as `base`, so the
- * commit can tell whether the workspace moved on in between.
+ * commit can tell whether the workspace moved on in between. `key` is the one
+ * the file records in this state are sealed with.
  */
 export declare function listFolderAt(api: ApiClient, session: Session, ws: Workspace, folderId: string): Promise<{
     state: FolderState;
     headVersion: number | null;
     spaceName: string | null;
+    key: WorkspaceKey;
 }>;
 /**
  * One verified head, read many times: what a caller that lists several
@@ -545,13 +552,15 @@ export declare function listFolderAt(api: ApiClient, session: Session, ws: Works
  * and a signature check per call.
  *
  * The head is fetched and verified exactly as `listFolderAt` does it (same
- * signature, log binding, Merkle, floor and freshness checks); each folder
+ * signature, log binding, Merkle, floor, freshness and key checks); each folder
  * index is decrypted at most once. A snapshot never refreshes itself: the
  * caller decides how long it may serve (keep it short) and drops it after
  * any write.
  */
 export interface HeadSnapshot {
     headVersion: number | null;
+    /** The key this head and the file records in it are sealed with; the one in the `Workspace` can be newer by now. */
+    key?: WorkspaceKey;
     folder(folderId: string): Promise<FolderState>;
 }
 export declare function openHeadSnapshot(api: ApiClient, session: Session, ws: Workspace): Promise<HeadSnapshot>;
@@ -609,6 +618,17 @@ export type CommitFileExtras = {
         state: FolderState;
         headVersion: number | null;
     };
+    /**
+     * The workspace key this commit was prepared with: the file records in it
+     * are sealed with it, and `base` was read with it. The one in `ws` can
+     * change between that and the commit (a removal of this client's own, a
+     * listing that took up a new key), and a record under the old key inside a
+     * folder under the new one could never be opened again. When it is no
+     * longer the current one the commit is refused with
+     * `WorkspaceRekeyedError`. Left out, a commit that carries file records is
+     * held to the key at the time of the call.
+     */
+    sealedWith?: Uint8Array;
 };
 /**
  * Resolve which chunk-ref deltas actually apply given THIS attempt's real
@@ -667,9 +687,10 @@ export declare function resolveChunkRefDeltas(localOps: Op[], remote: FolderStat
     removed: string[];
 };
 /**
- * Signal thrown by `commitFolderOps` when a concurrent workspace-key
- * ROTATION landed mid-commit (detected on its 409-retry path - see that
- * function's doc comment) AND this commit carries file-layer ciphertext
+ * Signal thrown by `commitFolderOps` when the workspace key is no longer the
+ * one the caller sealed with (a removal of this client's own or on another
+ * device, noticed before the first attempt or after a lost race) AND this
+ * commit carries file-layer ciphertext
  * (some pending `put` op's `entry.meta.record`, or `fileExtras.fileManifests`)
  * that was sealed by the caller under the OLD `wk`/`wkVersion` before this
  * call ever started.
@@ -686,17 +707,16 @@ export declare function resolveChunkRefDeltas(localOps: Op[], remote: FolderStat
  *
  * `newWkVersion` is `ws.wkVersion` at the moment of the throw -- exactly
  * the epoch the caller must re-seal its file record under before retrying.
- * `commitFolderOps` has ALREADY updated `ws.wk`/`ws.wkVersion` in place
- * (mirroring its own ordinary 409-retry re-derivation) before throwing this,
+ * `ws.wk`/`ws.wkVersion` have ALREADY been updated in place (see `renewKey`)
+ * when this is thrown,
  * so a catching caller (`uploadFile`/`updateFile` in `file.ts` - the only
  * callers that carry file-layer ciphertext, and therefore the only ones
  * that need to catch this) can immediately re-seal under the fresh key and
  * retry, with no extra round trip to re-derive the key itself.
  *
- * Folder-only commits (no file records, no fileManifests) never throw this
- * - there is nothing key-sealed at the file layer to go stale for them, so
- * `commitFolderOps` just re-derives and converges, exactly as before this
- * fix (the prior hardening pass's Item 1 behavior, preserved).
+ * Folder-only commits (no file records, no fileManifests, no `sealedWith`)
+ * never throw this - there is nothing key-sealed at the file layer to go
+ * stale for them, so `commitFolderOps` just re-derives and converges.
  */
 export declare class WorkspaceRekeyedError extends Error {
     readonly newWkVersion: number;
@@ -710,6 +730,12 @@ export declare class WorkspaceRekeyedError extends Error {
  * this call's first attempt - never an intermediate attempt's remote, which
  * would compound drift across retries - then retry, bounded by
  * `MAX_REBASE_ATTEMPTS`.
+ *
+ * EVERY way of writing into a Space ends here or in `revokeAccess` /
+ * `grantAccess`, so this is where it is made sure of that nothing is sealed
+ * with an outdated key (`headToWriteOn`), that the writes of one open Space
+ * go one after the other (`inTurn`), and that no commit is sent on top of a
+ * head this client knows to be old.
  *
  * `fileExtras` (Task 3's file layer) does NOT ride along unchanged on every
  * attempt. `fileManifests` still does (each is an independent, self-
@@ -731,3 +757,4 @@ export declare class WorkspaceRekeyedError extends Error {
 export declare function commitFolderOps(api: ApiClient, session: Session, ws: Workspace, folderId: string, localOps: Op[], fileExtras?: CommitFileExtras, opts?: {
     spaceName?: string | null;
 }): Promise<void>;
+export {};

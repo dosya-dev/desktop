@@ -29,8 +29,8 @@ const VCF = [
   'END:VCARD',
 ].join('\r\n');
 
-async function render(locale: 'en' | 'tr') {
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => VCF })));
+async function render(locale: 'en' | 'tr', vcf = VCF) {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => vcf })));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -62,5 +62,25 @@ describe('VCardView field types', () => {
     expect(captions(c)).toContain('Ana');
     // The file's own words stay as written.
     expect(captions(c)).toContain('constructor');
+  });
+});
+
+describe('VCardView with files other phones write', () => {
+  it('shows the encoded names and numbers of an Android export', async () => {
+    const c = await render('en', [
+      'BEGIN:VCARD', 'VERSION:2.1',
+      'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=C3=96zt=C3=BCrk;=C5=9E=C3=BCkr=C3=BC;;;',
+      'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=C5=9E=C3=BCkr=C3=BC=20=', '=C3=96zt=C3=BCrk',
+      'TEL;CELL;PREF:+905550100', 'END:VCARD', '',
+    ].join('\r\n'));
+    expect(c.textContent).toContain('Şükrü Öztürk');
+    expect(c.textContent).toContain('+905550100');
+    expect(c.textContent).not.toContain('=C3');
+  });
+
+  it('shows a contact whose last line is missing, and the one after it', async () => {
+    const c = await render('en', ['BEGIN:VCARD', 'FN:Ada', 'TEL:1', 'BEGIN:VCARD', 'FN:Grace', 'TEL;TYPE="a:b":2', 'END:VCARD', ''].join('\r\n'));
+    expect(c.textContent).toContain('Ada');
+    expect(c.textContent).toContain('Grace');
   });
 });

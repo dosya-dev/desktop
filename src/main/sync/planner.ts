@@ -170,7 +170,8 @@ export type PlanOp =
   /** baseRemoteId is the remote file this update targets - usually the base
    *  record's id, or the colliding remote file's id when adopting (case 1b). */
   | { kind: "upload-update"; relPath: string; sizeBytes: number; baseRemoteId: string }
-  /** Same size, different mtime: the executor hashes and drops or promotes it. */
+  /** Same size, but another mtime or a row that was never confirmed here: the
+   *  executor reads the file and drops or promotes it. */
   | { kind: "check-content"; relPath: string; sizeBytes: number; baseRemoteId: string }
   | { kind: "download-new"; relPath: string; remoteId: string; sizeBytes: number }
   | { kind: "download-update"; relPath: string; remoteId: string; sizeBytes: number }
@@ -196,14 +197,12 @@ export type PlanOp =
  * The single definition of "the bytes on disk are not the bytes we last
  * synced". Every path that could destroy a local file consults this, so the
  * engine has exactly one notion of "locally changed".
+ *
+ * For an adopted row (isAdoptedNeverSeen) there is no answer: nothing was ever
+ * synced here, and an equal size does not make two files the same. The callers
+ * ask about that first.
  */
 function isLocallyChanged(base: SyncFileRecord, local: LocalFile): boolean {
-  // An adopted row (isAdoptedNeverSeen) is state taken from a remote
-  // snapshot after a reinstall, where only the size is known. A size match
-  // means the local copy IS the synced one - treating it as changed would
-  // re-upload an entire tree after every reinstall. A real 1970 file
-  // (mtime 0, onDisk) is compared like any other, so a same-size edit shows.
-  if (isAdoptedNeverSeen(base) && local.sizeBytes === base.localSizeBytes) return false;
   return local.mtimeMs !== base.localMtimeMs || local.sizeBytes !== base.localSizeBytes;
 }
 
@@ -317,9 +316,11 @@ function planPushOnly(inputs: PlanInputs): PlanOp[] {
       ops.push({ kind: "upload-update", relPath: file.relPath, sizeBytes: file.sizeBytes, baseRemoteId: stored.remoteId });
       continue;
     }
-    if (isLocallyChanged(stored, file)) {
+    if (isAdoptedNeverSeen(stored) || isLocallyChanged(stored, file)) {
       // Same size, different mtime - could be a real edit or just a touched
-      // timestamp. Only the content hash can tell, and that is I/O.
+      // timestamp. Or the row came from the server's list, and nobody has
+      // compared this file with it yet. Only the content can tell, and that
+      // is I/O.
       ops.push({ kind: "check-content", relPath: file.relPath, sizeBytes: file.sizeBytes, baseRemoteId: stored.remoteId });
     }
   }

@@ -410,8 +410,57 @@ var WK_VERSION = 1;
 var MIN_CLIENT_VERSION = 1;
 var ROOT_FOLDER_ID = "root";
 var GENESIS_PREV_ROOT_HASH = new Uint8Array(32);
-var MAX_REBASE_ATTEMPTS = 10;
+var MAX_REBASE_ATTEMPTS = 25;
+var ROLLBACK = "e2ee: workspace rollback detected";
+var FORK = "e2ee: workspace fork detected";
+var KEY_ROLLBACK = "e2ee: workspace key rollback detected";
+var OutdatedAnswer = class extends Error {
+};
+var ASK_AGAIN_AFTER_MS = [100, 400, 900];
+async function settled(ask) {
+  for (const waitMs of ASK_AGAIN_AFTER_MS) {
+    try {
+      return await ask();
+    } catch (err) {
+      if (!(err instanceof OutdatedAnswer)) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  try {
+    return await ask();
+  } catch (err) {
+    throw err instanceof OutdatedAnswer ? new Error(err.message) : err;
+  }
+}
+var knownRoots = /* @__PURE__ */ new WeakMap();
+var MAX_KNOWN_ROOTS = 256;
+function knownRoot(ws, version) {
+  return ws.lastSeen?.version === version ? toHex2(ws.lastSeen.hash) : knownRoots.get(ws)?.get(version);
+}
+function rememberRoot(ws, version, hash) {
+  const known = knownRoot(ws, version);
+  if (known !== void 0 && known !== toHex2(hash)) throw new Error(FORK);
+  let roots = knownRoots.get(ws);
+  if (!roots) knownRoots.set(ws, roots = /* @__PURE__ */ new Map());
+  roots.set(version, toHex2(hash));
+  if (roots.size > MAX_KNOWN_ROOTS) roots.delete(Math.min(...roots.keys()));
+}
+function wasOvertaken(ws, before, version, hash) {
+  if (!ws.lastSeen || version >= ws.lastSeen.version) return false;
+  if (before && version < before.version) return false;
+  return knownRoot(ws, version) === toHex2(hash);
+}
+function checkAgainstMark(ws, incoming) {
+  const known = knownRoot(ws, incoming.version);
+  if (known !== void 0 && known !== toHex2(incoming.hash)) throw new Error(FORK);
+  if (ws.lastSeen && incoming.version > ws.lastSeen.version + 1) return;
+  const freshness = checkFreshness(ws.lastSeen ?? null, incoming);
+  if (freshness === "rollback") throw new OutdatedAnswer(ROLLBACK);
+  if (freshness === "fork") throw new Error(FORK);
+}
 function recordSeen(ws, version, hash) {
+  rememberRoot(ws, version, hash);
+  if (ws.lastSeen && version < ws.lastSeen.version) return;
   ws.lastSeen = { version, hash };
   try {
     ws.onAdvance?.({ version, hash, wkVersion: ws.wkVersion });
@@ -420,13 +469,34 @@ function recordSeen(ws, version, hash) {
 }
 function checkFloor(floor, version, hash) {
   if (!floor) return;
-  if (version < floor.version) throw new Error("e2ee: workspace rollback detected");
-  if (version === floor.version && toHex2(hash) !== toHex2(floor.hash)) {
-    throw new Error("e2ee: workspace fork detected");
-  }
+  if (version < floor.version) throw new OutdatedAnswer(ROLLBACK);
+  if (version === floor.version && toHex2(hash) !== toHex2(floor.hash)) throw new Error(FORK);
 }
 function checkWkFloor(floor, wkVersion) {
-  if (floor && wkVersion < floor.wkVersion) throw new Error("e2ee: workspace key rollback detected");
+  if (floor && wkVersion < floor.wkVersion) throw new OutdatedAnswer(KEY_ROLLBACK);
+}
+var sameKey = (a, b) => a === b || toHex2(a) === toHex2(b);
+function adoptKey(ws, key) {
+  if (key.wkVersion < ws.wkVersion || key.wkVersion === ws.wkVersion && sameKey(key.wk, ws.wk)) return;
+  ws.wk = key.wk;
+  ws.wkVersion = key.wkVersion;
+  if (ws.lastSeen) recordSeen(ws, ws.lastSeen.version, ws.lastSeen.hash);
+}
+var turns = /* @__PURE__ */ new WeakMap();
+var WRITE_TURN_MS = 6e4;
+var ROTATION_TURN_MS = 5 * 6e4;
+async function inTurn(ws, limitMs, write) {
+  const previous = turns.get(ws);
+  let over;
+  turns.set(ws, new Promise((resolve) => over = resolve));
+  await previous;
+  const limit = setTimeout(over, limitMs);
+  try {
+    return await write();
+  } finally {
+    clearTimeout(limit);
+    over();
+  }
 }
 async function personalMembershipHeadHash(session) {
   return sha256(utf82(`personal:${toHex2(session.identity.ed25519.publicKey)}`));
@@ -532,49 +602,67 @@ async function checkRootBindsLog(bound, entries, logHeadHash, signerPub) {
   }
   const legacy = await sha256(utf82(`personal:${toHex2(signerPub)}`));
   if (boundHex === toHex2(legacy)) return;
-  throw new Error("e2ee: root does not match the membership log");
+  throw new OutdatedAnswer("e2ee: root does not match the membership log");
 }
 async function getVerifiedHead(api, session, ws) {
+  return settled(async () => {
+    const answer = await askForHead(api, session, ws);
+    if (answer && "overtaken" in answer) throw new OutdatedAnswer(ROLLBACK);
+    return answer && answer.verified;
+  });
+}
+async function getReadableHead(api, session, ws) {
+  return settled(async () => {
+    const answer = await askForHead(api, session, ws);
+    if (!answer) return null;
+    return "overtaken" in answer ? answer.overtaken : answer.verified.head;
+  });
+}
+async function askForHead(api, session, ws) {
+  const before = ws.lastSeen;
+  if (before) rememberRoot(ws, before.version, before.hash);
   const head = await api.getHead(ws.workspaceId);
-  if (!head) return null;
+  if (!head) {
+    if (ws.lastSeen ?? ws.floor) throw new OutdatedAnswer(ROLLBACK);
+    return null;
+  }
   const { fields, sig } = decodeSignedRoot(head.signedRoot);
   if (fields.workspaceId !== ws.workspaceId) throw new Error("e2ee: root belongs to a different workspace");
   if (fields.manifestVersion !== head.version) throw new Error("e2ee: head version does not match the signed root");
-  const { entries, members, headHash: logHeadHash } = await fetchVerifiedLog(api, session, ws);
-  let signer = null;
-  for (const pubHex of members.values()) {
-    const pub = fromHex2(pubHex);
-    if (await verifyRootManifest(fields, sig, pub)) {
-      signer = pub;
-      break;
-    }
-  }
-  if (!signer) throw new Error("e2ee: root not signed by any current member");
-  await checkRootBindsLog(fields.membershipHeadHash, entries, logHeadHash, signer);
   const servedMerkleRoot = await folderMerkleRootOf(
     head.folderIndexes.map((f) => ({ folderId: f.folderId, ciphertext: fromB646(f.ciphertext) }))
   );
-  if (toHex2(servedMerkleRoot) !== toHex2(fields.folderMerkleRoot)) {
-    throw new Error("e2ee: folder indexes do not match the signed root");
-  }
+  const foldersMatch = toHex2(servedMerkleRoot) === toHex2(fields.folderMerkleRoot);
+  const hash = await rootManifestHash(fields);
+  if (foldersMatch && wasOvertaken(ws, before, head.version, hash)) return { overtaken: head };
+  const { entries, members, headHash: logHeadHash } = await fetchVerifiedLog(api, session, ws);
   const everMembers = /* @__PURE__ */ new Map();
   for (const { entry } of entries) {
     if (entry.op === "genesis" || entry.op === "add") everMembers.set(entry.subjectId, toHex2(entry.subjectPubkey));
   }
-  const hash = await rootManifestHash(fields);
+  const signer = await signerAmong(members, fields, sig);
+  if (!signer) {
+    const refusal = "e2ee: root not signed by any current member";
+    if (await signerAmong(everMembers, fields, sig)) throw new OutdatedAnswer(refusal);
+    throw new Error(refusal);
+  }
+  await checkRootBindsLog(fields.membershipHeadHash, entries, logHeadHash, signer);
+  if (!foldersMatch) throw new OutdatedAnswer("e2ee: folder indexes do not match the signed root");
+  if (wasOvertaken(ws, before, head.version, hash)) return { overtaken: head };
   checkFloor(ws.floor, head.version, hash);
-  const freshness = checkFreshness(ws.lastSeen ?? null, {
-    version: head.version,
-    hash,
-    prevHash: fields.prevRootHash
-  });
-  if (freshness === "rollback") throw new Error("e2ee: workspace rollback detected");
-  if (freshness === "fork") throw new Error("e2ee: workspace fork detected");
+  checkAgainstMark(ws, { version: head.version, hash, prevHash: fields.prevRootHash });
+  checkLogContinuity(ws.lastLog, entries, logHeadHash);
   recordSeen(ws, head.version, hash);
   recordLogSeen(ws, entries, logHeadHash);
-  const verified = { head, fields, logHeadHash, members, everMembers, entries };
-  if (ws.unconfirmedKey) await confirmWorkspaceKey(ws, verified, false, ws.unconfirmedKey.selfGrant);
-  return verified;
+  if (ws.unconfirmedKey) ws.unconfirmedKey = await confirmWorkspaceKey(ws.workspaceId, ws, head, false, ws.unconfirmedKey.selfGrant);
+  return { verified: { head, fields, logHeadHash, members, everMembers, entries } };
+}
+async function signerAmong(members, fields, sig) {
+  for (const pubHex of members.values()) {
+    const pub = fromHex2(pubHex);
+    if (await verifyRootManifest(fields, sig, pub)) return pub;
+  }
+  return null;
 }
 async function fetchVerifiedLog(api, session, ws) {
   const rawLog = await api.getMembershipLog(ws.workspaceId);
@@ -591,7 +679,7 @@ async function fetchVerifiedLog(api, session, ws) {
 function checkLogContinuity(seen, entries, headHash) {
   if (!seen) return;
   const lastSeq = entries.length - 1;
-  if (lastSeq < seen.seq) throw new Error("e2ee: membership log rollback detected");
+  if (lastSeq < seen.seq) throw new OutdatedAnswer("e2ee: membership log rollback detected");
   const hashThroughSeen = seen.seq === lastSeq ? headHash : entries[seen.seq + 1].entry.prevHash;
   if (toHex2(hashThroughSeen) !== toHex2(seen.headHash)) throw new Error("e2ee: membership log fork detected");
 }
@@ -599,43 +687,85 @@ function recordLogSeen(ws, entries, headHash) {
   const seq = entries.length - 1;
   if (!ws.lastLog || seq > ws.lastLog.seq) ws.lastLog = { seq, headHash };
 }
-async function confirmWorkspaceKey(ws, verified, grantIsV2, selfGrant) {
-  const root = verified?.head.folderIndexes.find((f) => f.folderId === ROOT_FOLDER_ID);
-  if (!root) {
-    ws.unconfirmedKey = grantIsV2 ? void 0 : { selfGrant };
-    return;
+async function confirmWorkspaceKey(workspaceId, key, head, grantIsV2, selfGrant) {
+  if (!head?.folderIndexes.some((f) => f.folderId === ROOT_FOLDER_ID)) return grantIsV2 ? void 0 : { selfGrant };
+  if (!await isUnderKey(head, workspaceId, key)) {
+    throw new OutdatedAnswer("e2ee: workspace key from the stored grant does not match the signed root");
   }
-  ws.unconfirmedKey = void 0;
+  return void 0;
+}
+async function isUnderKey(head, workspaceId, key) {
+  const root = head.folderIndexes.find((f) => f.folderId === ROOT_FOLDER_ID);
+  if (!root) return true;
   try {
-    await decryptFolderIndex(
-      fromB646(root.ciphertext),
-      ws.wk,
-      FMT2,
-      ws.workspaceId,
-      ROOT_FOLDER_ID,
-      root.indexVersion,
-      ws.wkVersion
-    );
+    await decryptFolderIndex(fromB646(root.ciphertext), key.wk, FMT2, workspaceId, ROOT_FOLDER_ID, root.indexVersion, key.wkVersion);
+    return true;
   } catch {
-    throw new Error("e2ee: workspace key from the stored grant does not match the signed root");
+    return false;
   }
+}
+async function renewKey(api, session, ws, lost) {
+  return settled(async () => {
+    const stored = await api.getWorkspaceGrant(ws.workspaceId);
+    if (!stored) throw lost;
+    checkWkFloor(ws.floor, stored.wkVersion);
+    if (stored.wkVersion < ws.wkVersion) throw new OutdatedAnswer(KEY_ROLLBACK);
+    const { grantIsV2, selfGrant, ...key } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
+    const verified = await getVerifiedHead(api, session, ws);
+    if (verified) granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, verified.everMembers, OWN_GRANT_FORGED);
+    const unconfirmed = await confirmWorkspaceKey(ws.workspaceId, key, verified?.head ?? null, grantIsV2, selfGrant);
+    if (key.wkVersion < ws.wkVersion) throw new OutdatedAnswer(KEY_ROLLBACK);
+    adoptKey(ws, key);
+    ws.unconfirmedKey = unconfirmed;
+    return { verified, key };
+  });
+}
+var WRONG_KEY = "keys: unwrap failed";
+async function openFolder(head, folderId, workspaceId, key) {
+  if (folderId !== ROOT_FOLDER_ID && !await isUnderKey(head, workspaceId, key)) return null;
+  try {
+    return await folderIndexFromHead(head, folderId, workspaceId, key);
+  } catch (err) {
+    if (folderId === ROOT_FOLDER_ID && err instanceof Error && err.message === WRONG_KEY) return null;
+    throw err;
+  }
+}
+async function headToWriteOn(api, session, ws, folderId = ROOT_FOLDER_ID) {
+  let verified = await getVerifiedHead(api, session, ws);
+  if (!verified) return null;
+  assertKeyWritable(ws);
+  let key = { wk: ws.wk, wkVersion: ws.wkVersion };
+  let index = await openFolder(verified.head, folderId, ws.workspaceId, key);
+  if (!index) {
+    ({ verified, key } = await renewKey(api, session, ws, new Error(WRONG_KEY)));
+    assertKeyWritable(ws);
+    index = await folderIndexFromHead(verified?.head ?? null, folderId, ws.workspaceId, key);
+  }
+  return verified && { verified, key, index };
+}
+async function readFolder(api, session, ws, head, folderId) {
+  const key = { wk: ws.wk, wkVersion: ws.wkVersion };
+  const index = head ? await openFolder(head, folderId, ws.workspaceId, key) : { state: /* @__PURE__ */ new Map(), name: null };
+  if (index) return { head, key, index };
+  const renewed = await renewKey(api, session, ws, new Error(WRONG_KEY));
+  const newest = renewed.verified?.head ?? null;
+  return { head: newest, key: renewed.key, index: await folderIndexFromHead(newest, folderId, ws.workspaceId, renewed.key) };
 }
 var UNCONFIRMED_KEY_WRITE = "e2ee: this Space's key comes from a legacy grant that nothing signed confirms yet, so it cannot be used to write. Ask the member who shared it to share it again (or open it on a device that already holds a confirmed key)";
 function assertKeyWritable(ws) {
   if (ws.unconfirmedKey) throw new Error(UNCONFIRMED_KEY_WRITE);
 }
-async function folderIndexFromHead(verified, folderId, ws) {
-  if (!verified) return { state: /* @__PURE__ */ new Map(), name: null };
-  const ref = verified.head.folderIndexes.find((f) => f.folderId === folderId);
+async function folderIndexFromHead(head, folderId, workspaceId, key) {
+  const ref = head?.folderIndexes.find((f) => f.folderId === folderId);
   if (!ref) return { state: /* @__PURE__ */ new Map(), name: null };
   const plaintext = await decryptFolderIndex(
     fromB646(ref.ciphertext),
-    ws.wk,
+    key.wk,
     FMT2,
-    ws.workspaceId,
+    workspaceId,
     folderId,
     ref.indexVersion,
-    ws.wkVersion
+    key.wkVersion
   );
   return deserializeFolderIndex(plaintext);
 }
@@ -706,23 +836,25 @@ async function initialiseWorkspace(api, session, workspaceId, name) {
   return { wk, rootHashBytes };
 }
 async function openWorkspace(api, session, workspaceId, opts) {
-  const stored = await api.getWorkspaceGrant(workspaceId);
-  if (!stored) throw new Error("e2ee: openWorkspace: no stored key for this workspace");
-  const floor = opts?.highWater;
-  checkWkFloor(floor, stored.wkVersion);
-  const { wk, wkVersion, grantIsV2, selfGrant } = await deriveWkFromStoredGrant(session, workspaceId, stored);
-  const ws = {
-    workspaceId,
-    wk,
-    wkVersion,
-    selfFounded: opts?.selfFounded ?? false,
-    floor,
-    onAdvance: opts?.onAdvance
-  };
-  const verified = await getVerifiedHead(api, session, ws);
-  if (verified) granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, verified.everMembers, OWN_GRANT_FORGED);
-  await confirmWorkspaceKey(ws, verified, grantIsV2, selfGrant);
-  return ws;
+  return settled(async () => {
+    const stored = await api.getWorkspaceGrant(workspaceId);
+    if (!stored) throw new Error("e2ee: openWorkspace: no stored key for this workspace");
+    const floor = opts?.highWater;
+    checkWkFloor(floor, stored.wkVersion);
+    const { wk, wkVersion, grantIsV2, selfGrant } = await deriveWkFromStoredGrant(session, workspaceId, stored);
+    const ws = {
+      workspaceId,
+      wk,
+      wkVersion,
+      selfFounded: opts?.selfFounded ?? false,
+      floor,
+      onAdvance: opts?.onAdvance
+    };
+    const verified = await getVerifiedHead(api, session, ws);
+    if (verified) granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, verified.everMembers, OWN_GRANT_FORGED);
+    ws.unconfirmedKey = await confirmWorkspaceKey(workspaceId, ws, verified?.head ?? null, grantIsV2, selfGrant);
+    return ws;
+  });
 }
 async function deriveWkFromStoredGrant(session, workspaceId, stored) {
   const selfPubHex = toHex2(session.identity.ed25519.publicKey);
@@ -749,20 +881,22 @@ async function deriveWkFromStoredGrant(session, workspaceId, stored) {
 async function grantAccess(api, session, ws, granteeEmail) {
   const dir = await api.lookupUserPubkey(granteeEmail);
   if (!dir) throw new Error("e2ee: grantAccess: that user has no E2EE identity");
+  return inTurn(ws, WRITE_TURN_MS, () => sealAccessTo(api, session, ws, dir));
+}
+async function sealAccessTo(api, session, ws, dir) {
   const granterId = toHex2(session.identity.ed25519.publicKey);
-  const verified = await getVerifiedHead(api, session, ws);
-  if (!verified) throw new Error("e2ee: grantAccess: workspace has no head yet");
+  const current = await headToWriteOn(api, session, ws);
+  if (!current) throw new Error("e2ee: grantAccess: workspace has no head yet");
+  const { verified, key } = current;
   if (!verified.members.has(granterId)) {
     throw new Error("e2ee: grantAccess: this identity is not a member of the signed membership log");
   }
   const prev = verified.entries[verified.entries.length - 1];
-  assertKeyWritable(ws);
-  await confirmWorkspaceKey(ws, verified, true, false);
   const grant = await sealGrant({
-    wk: ws.wk,
+    wk: key.wk,
     fmt: FMT2,
     workspaceId: ws.workspaceId,
-    wkVersion: ws.wkVersion,
+    wkVersion: key.wkVersion,
     granteeId: dir.ed25519Pub,
     granteePubkey: fromHex2(dir.x25519Pub),
     granterId,
@@ -778,13 +912,16 @@ async function grantAccess(api, session, ws, granteeEmail) {
     actorSignKey: session.identity.ed25519.privateKey
   });
   const entryBlob = serializeSignedEntry(appended);
-  await api.grantMember(ws.workspaceId, dir.userId, ws.wkVersion, serializeGrant(grant), granterId, {
+  await api.grantMember(ws.workspaceId, dir.userId, key.wkVersion, serializeGrant(grant), granterId, {
     seq: prev.entry.seq + 1,
     entryBlob
   });
 }
-var MAX_ROTATION_ATTEMPTS = 10;
+var MAX_ROTATION_ATTEMPTS = 25;
 async function revokeAccess(api, session, ws, removed) {
+  return inTurn(ws, ROTATION_TURN_MS, () => rotateWithout(api, session, ws, removed));
+}
+async function rotateWithout(api, session, ws, removed) {
   const selfEd25519Pub = toHex2(session.identity.ed25519.publicKey);
   const callerRoster = await listMembers(api, ws);
   const callerMember = callerRoster.find((m) => m.ed25519Pub === selfEd25519Pub);
@@ -818,21 +955,9 @@ async function revokeAccess(api, session, ws, removed) {
     const payload = await computeRotation(api, session, ws, { remaining, removed });
     const res = await api.rotate({ workspaceId: ws.workspaceId, ...payload });
     if ("conflict" in res) {
-      const stored = await api.getWorkspaceGrant(ws.workspaceId);
-      if (!stored) {
-        throw new Error(
-          `e2ee: revokeAccess: lost this identity's own grant for workspace "${ws.workspaceId}" while retrying a rotation (a concurrent rotation may have removed the caller itself) -- re-open the workspace`
-        );
-      }
-      checkWkFloor(ws.floor, stored.wkVersion);
-      const { wk, wkVersion, grantIsV2, selfGrant: selfGrant2 } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
-      ws.wk = wk;
-      ws.wkVersion = wkVersion;
-      const reverified = await getVerifiedHead(api, session, ws);
-      if (reverified) {
-        granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, reverified.everMembers, OWN_GRANT_FORGED);
-      }
-      await confirmWorkspaceKey(ws, reverified, grantIsV2, selfGrant2);
+      await renewKey(api, session, ws, new Error(
+        `e2ee: revokeAccess: lost this identity's own grant for workspace "${ws.workspaceId}" while retrying a rotation (a concurrent rotation may have removed the caller itself) -- re-open the workspace`
+      ));
       continue;
     }
     const selfGrant = selfMember ? payload.grants.find((g) => g.memberUserId === selfMember.userId) : void 0;
@@ -852,9 +977,8 @@ async function revokeAccess(api, session, ws, removed) {
       granterSignPubkey: fromHex2(selfGrant.granterEd25519Pub),
       recipientPrivkey: session.identity.x25519.privateKey
     });
-    ws.wk = wk2;
-    ws.wkVersion = payload.newWkVersion;
     recordSeen(ws, res.version, fromHex2(payload.rootHash));
+    adoptKey(ws, { wk: wk2, wkVersion: payload.newWkVersion });
     return;
   }
 }
@@ -863,14 +987,14 @@ async function listMembers(api, ws) {
 }
 async function computeRotation(api, session, ws, args) {
   const wk2 = await generateWorkspaceKey();
-  const newWkVersion = ws.wkVersion + 1;
   const selfId = toHex2(session.identity.ed25519.publicKey);
-  const verified = await getVerifiedHead(api, session, ws);
-  if (!verified) {
+  const current = await headToWriteOn(api, session, ws);
+  if (!current) {
     throw new Error("e2ee: computeRotation: workspace has no head yet");
   }
-  assertKeyWritable(ws);
+  const { verified, key } = current;
   const { head } = verified;
+  const newWkVersion = key.wkVersion + 1;
   const logMembers = new Set(verified.members.values());
   if (!logMembers.has(args.removed.ed25519Pub)) {
     throw new Error("e2ee: computeRotation: removed member is not in the signed membership log");
@@ -889,16 +1013,7 @@ async function computeRotation(api, session, ws, args) {
   const newFolderCiphertexts = [];
   for (const ref of head.folderIndexes) {
     const folderId = ref.folderId;
-    const plaintext = await decryptFolderIndex(
-      fromB646(ref.ciphertext),
-      ws.wk,
-      FMT2,
-      ws.workspaceId,
-      folderId,
-      ref.indexVersion,
-      ws.wkVersion
-    );
-    const { state, name } = deserializeFolderIndex(plaintext);
+    const { state, name } = await folderIndexFromHead(head, folderId, ws.workspaceId, key);
     for (const entry of state.values()) {
       if (entry.kind !== "file") continue;
       const rawRecord = entry.meta.record;
@@ -908,15 +1023,15 @@ async function computeRotation(api, session, ws, args) {
       const record = JSON.parse(rawRecord);
       const manifest = await decryptFileManifest(
         fromB646(record.manifestCiphertext),
-        ws.wk,
+        key.wk,
         FMT2,
         ws.workspaceId,
         record.fileId,
         record.version,
         folderId,
-        ws.wkVersion
+        key.wkVersion
       );
-      const dek = await unwrapDek(fromB646(record.wrappedDek), ws.wk, FMT2, ws.workspaceId, ws.wkVersion);
+      const dek = await unwrapDek(fromB646(record.wrappedDek), key.wk, FMT2, ws.workspaceId, key.wkVersion);
       const newManifestCiphertext = await encryptFileManifest(
         manifest,
         wk2,
@@ -1019,19 +1134,19 @@ async function listFolder(api, session, ws, folderId) {
   return (await listFolderAt(api, session, ws, folderId)).state;
 }
 async function listFolderAt(api, session, ws, folderId) {
-  const verified = await getVerifiedHead(api, session, ws);
-  const { state, name } = await folderIndexFromHead(verified, folderId, ws);
-  return { state, headVersion: verified?.head.version ?? null, spaceName: name };
+  const { head, key, index } = await readFolder(api, session, ws, await getReadableHead(api, session, ws), folderId);
+  return { state: index.state, headVersion: head?.version ?? null, spaceName: index.name, key };
 }
 async function openHeadSnapshot(api, session, ws) {
-  const verified = await getVerifiedHead(api, session, ws);
-  const folders = /* @__PURE__ */ new Map();
+  const { head, key, index } = await readFolder(api, session, ws, await getReadableHead(api, session, ws), ROOT_FOLDER_ID);
+  const folders = /* @__PURE__ */ new Map([[ROOT_FOLDER_ID, Promise.resolve(index.state)]]);
   return {
-    headVersion: verified?.head.version ?? null,
+    headVersion: head?.version ?? null,
+    key,
     folder(folderId) {
       let p = folders.get(folderId);
       if (!p) {
-        p = folderIndexFromHead(verified, folderId, ws).then((f) => f.state);
+        p = folderIndexFromHead(head, folderId, ws.workspaceId, key).then((f) => f.state);
         folders.set(folderId, p);
         p.catch(() => folders.delete(folderId));
       }
@@ -1040,8 +1155,8 @@ async function openHeadSnapshot(api, session, ws) {
   };
 }
 async function readWorkspaceName(api, session, ws) {
-  const verified = await getVerifiedHead(api, session, ws);
-  return (await folderIndexFromHead(verified, ROOT_FOLDER_ID, ws)).name;
+  const newest = await getVerifiedHead(api, session, ws);
+  return (await readFolder(api, session, ws, newest?.head ?? null, ROOT_FOLDER_ID)).index.name;
 }
 async function renameWorkspace(api, session, ws, name) {
   await commitFolderOps(api, session, ws, ROOT_FOLDER_ID, [], void 0, { spaceName: name });
@@ -1092,24 +1207,34 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       `e2ee: commitFolderOps: a Space name lives in the root index, not folder "${folderId}"`
     );
   }
-  const renameTo = renaming ? opts.spaceName === null ? null : normaliseSpaceName(opts.spaceName) : null;
-  const startWkVersion = ws.wkVersion;
-  let firstHead = await getVerifiedHead(api, session, ws);
-  if (ws.unconfirmedKey) {
-    if (firstHead !== null || !ws.unconfirmedKey.selfGrant) throw new Error(UNCONFIRMED_KEY_WRITE);
+  const renameTo = renaming ? opts.spaceName === null ? null : normaliseSpaceName(opts.spaceName) : void 0;
+  const carriesFileCiphertext = squashed.some((op) => op.type === "put" && typeof op.entry.meta.record === "string") || (fileExtras?.fileManifests?.length ?? 0) > 0;
+  const sealedWith = fileExtras?.sealedWith ?? (carriesFileCiphertext ? ws.wk : void 0);
+  return inTurn(ws, WRITE_TURN_MS, () => commitSquashed(api, session, ws, folderId, squashed, { ...fileExtras, sealedWith }, renameTo));
+}
+async function commitSquashed(api, session, ws, folderId, squashed, fileExtras, renameTo) {
+  const { sealedWith } = fileExtras;
+  const refuseOutdatedSeal = (current2) => {
+    if (sealedWith && !sameKey(sealedWith, current2.wk)) throw new WorkspaceRekeyedError(current2.wkVersion);
+  };
+  let current = await headToWriteOn(api, session, ws, folderId);
+  if (!current && ws.unconfirmedKey) {
+    if (!ws.unconfirmedKey.selfGrant) throw new Error(UNCONFIRMED_KEY_WRITE);
     const { wk, rootHashBytes } = await initialiseWorkspace(api, session, ws.workspaceId, void 0);
     ws.wk = wk;
     ws.wkVersion = WK_VERSION;
     ws.unconfirmedKey = void 0;
     recordSeen(ws, 1, rootHashBytes);
-    const carriesFileCiphertext = squashed.some((op) => op.type === "put" && typeof op.entry.meta.record === "string") || (fileExtras?.fileManifests?.length ?? 0) > 0;
-    if (carriesFileCiphertext) throw new WorkspaceRekeyedError(ws.wkVersion);
-    firstHead = await getVerifiedHead(api, session, ws);
+    refuseOutdatedSeal(ws);
+    current = await headToWriteOn(api, session, ws, folderId);
   }
-  const { state: remoteAtStart, name: remoteName } = await folderIndexFromHead(firstHead, folderId, ws);
+  const firstHead = current?.verified ?? null;
+  let key = current?.key ?? { wk: ws.wk, wkVersion: ws.wkVersion };
+  refuseOutdatedSeal(key);
+  const { state: remoteAtStart, name: remoteName } = current?.index ?? { state: /* @__PURE__ */ new Map(), name: null };
   let inheritedName = remoteName;
-  const base = fileExtras?.base?.state ?? remoteAtStart;
-  const movedOn = fileExtras?.base !== void 0 && (firstHead?.head.version ?? null) !== fileExtras.base.headVersion;
+  const base = fileExtras.base?.state ?? remoteAtStart;
+  const movedOn = fileExtras.base !== void 0 && (firstHead?.head.version ?? null) !== fileExtras.base.headVersion;
   let merged;
   let conflicts;
   let currentRemote;
@@ -1133,15 +1258,15 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
     const prevRootHash = priorHead ? fromHex2(priorHead.head.rootHash) : GENESIS_PREV_ROOT_HASH;
     const priorOwnIndexVersion = priorFolderIndexes.find((f) => f.folderId === folderId)?.indexVersion ?? 0;
     const newIndexVersion = priorOwnIndexVersion + 1;
-    const plaintext = serializeFolderIndex(merged, renaming ? renameTo : inheritedName);
+    const plaintext = serializeFolderIndex(merged, renameTo === void 0 ? inheritedName : renameTo);
     const ciphertext = await encryptFolderIndex(
       plaintext,
-      ws.wk,
+      key.wk,
       FMT2,
       ws.workspaceId,
       folderId,
       newIndexVersion,
-      ws.wkVersion
+      key.wkVersion
     );
     const otherFolders = priorFolderIndexes.filter((f) => f.folderId !== folderId).map((f) => ({ folderId: f.folderId, ciphertext: fromB646(f.ciphertext) }));
     const folderMerkleRoot = await folderMerkleRootOf([...otherFolders, { folderId, ciphertext }]);
@@ -1164,15 +1289,16 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       currentRemote,
       merged,
       conflicts,
-      fileExtras?.chunkRefDeltas ?? []
+      fileExtras.chunkRefDeltas ?? []
     );
-    const result = await api.commit({
+    const newest = ws.lastSeen?.version ?? 0;
+    const result = newest > (currentVersion ?? 0) ? { conflict: { currentVersion: newest } } : await api.commit({
       workspaceId: ws.workspaceId,
       expectedPrev: currentVersion,
       signedRoot,
       rootHash,
       changedFolderIndexes: [{ folderId, indexVersion: newIndexVersion, ciphertext: toB646(ciphertext) }],
-      fileManifests: fileExtras?.fileManifests ?? [],
+      fileManifests: fileExtras.fileManifests ?? [],
       addedChunkRefs,
       removedChunkRefs
     });
@@ -1180,33 +1306,13 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
       recordSeen(ws, fields.manifestVersion, rootHashBytes);
       return;
     }
-    const stored = await api.getWorkspaceGrant(ws.workspaceId);
-    if (!stored) {
-      throw new Error(
-        `e2ee: commitFolderOps: lost this identity's own grant for workspace "${ws.workspaceId}" while retrying a commit (a concurrent rotation may have removed the caller itself) -- re-open the workspace`
-      );
-    }
-    checkWkFloor(ws.floor, stored.wkVersion);
-    const { wk, wkVersion, grantIsV2, selfGrant } = await deriveWkFromStoredGrant(session, ws.workspaceId, stored);
-    ws.wk = wk;
-    ws.wkVersion = wkVersion;
-    const reverified = await getVerifiedHead(api, session, ws);
-    if (reverified) {
-      granterIn(stored.granterEd25519Pub, session.identity.ed25519.publicKey, reverified.everMembers, OWN_GRANT_FORGED);
-    }
-    await confirmWorkspaceKey(ws, reverified, grantIsV2, selfGrant);
+    const renewed = await renewKey(api, session, ws, new Error(
+      `e2ee: commitFolderOps: lost this identity's own grant for workspace "${ws.workspaceId}" while retrying a commit (a concurrent rotation may have removed the caller itself) -- re-open the workspace`
+    ));
     assertKeyWritable(ws);
-    if (wkVersion !== startWkVersion) {
-      const hasFileRecord = squashed.some(
-        (op) => op.type === "put" && typeof op.entry.meta.record === "string"
-      );
-      const hasFileManifests = (fileExtras?.fileManifests?.length ?? 0) > 0;
-      if (hasFileRecord || hasFileManifests) {
-        throw new WorkspaceRekeyedError(wkVersion);
-      }
-    }
-    const retryHead = await getVerifiedHead(api, session, ws);
-    const { state: remoteState, name: retryName } = await folderIndexFromHead(retryHead, folderId, ws);
+    key = renewed.key;
+    refuseOutdatedSeal(key);
+    const { state: remoteState, name: retryName } = await folderIndexFromHead(renewed.verified?.head ?? null, folderId, ws.workspaceId, key);
     inheritedName = retryName;
     const { merged: remerged, conflicts: remergedConflicts } = rebase({
       base,
@@ -1217,7 +1323,7 @@ async function commitFolderOps(api, session, ws, folderId, localOps, fileExtras,
     merged = remerged;
     conflicts = remergedConflicts;
     currentRemote = remoteState;
-    priorHead = retryHead;
+    priorHead = renewed.verified;
   }
 }
 
@@ -1306,17 +1412,18 @@ async function uploadFileStreaming(deps, folderId, name, source) {
     }
   });
   for (let attempt = 1; ; attempt++) {
+    const { wk, wkVersion } = ws;
     const manifestCiphertext = await encryptFileManifest2(
       manifest,
-      ws.wk,
+      wk,
       FMT3,
       ws.workspaceId,
       fileId,
       manifest.version,
       folderId,
-      ws.wkVersion
+      wkVersion
     );
-    const wrappedDek = await wrapDek2(dek, ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+    const wrappedDek = await wrapDek2(dek, wk, FMT3, ws.workspaceId, wkVersion);
     const record = {
       manifestCiphertext: toB647(manifestCiphertext),
       wrappedDek: toB647(wrappedDek),
@@ -1335,7 +1442,8 @@ async function uploadFileStreaming(deps, folderId, name, source) {
     try {
       await commitFolderOps(api, session, ws, folderId, [{ type: "put", entry }], {
         fileManifests: [{ fileId, version: manifest.version, ciphertext: toB647(manifestCiphertext) }],
-        chunkRefDeltas: [{ entryId: fileId, added: uploadedChunkIds, removed: [] }]
+        chunkRefDeltas: [{ entryId: fileId, added: uploadedChunkIds, removed: [] }],
+        sealedWith: wk
       });
       return { fileId };
     } catch (err) {
@@ -1355,10 +1463,17 @@ async function uploadFile(deps, folderId, name, bytes) {
     read: async (offset, size) => bytes.subarray(offset, offset + size)
   });
 }
+async function readAgainUnderNewKey(deps, folderId, entry, before) {
+  const now = await listFolderAt(deps.api, deps.session, deps.ws, folderId);
+  const same = now.state.get(entry.id);
+  if (same && same.contentRef === entry.contentRef && same.name === entry.name) return now;
+  return { ...before, key: now.key };
+}
 async function updateFile(deps, folderId, fileId, bytes) {
   const { api, transport, session, ws } = deps;
-  const { state, headVersion: baseHeadVersion } = await listFolderAt(api, session, ws, folderId);
-  const entry = state.get(fileId);
+  let base = await listFolderAt(api, session, ws, folderId);
+  const { key } = base;
+  const entry = base.state.get(fileId);
   if (!entry || entry.kind !== "file") {
     throw new Error(`e2ee: updateFile: no such file "${fileId}" in folder "${folderId}"`);
   }
@@ -1366,15 +1481,15 @@ async function updateFile(deps, folderId, fileId, bytes) {
   const cryptoFileId = oldRecord.fileId;
   const oldManifest = await decryptFileManifest2(
     fromB647(oldRecord.manifestCiphertext),
-    ws.wk,
+    key.wk,
     FMT3,
     ws.workspaceId,
     cryptoFileId,
     oldRecord.version,
     folderId,
-    ws.wkVersion
+    key.wkVersion
   );
-  const dek = await unwrapDek2(fromB647(oldRecord.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+  const dek = await unwrapDek2(fromB647(oldRecord.wrappedDek), key.wk, FMT3, ws.workspaceId, key.wkVersion);
   const newVersion = oldManifest.version + 1;
   const { manifest, newChunks } = await computeDelta({
     dek,
@@ -1393,17 +1508,19 @@ async function updateFile(deps, folderId, fileId, bytes) {
   const newChunkIds = new Set(manifest.chunks.map((c) => toHex3(c.chunkId)));
   const removedChunkRefs = oldManifest.chunks.map((c) => toHex3(c.chunkId)).filter((id) => !newChunkIds.has(id));
   for (let attempt = 1; ; attempt++) {
+    if (ws.wk !== base.key.wk) base = await readAgainUnderNewKey(deps, folderId, entry, base);
+    const { wk, wkVersion } = ws;
     const manifestCiphertext = await encryptFileManifest2(
       manifest,
-      ws.wk,
+      wk,
       FMT3,
       ws.workspaceId,
       cryptoFileId,
       manifest.version,
       folderId,
-      ws.wkVersion
+      wkVersion
     );
-    const wrappedDek = await wrapDek2(dek, ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+    const wrappedDek = await wrapDek2(dek, wk, FMT3, ws.workspaceId, wkVersion);
     const record = {
       manifestCiphertext: toB647(manifestCiphertext),
       wrappedDek: toB647(wrappedDek),
@@ -1422,7 +1539,8 @@ async function updateFile(deps, folderId, fileId, bytes) {
         chunkRefDeltas: [
           { entryId: updatedEntry.id, added: newChunks.map((c) => toHex3(c.chunkId)), removed: removedChunkRefs }
         ],
-        base: { state, headVersion: baseHeadVersion }
+        base,
+        sealedWith: wk
       });
       return;
     } catch (err) {
@@ -1437,7 +1555,8 @@ async function updateFile(deps, folderId, fileId, bytes) {
 }
 async function downloadFileTo(deps, folderId, fileId, sink, opts) {
   const { api, transport, session, ws } = deps;
-  const state = opts?.snapshot ? await opts.snapshot.folder(folderId) : await listFolder(api, session, ws, folderId);
+  const listed = opts?.snapshot ? { state: await opts.snapshot.folder(folderId), key: opts.snapshot.key ?? ws } : await listFolderAt(api, session, ws, folderId);
+  const { state, key } = listed;
   const entry = state.get(fileId);
   if (!entry || entry.kind !== "file") {
     throw new Error(`e2ee: downloadFileTo: no such file "${fileId}" in folder "${folderId}"`);
@@ -1445,15 +1564,15 @@ async function downloadFileTo(deps, folderId, fileId, sink, opts) {
   const record = decodeFileRecord(entry);
   const manifest = await decryptFileManifest2(
     fromB647(record.manifestCiphertext),
-    ws.wk,
+    key.wk,
     FMT3,
     ws.workspaceId,
     record.fileId,
     record.version,
     folderId,
-    ws.wkVersion
+    key.wkVersion
   );
-  const dek = await unwrapDek2(fromB647(record.wrappedDek), ws.wk, FMT3, ws.workspaceId, ws.wkVersion);
+  const dek = await unwrapDek2(fromB647(record.wrappedDek), key.wk, FMT3, ws.workspaceId, key.wkVersion);
   await decryptFileStreaming({
     dek,
     fmt: FMT3,
@@ -1477,29 +1596,32 @@ async function downloadFile(deps, folderId, fileId, opts) {
 }
 async function deleteEntry(deps, folderId, entryId) {
   const { api, session, ws } = deps;
-  const { state, headVersion: baseHeadVersion } = await listFolderAt(api, session, ws, folderId);
-  const entry = state.get(entryId);
+  let base = await listFolderAt(api, session, ws, folderId);
+  const { key } = base;
+  const entry = base.state.get(entryId);
   if (!entry) throw new Error(`e2ee: deleteEntry: no such entry "${entryId}" in folder "${folderId}"`);
   let removed = [];
   if (entry.kind === "file") {
     const record = decodeFileRecord(entry);
     const manifest = await decryptFileManifest2(
       fromB647(record.manifestCiphertext),
-      ws.wk,
+      key.wk,
       FMT3,
       ws.workspaceId,
       record.fileId,
       record.version,
       folderId,
-      ws.wkVersion
+      key.wkVersion
     );
     removed = manifest.chunks.map((c) => toHex3(c.chunkId));
   }
   for (let attempt = 1; ; attempt++) {
+    if (ws.wk !== base.key.wk) base = await readAgainUnderNewKey(deps, folderId, entry, base);
     try {
       await commitFolderOps(api, session, ws, folderId, [{ type: "del", id: entryId }], {
         chunkRefDeltas: removed.length > 0 ? [{ entryId, added: [], removed }] : [],
-        base: { state, headVersion: baseHeadVersion }
+        base,
+        sealedWith: base.key.wk
       });
       return;
     } catch (err) {

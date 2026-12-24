@@ -1,9 +1,10 @@
 import { constants, createReadStream, readFileSync } from "fs";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { lstat, open, stat, readFile, rename as fsRename, unlink as fsUnlink } from "fs/promises";
 import { basename, extname } from "path";
 import { Transform, type Readable } from "stream";
 import { longPath } from "./paths";
+import { downloadTempPath } from "./long-names";
 import { SourceMovedError, sourceReadStream, sourceStat } from "./source-pin";
 import { md5FromEtag } from "./etag";
 import { UnsafeSyncPathError } from "./filesystem-safety";
@@ -15,16 +16,23 @@ import { DEVICE_ID_HEADER, currentDeviceId, ensureDeviceId } from "./device-id";
 import {
   buildChunksCommitBody,
   buildCommitEntry,
+  buildOneShotPath,
   buildUploadInitBody,
   collectEntryVersionConflicts,
   sourceMtimeHeaders,
   sourceMtimeSeconds,
   versionConflictFrom,
+  type UploadInitInput,
 } from "./upload-metadata";
+import { IDEMPOTENCY_HEADER, ONE_SHOT_MARKER_HEADER, ONE_SHOT_MAX_BYTES, sendOneShot, type OneShotAnswer } from "./one-shot-upload";
+import { hashFileDigests } from "./hash";
+import { Semaphore, runPool } from "./pool";
+import { PARTS_PER_FILE, STEADY_AFTER_PARTS } from "./transfer-concurrency";
 import type { RemoteFileInfo, RemoteFolderInfo } from "./types";
 import { createProxyCache, type ProxyCache } from "./proxy-cache";
 import { parseFolderFingerprint, type FolderFingerprint } from "./folder-fingerprint";
-import { noteWithheldFolders } from "./deletion-guard";
+import { noteWithheldFolders, withheldFolders } from "./deletion-guard";
+import { isOfflineError } from "./network-errors";
 import http from "http";
 import https from "https";
 import { HttpProxyAgent } from "http-proxy-agent";
@@ -243,6 +251,12 @@ export class MaintenanceError extends Error {
   }
 }
 
+/** A MaintenanceError for the body of a 503 that says "surface_disabled", else null. */
+function maintenanceFrom(body: any): MaintenanceError | null {
+  if (body?.code !== "surface_disabled") return null;
+  return new MaintenanceError(String(body.surface ?? "desktop"), typeof body.message === "string" ? body.message : null);
+}
+
 /**
  * A 4xx the server answered ON PURPOSE to a delete, move or rename. It carries
  * the status because the engine has to tell a 403 apart from everything else:
@@ -297,6 +311,16 @@ function serverFileVersion(file: any): { version?: number; updatedAt?: number } 
   };
 }
 
+interface Digests { md5: string; sha256: string }
+
+/** What the PUT of a whole file came back with (streamUpload). */
+interface UploadAnswer {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: any;
+  digests: Digests | null;
+}
+
 /** Rate limit budget tracked from server response headers. */
 export interface RateBudget {
   remaining: number;
@@ -341,6 +365,12 @@ export class RemoteClient {
   /** Aggregate up/down bandwidth caps (bytes/sec). 0 = unlimited. */
   private uploadBucket = new TokenBucket(0);
   private downloadBucket = new TokenBucket(0);
+
+  /** One permit per part of a large file on the line, over all files. */
+  private partSlots = new Semaphore(PARTS_PER_FILE);
+  /** How many permits there are, read before every part. The engine sets it
+   *  from the user's setting and the resource budget. */
+  partLimit: () => number = () => PARTS_PER_FILE;
 
   private apiBase: string;
   /** Host services (auth cookie, proxy, dev flag) - see env-provider.ts. */
@@ -662,10 +692,8 @@ export class RemoteClient {
 
         // A platform switch, not a generic outage - never worth retrying.
         if (res.status === 503) {
-          const body = await res.json().catch(() => null);
-          if (body && body.code === "surface_disabled") {
-            throw new MaintenanceError(String(body.surface ?? "desktop"), typeof body.message === "string" ? body.message : null);
-          }
+          const paused = maintenanceFrom(await res.json().catch(() => null));
+          if (paused) throw paused;
         }
 
         // Don't retry on client errors (4xx) - they won't change
@@ -714,7 +742,7 @@ export class RemoteClient {
     beforeReplace?: () => Promise<void>,
   ): Promise<number> {
     localPath = longPath(localPath);
-    const tmpPath = `${localPath}.dosya-sync-tmp`;
+    const tmpPath = await downloadTempPath(localPath);
     const metaPath = `${tmpPath}.meta`;
     const apiHostname = new URL(this.apiBase).hostname;
     let lastErr: Error | null = null;
@@ -944,6 +972,10 @@ export class RemoteClient {
             const contentLength = typeof clHeader === "string" ? parseInt(clHeader, 10) : NaN;
 
             void (async () => {
+              // The line can drop while the files below are opened. Without a
+              // listener Node says nothing about it, and the download would
+              // wait for ever for the rest; `res.errored` is looked at below.
+              res.on("error", () => {});
               await assertSafe();
               // Persist the resume validator before streaming any bytes.
               const etag = typeof res.headers.etag === "string" ? res.headers.etag : undefined;
@@ -1066,6 +1098,7 @@ export class RemoteClient {
               });
               ws.on("error", (err) => { failed = true; res.destroy(); tmpHandle.close().catch(() => {}); reject(err); });
               res.on("error", (err) => { ws.destroy(err); });
+              if (res.errored) ws.destroy(res.errored);
             })().catch((err) => { res.destroy(); reject(err); });
           });
 
@@ -1083,7 +1116,9 @@ export class RemoteClient {
 
   // ── Streaming upload ──────────────────────────────────────────────
   //
-  // Init step uses JSON fetch. PUT step streams from disk to prevent OOM.
+  // Up to 8 MB: one request that carries the file (one-shot-upload.ts). Above:
+  // init as a JSON call, then one PUT up to 50 MB and parts beyond. Every door
+  // streams from disk to prevent OOM.
 
   /** Threshold above which we use resumable multipart instead of single PUT. */
   private static readonly MULTIPART_THRESHOLD = 50 * 1024 * 1024; // 50 MB
@@ -1115,11 +1150,24 @@ export class RemoteClient {
     const mimeType = MIME_MAP[ext] || "application/octet-stream";
     // Contract 2: the file's own mtime rides on the byte-carrying request.
     const mtimeHeaders = sourceMtimeHeaders(fileStat.mtimeMs);
-
-    const initBody = buildUploadInitBody({
+    const target: UploadInitInput = {
       workspaceId, fileName, fileSize: fileStat.size, mimeType, folderId, region,
       fileId, expectedVersion: opts.expectedVersion,
-    });
+    };
+    // A repeat counts its bytes from the start again: what is shown waits for
+    // it. It is still told every time: moving bytes keep the stall watchdog quiet.
+    let shown = 0;
+    const report = (bytes: number): void => {
+      shown = Math.max(shown, bytes);
+      onProgress?.(shown);
+    };
+
+    if (fileStat.size <= ONE_SHOT_MAX_BYTES) {
+      const sent = await this.sendInOneRequest(localPath, fileStat.size, target, mtimeHeaders, report);
+      if (sent) return { name: fileName, ...(await this.checkCommitted(localPath, fileStat, sent.file.id, sent.file, sent.digests)) };
+    }
+
+    const initBody = buildUploadInitBody(target);
 
     const initRes = await this.fetch("/api/upload/init", {
       method: "POST",
@@ -1152,68 +1200,81 @@ export class RemoteClient {
         );
       }
 
-      // Check which parts are already uploaded (for resume after crash)
-      let uploadedParts = new Set<number>();
-      let bytesAlreadyDone = 0;
-      try {
-        const statusRes = await this.fetch(`/api/upload/${sessionId}/status`);
-        if (statusRes.status === 200) {
-          const statusData = await statusRes.json();
-          if (Array.isArray(statusData.uploaded_parts)) {
-            uploadedParts = new Set(statusData.uploaded_parts as number[]);
-            bytesAlreadyDone = (statusData.bytes_uploaded as number) || 0;
-          }
+      // The most each part has sent. A part that is sent again counts once,
+      // and the sum never runs backwards.
+      const sentOf = new Map<number, number>();
+      let transferred = 0;
+      const partProgress = (partNum: number, bytes: number): void => {
+        const before = sentOf.get(partNum) ?? 0;
+        if (bytes > before) {
+          sentOf.set(partNum, bytes);
+          transferred += bytes - before;
         }
-      } catch {
-        // Status check failed - upload all parts from scratch
-      }
-
-      let transferred = bytesAlreadyDone;
-      onProgress?.(transferred);
+        report(transferred);
+      };
 
       // Upload each part by streaming from disk - no buffering the entire
       // part in memory. For a 1.5GB file with 10MB parts, the old approach
       // buffered each part as a Buffer (~10MB), passed it through fetch()
       // which copied it again (~20MB), and GC didn't always free the previous
       // part before the next one allocated. Result: 1.9GB RAM for a 1.5GB file.
-      for (let partNum = 1; partNum <= totalParts; partNum++) {
-        if (uploadedParts.has(partNum)) continue;
-
+      //
+      // Each part has its own retries. Once one has failed for good, no other
+      // is started or sent again: `lost` is what the upload then ends with.
+      let lost: Error | null = null;
+      // After a failed try, what starts next goes one part at a time, until the
+      // line has proved steady (STEADY_AFTER_PARTS). The parts that are running
+      // keep their old lanes, so nothing waits for them.
+      let lanes = new Semaphore(PARTS_PER_FILE);
+      let inARow = STEADY_AFTER_PARTS; // parts that arrived since a try failed
+      const sendPart = async (partNum: number): Promise<void> => {
         const start = (partNum - 1) * partSize;
-        const end = Math.min(start + partSize, fileStat.size);
-        const chunkSize = end - start;
-
-        let lastErr: Error | null = null;
-        for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+        const length = Math.min(partSize, fileStat.size - start);
+        for (let attempt = 0; ; attempt++) {
+          const lane = lanes;
+          await lane.acquire();
           try {
-            const cookie = await this.getSessionCookie();
-            if (!cookie) throw new Error("SESSION_EXPIRED");
-
-            const partResult = await this.streamPartUpload(
-              `/api/upload/${sessionId}/part/${partNum}`,
-              localPath,
-              start,
-              chunkSize,
-              cookie,
-            );
-
-            if (!partResult.ok) throw new Error(partResult.error || `Part ${partNum} failed`);
-            lastErr = null;
-            break;
+            if (lost) throw lost;
+            // The pause is taken on the lane, also by the part that comes next.
+            // So while the line is down, the parts use up their tries one after
+            // the other and not all at once.
+            if (attempt > 0 || inARow === 0) await sleep(RETRY_DELAYS[Math.max(attempt - 1, 0)] * (0.5 + Math.random()));
+            await this.inPartSlot(async () => {
+              if (lost) throw lost; // while this one waited for its turn
+              const cookie = await this.getSessionCookie();
+              if (!cookie) throw new Error("SESSION_EXPIRED");
+              const partResult = await this.streamPartUpload(
+                `/api/upload/${sessionId}/part/${partNum}`,
+                localPath,
+                start,
+                length,
+                cookie,
+                (bytes) => partProgress(partNum, bytes),
+              );
+              if (!partResult.ok) throw new Error(partResult.error || `Part ${partNum} failed`);
+            });
+            partProgress(partNum, length);
+            if (++inARow >= STEADY_AFTER_PARTS) lanes.updateMax(PARTS_PER_FILE);
+            return;
           } catch (err: any) {
-            lastErr = err;
-            if (err instanceof RateLimitError) throw err;
-            if (NON_RETRYABLE.has(err.message)) throw err;
-            if (attempt < RETRY_DELAYS.length) {
-              await sleep(RETRY_DELAYS[attempt] * (0.5 + Math.random()));
-            }
+            if (err instanceof RateLimitError || NON_RETRYABLE.has(err.message) || attempt >= RETRY_DELAYS.length) lost ??= err as Error;
+            if (lost) throw lost;
+            inARow = 0;
+            if (lanes.limit > 1) lanes = new Semaphore(1);
+          } finally {
+            lane.release();
           }
         }
-        if (lastErr) throw lastErr;
+      };
 
-        transferred += chunkSize;
-        onProgress?.(transferred);
-      }
+      const waiting = Array.from({ length: totalParts }, (_, i) => i + 1);
+      // A server that does not say `parallel_parts` opens the stored upload
+      // with the first part that reaches it. Two at once would each open one,
+      // so part 1 goes alone and the rest follow together.
+      if (initData.resumable.parallel_parts !== true) await sendPart(waiting.shift()!);
+      // Under a bandwidth limit more streams only share the same bytes, and a
+      // line that drops costs every part it carried: one part at a time then.
+      await runPool(waiting, () => (this.uploadBucket.unlimited ? PARTS_PER_FILE : 1), sendPart);
 
       // Integrity guard: parts were streamed from disk against a size/mtime
       // captured before the upload began. If the file changed underneath us the
@@ -1252,12 +1313,12 @@ export class RemoteClient {
       throw completeErr ?? new Error("Upload complete failed after retries");
     }
 
-    // ── Small files: single PUT stream (fast, no multipart overhead) ──
+    // ── Up to 50 MB: single PUT stream (no multipart overhead) ──
     // Per-attempt retry (matching the multipart part loop) with a FRESH read
     // stream each attempt (streamUpload opens its own), so a transient network
     // failure on the single PUT is retried instead of surfacing immediately.
     let putData: any = null;
-    let putDigests: { md5: string; sha256: string } | null = null;
+    let putDigests: Digests | null = null;
     let putErr: Error | null = null;
     for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
       try {
@@ -1269,7 +1330,7 @@ export class RemoteClient {
           localPath,
           fileStat.size,
           sessionCookie,
-          onProgress,
+          report,
           undefined,
           mtimeHeaders,
         );
@@ -1290,36 +1351,107 @@ export class RemoteClient {
     }
     if (putErr || !putData) throw putErr ?? new Error("Upload failed after retries");
 
-    // This PUT IS the commit, so nothing can be checked before it lands; the
-    // checks below run first thing after, and a failure is an
-    // UploadNotCleanError carrying what the server now holds, so the caller
-    // re-uploads against that version at once.
-    const committed = {
-      fileId: putData.file?.id ?? sessionId,
-      ...serverFileVersion(putData.file),
+    return {
+      name: fileName,
+      ...(await this.checkCommitted(localPath, fileStat, putData.file?.id ?? sessionId, putData.file, putDigests)),
     };
+  }
+
+  /**
+   * The checks after a PUT that WAS the commit. Nothing can be checked before
+   * the bytes land, so this runs first thing after, and a failure is an
+   * UploadNotCleanError carrying what the server now holds, so the caller
+   * re-uploads against that version at once.
+   */
+  private async checkCommitted(
+    localPath: string,
+    sent: { size: number; mtimeMs: number },
+    fileId: string,
+    file: any,
+    digests: Digests | null,
+  ): Promise<{ fileId: string; version?: number; updatedAt?: number; md5?: string; sourceStat: { size: number; mtimeMs: number } }> {
+    const committed = { fileId, ...serverFileVersion(file) };
     // Integrity: the server hashes what it stored (SHA-256, and R2's ETag is
     // the MD5 of a single-part object). Both are compared with the digests
-    // taken off the stream as it was sent, when the server reports them.
-    const serverSha = typeof putData.file?.content_hash === "string" ? putData.file.content_hash.toLowerCase() : null;
-    const serverMd5 = md5FromEtag(putData.file?.etag);
-    if (putDigests && ((serverSha && serverSha !== putDigests.sha256) || (serverMd5 && serverMd5 !== putDigests.md5))) {
+    // taken off the stream as it was sent, when the server reports them. A
+    // repeat is answered with what its first try stored, so this is also what
+    // finds a file that changed between the two.
+    const serverSha = typeof file?.content_hash === "string" ? file.content_hash.toLowerCase() : null;
+    const serverMd5 = md5FromEtag(file?.etag);
+    if (digests && ((serverSha && serverSha !== digests.sha256) || (serverMd5 && serverMd5 !== digests.md5))) {
       throw new UploadNotCleanError("The server stored different bytes than were sent - sending again", committed);
     }
     // Torn read: if the file changed while it streamed, the body under the
     // initial Content-Length may mix two versions.
     try {
-      await this.assertUnchanged(localPath, fileStat.size, fileStat.mtimeMs);
+      await this.assertUnchanged(localPath, sent.size, sent.mtimeMs);
+      if (!digests) throw new Error("File changed during upload - restarting");
     } catch (err: any) {
       throw new UploadNotCleanError(err?.message ?? "File changed during upload", committed);
     }
+    return { ...committed, md5: digests?.md5, sourceStat: { size: sent.size, mtimeMs: sent.mtimeMs } };
+  }
 
-    return {
-      ...committed,
-      name: fileName,
-      md5: putDigests?.md5,
-      sourceStat: { size: fileStat.size, mtimeMs: fileStat.mtimeMs },
-    };
+  /**
+   * A small file in one request (the rules are in one-shot-upload.ts). Null:
+   * this server wants init first, and the caller goes that way. Every other
+   * answer means here what it means from init.
+   */
+  private async sendInOneRequest(
+    localPath: string,
+    size: number,
+    target: UploadInitInput,
+    mtimeHeaders: Record<string, string>,
+    onProgress: (bytes: number) => void,
+  ): Promise<{ file: any; digests: Digests | null } | null> {
+    // fetch() does both before every JSON call, but none comes before this one.
+    await this.waitForBudget();
+    await ensureDeviceId(syncDir());
+
+    const path = buildOneShotPath(target);
+    const sent = await sendOneShot<OneShotAnswer & { digests: Digests | null }>({
+      send: async (key) => {
+        const cookie = await this.getSessionCookie();
+        if (!cookie) throw new Error("SESSION_EXPIRED");
+        const { status, headers, body, digests } = await this.streamUpload(path, localPath, size, cookie, onProgress, undefined, {
+          ...mtimeHeaders,
+          [IDEMPOTENCY_HEADER]: key,
+          ...(this.d1Bookmark ? { "X-D1-Bookmark": this.d1Bookmark } : {}),
+        });
+        const bookmark = headers["x-d1-bookmark"];
+        if (typeof bookmark === "string") this.d1Bookmark = bookmark;
+        if (status === 401) throw new Error("SESSION_EXPIRED");
+        const paused = status === 503 ? maintenanceFrom(body) : null;
+        if (paused) throw paused;
+        const marker = headers[ONE_SHOT_MARKER_HEADER.toLowerCase()] as string | undefined;
+        return { status, data: body, marker, retryAfter: headers["retry-after"], digests };
+      },
+      newKey: randomUUID,
+      wait: (failures) => (failures <= RETRY_DELAYS.length ? RETRY_DELAYS[failures - 1] * (0.5 + Math.random()) : null),
+      sleep,
+      isFinal: (err) => err instanceof RateLimitError || err instanceof MaintenanceError || NON_RETRYABLE.has((err as Error).message),
+    });
+    if (!sent) return null;
+
+    const { status, data, digests } = sent.answer;
+    if (sent.stored) return { file: data.file, digests };
+    const conflict = versionConflictFrom(status, data);
+    if (!conflict) throw new Error(data?.error || "Upload failed");
+    // After a try that got no answer, the newer version can be our own. When
+    // it holds exactly these bytes the file is up: raising the conflict would
+    // only leave a second copy of it in the folder.
+    const own = sent.unsure && target.fileId ? await this.serverCopyOf(target.fileId, localPath, size) : null;
+    if (!own) throw conflict;
+    return own;
+  }
+
+  /** The server's record of a file when it holds exactly the bytes at `localPath`, else null. */
+  private async serverCopyOf(fileId: string, localPath: string, size: number): Promise<{ file: any; digests: Digests } | null> {
+    const held = await this.getFileIntegrity(fileId);
+    if (!held?.contentHash || held.sizeBytes !== size) return null;
+    const digests = await hashFileDigests(localPath);
+    if (digests.sha256 !== held.contentHash) return null;
+    return { file: { id: fileId, version: held.version, updated_at: held.updatedAt }, digests };
   }
 
   /**
@@ -1337,6 +1469,17 @@ export class RemoteClient {
     }
   }
 
+  /** Run `fn`, which puts one part on the line, when partLimit has room for it. */
+  private async inPartSlot(fn: () => Promise<void>): Promise<void> {
+    this.partSlots.updateMax(this.partLimit());
+    await this.partSlots.acquire();
+    try {
+      await fn();
+    } finally {
+      this.partSlots.release();
+    }
+  }
+
   /**
    * Stream a file part directly from disk to the server via HTTP PUT.
    * No buffering - bytes flow: disk → stream → TCP socket.
@@ -1348,6 +1491,7 @@ export class RemoteClient {
     start: number,
     length: number,
     cookie: string,
+    onProgress: (bytes: number) => void,
   ): Promise<{ ok: boolean; error?: string }> {
     return new Promise((resolve, reject) => {
       const fullUrl = `${this.apiBase}${path}`;
@@ -1375,9 +1519,13 @@ export class RemoteClient {
         agent,
       }, (res) => {
         this.updateBudget(res.headers as Record<string, string | string[] | undefined>);
+        // Refused before all of it was sent: the rest stays here. The next part
+        // takes this one's place on the line as soon as the promise settles.
+        const letGo = (): void => { if (read < length) { stream.destroy(); req.destroy(); } };
 
-        if (res.statusCode === 401) { res.resume(); reject(new Error("SESSION_EXPIRED")); return; }
+        if (res.statusCode === 401) { letGo(); res.resume(); reject(new Error("SESSION_EXPIRED")); return; }
         if (res.statusCode === 429) {
+          letGo();
           res.resume();
           reject(new RateLimitError(this.parseRetryAfter(res.headers as Record<string, string | string[] | undefined>)));
           return;
@@ -1386,6 +1534,7 @@ export class RemoteClient {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
+          letGo();
           const body = Buffer.concat(chunks).toString("utf-8");
           try { resolve(JSON.parse(body)); }
           catch { resolve({ ok: false, error: "Invalid JSON response" }); }
@@ -1394,12 +1543,16 @@ export class RemoteClient {
       });
 
       req.on("timeout", () => { req.destroy(); reject(new Error("Upload timed out")); });
-      req.on("error", reject);
+      // The file is let go too, or it would stay open.
+      req.on("error", (err) => { stream.destroy(); reject(err); });
 
       // Stream the byte range directly from disk - no intermediate Buffer
       const stream = sourceReadStream(filePath, { start, end: start + length - 1 });
       let read = 0;
-      stream.on("data", (c: string | Buffer) => { read += typeof c === "string" ? Buffer.byteLength(c) : c.length; });
+      stream.on("data", (c: string | Buffer) => {
+        read += typeof c === "string" ? Buffer.byteLength(c) : c.length;
+        onProgress(read);
+      });
       stream.on("error", (err) => { req.destroy(); reject(err); });
       // Short-read guard: if the file shrank mid-upload the range yields fewer
       // bytes than the advertised Content-Length, which would otherwise hang the
@@ -1425,6 +1578,18 @@ export class RemoteClient {
    */
   static readonly BATCH_FILE_MAX = 5 * 1024 * 1024; // 5 MB
 
+  /**
+   * PUT a whole file, streamed from disk. Resolves with the server's answer
+   * whatever it is (a 429 alone is an error here: its wait belongs to the
+   * engine) and rejects when none arrived.
+   *
+   * An answer can come before the last byte was sent. A refusal needs no body,
+   * and neither does a repeat of an upload the server already has. No more is
+   * sent then, but after a success the file is still read to its end: the
+   * digests have to be of all of it, because a file that changed between two
+   * tries shows in them alone. They are null when the file could not be read
+   * to its end or did not have `fileSize` bytes any more.
+   */
   private streamUpload(
     path: string,
     filePath: string,
@@ -1433,7 +1598,7 @@ export class RemoteClient {
     onProgress?: (bytes: number) => void,
     signal?: AbortSignal,
     extraHeaders: Record<string, string> = {},
-  ): Promise<{ body: any; digests: { md5: string; sha256: string } }> {
+  ): Promise<UploadAnswer> {
     // Digests of exactly the bytes put on the wire, so the server's own
     // measurement can be checked without reading the file a second time.
     const md5 = createHash("md5");
@@ -1445,6 +1610,13 @@ export class RemoteClient {
 
       // Route through the resolved system/corporate proxy when present.
       resolveAgent(fullUrl, this.env, this.proxyCache).then((agent) => {
+      if (signal?.aborted) { reject(new Error("Upload cancelled")); return; }
+      let answer: Omit<UploadAnswer, "digests"> | null = null;
+      let digests: Digests | null | undefined; // undefined while the file is still being read
+      const settle = () => { if (answer && digests !== undefined) resolve({ ...answer, digests }); };
+      // What happens to the line after a complete answer changes nothing.
+      const lineLost = (err: Error) => { if (!answer) { stream.destroy(); reject(err); } };
+
       const req = lib.request(fullUrl, {
         method: "PUT",
         headers: {
@@ -1454,9 +1626,9 @@ export class RemoteClient {
           "X-Dosya-Sync": "1",
           "X-Dosya-Client": "desktop",
           ...extraHeaders,
-          // Already resolved by the time any byte upload runs (every transfer
-          // is preceded by a manifest call through fetchOnce, which awaits it),
-          // and omitted rather than awaited here because these headers are
+          // Already resolved by the time any byte upload runs (a JSON call
+          // through fetchOnce or sendInOneRequest awaited it first), and
+          // omitted rather than awaited here because these headers are
           // built inside a Promise executor. Costs nothing if it is ever
           // missing: only /api/sync/commit reads the device id.
           ...(currentDeviceId() ? { [DEVICE_ID_HEADER]: currentDeviceId()! } : {}),
@@ -1471,6 +1643,7 @@ export class RemoteClient {
           const retryAfterMs = this.parseRetryAfter(
             res.headers as Record<string, string | string[] | undefined>,
           );
+          if (digests === undefined) { stream.destroy(); req.destroy(); } // the rest stays here
           res.resume();
           reject(new RateLimitError(retryAfterMs));
           return;
@@ -1479,20 +1652,28 @@ export class RemoteClient {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
-          const body = Buffer.concat(chunks).toString("utf-8");
-          const digests = { md5: md5.digest("hex"), sha256: sha256.digest("hex") };
-          try { resolve({ body: JSON.parse(body), digests }); }
-          catch { resolve({ body: { error: "Invalid JSON response" }, digests }); }
+          const status = res.statusCode ?? 0;
+          let body: any;
+          try { body = JSON.parse(Buffer.concat(chunks).toString("utf-8")); }
+          catch { body = { error: "Invalid JSON response" }; }
+          answer = { status, headers: res.headers, body };
+          if (digests === undefined) {
+            // Answered before the whole file was sent: the rest stays here.
+            stream.unpipe();
+            req.destroy();
+            if (status >= 200 && status < 300) stream.resume(); // read on for the digests alone
+            else { stream.destroy(); digests = null; }
+          }
+          settle();
         });
-        res.on("error", reject);
+        res.on("error", lineLost);
       });
 
-      req.on("timeout", () => { req.destroy(); reject(new Error("Upload timed out")); });
-      req.on("error", reject);
+      req.on("timeout", () => { req.destroy(); lineLost(new Error("Upload timed out")); });
+      req.on("error", lineLost);
 
       // Abort support: cancel in-flight upload when signal fires (e.g. user paused)
       if (signal) {
-        if (signal.aborted) { req.destroy(); reject(new Error("Upload cancelled")); return; }
         signal.addEventListener("abort", () => {
           stream?.destroy();
           req.destroy();
@@ -1511,18 +1692,23 @@ export class RemoteClient {
       });
 
       stream.on("error", (err) => {
+        digests = null;
         req.destroy();
-        reject(err);
+        if (answer) settle();
+        else reject(err);
       });
 
       // Short-read guard: if the file shrank between the init stat and now, the
       // body is shorter than the advertised Content-Length and the request would
       // hang to timeout. Fail fast so the caller's retry/integrity path kicks in.
       stream.on("end", () => {
-        if (transferred !== fileSize) {
+        const whole = transferred === fileSize;
+        digests = whole ? { md5: md5.digest("hex"), sha256: sha256.digest("hex") } : null;
+        if (!whole && !answer) {
           req.destroy();
           reject(new Error(`Short read: expected ${fileSize} bytes, read ${transferred}`));
         }
+        settle();
       });
 
       this.throttle(stream, this.uploadBucket).pipe(req);
@@ -1578,9 +1764,10 @@ export class RemoteClient {
     /**
      * `folderDelta: false` asks a delta poll for the FULL folder list (no
      * `folders_delta=1`): what a caller does when a folder delta's
-     * fingerprint does not match its merged folder set.
+     * fingerprint does not match its merged folder set. `hashes: true` asks
+     * for each file's SHA-256 (`content_hash`); an older server ignores it.
      */
-    opts?: { folderDelta?: boolean },
+    opts?: { folderDelta?: boolean; hashes?: boolean },
   ): Promise<{
     files: RemoteFileInfo[];
     folders: RemoteFolderInfo[];
@@ -1618,6 +1805,8 @@ export class RemoteClient {
      * delta). Only then may a caller replace its folder set with it.
      */
     foldersComplete?: boolean;
+    /** The topmost locked folders this very answer left out. */
+    withheld?: ReadonlySet<string>;
   } | null> {
     let sinkError: unknown = null;
     try {
@@ -1629,6 +1818,7 @@ export class RemoteClient {
       let foldersDelta = false;
       let foldersFingerprint: FolderFingerprint | null = null;
       let foldersComplete = false;
+      let withheld: ReadonlySet<string> = new Set();
       const deletedFolderSet = new Set<string>();
       let cursor: string | null = null;
       let page = 0;
@@ -1643,6 +1833,7 @@ export class RemoteClient {
           // Ask for changed folders only; an older server ignores it.
           if (opts?.folderDelta !== false) params.set("folders_delta", "1");
         }
+        if (opts?.hashes) params.set("hashes", "1");
 
         const res = await this.fetch(`/api/sync/snapshot?${params}`);
         if (res.status === 401) throw new Error("SESSION_EXPIRED");
@@ -1656,6 +1847,7 @@ export class RemoteClient {
         // such. First page only; absent means none (or an older server).
         if (page === 0) {
           noteWithheldFolders(workspaceId, rootFolderId, Array.isArray(data.withheld_folder_ids) ? data.withheld_folder_ids : null);
+          withheld = withheldFolders(workspaceId, rootFolderId);
         }
 
         // Folders only come in the first page, except a folders delta, whose
@@ -1756,13 +1948,16 @@ export class RemoteClient {
         }
       }
 
-      return { files, folders, deleted: { files: deletedFiles, folders: deletedFolders }, truncated,
+      return { files, folders, deleted: { files: deletedFiles, folders: deletedFolders }, truncated, withheld,
         ...(foldersDelta ? { foldersDelta, foldersFingerprint } : {}),
         ...(foldersComplete ? { foldersComplete } : {}),
       };
     } catch (err: any) {
       if (err.message === "SESSION_EXPIRED") throw err;
       if (sinkError !== null && err === sinkError) throw err;
+      // What the pair says and when it asks again depends on the reason: no
+      // connection, maintenance and a rate limit are more than "no listing".
+      if (err instanceof RateLimitError || err instanceof MaintenanceError || isOfflineError(err)) throw err;
       return null;
     }
   }
@@ -1810,7 +2005,7 @@ export class RemoteClient {
     beforeReplace?: () => Promise<void>,
   ): Promise<number> {
     localPath = longPath(localPath);
-    const tmpPath = `${localPath}.dosya-sync-tmp`;
+    const tmpPath = await downloadTempPath(localPath);
     const metaPath = `${tmpPath}.meta`;
     // No cookie for presigned R2 URLs - they carry their own signed auth.
     return this.downloadToFile(presignedUrl, localPath, tmpPath, metaPath, expectedSize, {}, onProgress, assertPathSafe, beforeReplace);
@@ -2201,8 +2396,10 @@ export class RemoteClient {
     if (res.status === 401) throw new Error("SESSION_EXPIRED");
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to list files");
-    const files: RemoteFileInfo[] = data.files ?? [];
-    return files.find((f) => f.name === name && f.size_bytes === sizeBytes && (f.folder_id ?? null) === folderId) ?? null;
+    // The search stays inside the folder it was given, and no row says which one that is.
+    const files: Omit<RemoteFileInfo, "folder_id">[] = data.files ?? [];
+    const found = files.find((f) => f.name === name && f.size_bytes === sizeBytes);
+    return found ? { ...found, folder_id: folderId } : null;
   }
 
   /**
@@ -2299,7 +2496,9 @@ export class RemoteClient {
   }
 
   async deleteFile(fileId: string): Promise<void> {
-    const res = await this.fetch(`/api/files/${fileId}`, { method: "DELETE" });
+    // trash_only: fetch() repeats a request whose answer was lost, and to the
+    // server a second plain DELETE means "remove it from the trash for good".
+    const res = await this.fetch(`/api/files/${fileId}?trash_only=1`, { method: "DELETE" });
     if (res.status === 401) throw new Error("SESSION_EXPIRED");
     if (res.status !== 200 && res.status !== 404) {
       const data = await res.json().catch(() => ({}));
@@ -2434,7 +2633,8 @@ export class RemoteClient {
 
     if (res.status === 401) throw new Error("SESSION_EXPIRED");
     const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "Create folder failed");
+    // With the status: a name this folder cannot have (4xx) is not a server in trouble.
+    if (!data.ok) throw new RemoteRefusedError(data.error || "Create folder failed", res.status);
     return data.folder?.id ?? data.id;
   }
 }

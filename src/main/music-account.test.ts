@@ -18,7 +18,7 @@ test("asks /api/me once per cookie and stores only a hash of it", async () => {
     fetch: (async (url: string, init: RequestInit) => {
       calls++;
       assert.equal(url, "https://api.test/api/me");
-      assert.equal((init.headers as Record<string, string>).Cookie, "__Host-dosya_session=secret");
+      assert.equal(init.headers, undefined);
       return me("u_1");
     }) as typeof fetch,
   });
@@ -55,4 +55,34 @@ test("signed out, or a 401: no account", async () => {
   assert.equal(await createAccountResolver({ root, apiBase: "https://api.test", cookie: async () => null }).accountId(), null);
   const r = createAccountResolver({ root, apiBase: "https://api.test", cookie: async () => "dosya_session=x", fetch: (async () => new Response("", { status: 401 })) as typeof fetch });
   assert.equal(await r.accountId(), null);
+});
+
+test("a session that ended does not come back from the stored answer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "music-account-"));
+  let answer: () => Promise<Response> = async () => me("u_1");
+  const make = () => createAccountResolver({
+    root, apiBase: "https://api.test", cookie: async () => "dosya_session=x", fetch: (async () => answer()) as typeof fetch,
+  });
+  assert.equal(await make().accountId(), "u_1");
+  answer = async () => new Response("", { status: 401 });
+  assert.equal(await make().accountId(), null);
+  answer = async () => { throw new Error("offline"); };
+  assert.equal(await make().accountId(), null);
+});
+
+test("an answer that arrives after everything was cleared is not kept", async () => {
+  const root = await mkdtemp(join(tmpdir(), "music-account-"));
+  let send!: (r: Response) => void;
+  let asked!: () => void;
+  const started = new Promise<void>((r) => { asked = r; });
+  const r = createAccountResolver({
+    root, apiBase: "https://api.test", cookie: async () => "dosya_session=x",
+    fetch: (async () => { asked(); return new Promise<Response>((done) => { send = done; }); }) as typeof fetch,
+  });
+  const id = r.accountId();
+  await started;
+  r.forget();
+  send(me("u_1"));
+  assert.equal(await id, null);
+  await assert.rejects(readFile(join(root, "session.json")));
 });

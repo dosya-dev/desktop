@@ -65,11 +65,8 @@ export function driveApi(client: ClientLike): DriveApi {
         const r = await client.listFiles(workspaceId, folderId, page, 500);
         // Folders come with the first page only on some servers; dedupe by id.
         for (const d of r.folders ?? []) if (!folders.some((x) => x.id === d.id)) folders.push({ id: d.id, name: d.name });
-        for (const f of r.files ?? []) {
-          // The listing can include files of child folders on a search; keep this folder's own.
-          if ((f.folder_id ?? null) !== folderId) continue;
-          files.push(f as RemoteFile);
-        }
+        // Only this folder's own files come back, and no row says which folder it is in.
+        for (const f of r.files ?? []) files.push(f as RemoteFile);
         if (page >= (r.totalPages || 1)) break;
       }
       return { folders, files };

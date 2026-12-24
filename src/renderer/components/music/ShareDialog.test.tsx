@@ -16,6 +16,7 @@ vi.mock("@/lib/use-music", () => ({
   MAX_MUSIC_MEMBERS: 100,
   useMusicMembers: () => stored.current,
   useMusicRoster: () => roster.current,
+  useRereadMusicMembers: () => vi.fn(),
   useSetMusicMembers: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace: () => ({ active: { id: "ws1" } }), onWorkspaceChange: () => () => {}, getActiveWorkspaceId: () => "ws1" }));

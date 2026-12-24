@@ -17,6 +17,7 @@ vi.mock("@/lib/api-client", () => ({
   apiRequest: vi.fn(),
   ApiError: class ApiError extends Error {},
 }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { id: "u1" } }) }));
 vi.mock("@/lib/upload-in-parts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/upload-in-parts")>()),
   uploadFileInParts,
@@ -67,6 +68,7 @@ vi.mock("@/components/text-editor/CodeEditor", async () => {
 });
 
 import { TextEditorPage } from "./TextEditorPage";
+import { UploadVersionConflictError } from "@/lib/upload-in-parts";
 import { guardNavigation } from "@/lib/nav-guard";
 import { saveDraft } from "@/lib/text-drafts";
 import { dispatchMenuAction } from "@/lib/menu-bus";
@@ -210,6 +212,17 @@ describe("TextEditorPage", () => {
     expect(document.querySelector('[data-testid="md-preview"] h1')?.textContent).toBe("Q4 launch plan");
   });
 
+  // jsdom has no layout, so this asserts the classes: a long folder name
+  // without a limit leaves the file name a letter or two.
+  it("cuts the folder in the breadcrumb, not the file name behind it", async () => {
+    await render();
+    const [, folder] = document.querySelectorAll<HTMLElement>('[data-testid="editor-breadcrumb"] button');
+    expect(folder.textContent).toBe("Notes");
+    expect(folder.className).toContain("truncate");
+    expect(folder.className).toContain("max-w-1/2");
+    expect(folder.title).toBe("Notes");
+  });
+
   it("typing marks the file as changed", async () => {
     await render();
     type(body + " Now.");
@@ -280,6 +293,58 @@ describe("TextEditorPage", () => {
     expect(req.fileName).toBe("plan (copy).md");
     expect(req.folderId).toBe("d1");
     expect(await readBlob(req.file as Blob)).toBe("mine");
+    expect(where()).toBe("/text-editor/f2");
+  });
+
+  it("Save as copy: what is typed while it runs is offered in the copy", async () => {
+    let land!: () => void;
+    const gate = new Promise<void>((r) => { land = r; });
+    uploadFileInParts.mockImplementation(async () => { await gate; return { fileId: "f2", version: 1 }; });
+    await render();
+    latest = { ...file, current_version: 4 };
+    type("mine");
+    key({ key: "s", metaKey: true });
+    await flush();
+    click(button("Save as copy"));
+    await flush();
+    type("mine and more");
+    land();
+    await flush();
+    expect(where()).toBe("/text-editor/f2");
+    expect(JSON.parse(localStorage.getItem("dosya_text_draft:ws1:f2:v1")!).text).toBe("mine and more");
+  });
+
+  it("names the version it started from; one saved at the same moment asks, and Overwrite saves anyway", async () => {
+    await render();
+    type("mine");
+    uploadFileInParts.mockImplementationOnce(async () => { throw new UploadVersionConflictError(4, "changed"); });
+    key({ key: "s", metaKey: true });
+    await flush();
+    expect(uploadFileInParts.mock.calls[0][0].expectedVersion).toBe(3);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="conflict-dialog"]')!.textContent).toContain("Ada saved version 4");
+    click(button("Overwrite"));
+    await flush();
+    expect(uploadFileInParts.mock.calls[1][0].expectedVersion).toBeUndefined();
+    type("mine again");
+    key({ key: "s", metaKey: true });
+    await flush();
+    expect(uploadFileInParts.mock.calls[2][0].expectedVersion).toBe(4);
+  });
+
+  it("a copy never becomes a version of a file that took its name meanwhile", async () => {
+    await render();
+    latest = { ...file, current_version: 4 };
+    type("mine");
+    key({ key: "s", metaKey: true });
+    await flush();
+    uploadFileInParts.mockReset();
+    uploadFileInParts.mockRejectedValueOnce(new UploadVersionConflictError(1, "taken"));
+    uploadFileInParts.mockResolvedValueOnce({ fileId: "f2", version: 1 });
+    click(button("Save as copy"));
+    await flush();
+    const sent = uploadFileInParts.mock.calls.map(([r]) => [r.fileName, r.expectedVersion]);
+    expect(sent).toEqual([["plan (copy).md", 0], ["plan (copy 2).md", 0]]);
     expect(where()).toBe("/text-editor/f2");
   });
 
@@ -408,6 +473,154 @@ describe("TextEditorPage", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // ── Unsaved text ─────────────────────────────────────────────
+  // Whose it is, and what becomes of it when the session ends:
+  // TextEditorPage.session-end.test.tsx.
+
+  describe("unsaved text", () => {
+    const BANNER = "You have unsaved changes from earlier.";
+    const WORK = "Two hours of work.";
+    const banner = () => document.querySelector('[role="status"]')?.textContent ?? "";
+    const conflict = () => document.querySelector('[data-testid="conflict-dialog"]');
+    /** Longer than the page waits before it writes a draft. */
+    const pause = () => act(async () => { await new Promise((r) => setTimeout(r, 450)); });
+    const drafts = () => Object.values({ ...localStorage }).map((v) => JSON.parse(v as string).text as string).sort();
+    const keepDraft = (version: number, content: string, savedAt = Date.now()) =>
+      saveDraft(localStorage, { workspaceId: "ws1", fileId: "f1", version }, content, savedAt, "u1");
+    async function save() {
+      key({ key: "s", metaKey: true });
+      await flush();
+    }
+    /** The next upload answers when the returned function is called. */
+    function holdUpload() {
+      const answer = uploadFileInParts.getMockImplementation()!;
+      let finish!: () => void;
+      const gate = new Promise<void>((r) => { finish = r; });
+      uploadFileInParts.mockImplementationOnce(async (...args: unknown[]) => { await gate; return answer(...args); });
+      return finish;
+    }
+
+    it("typed against an older version is offered, and the page says that the file has moved on", async () => {
+      file = { ...file, current_version: 4 };
+      keepDraft(3, WORK, Date.now() - 3_600_000);
+      await render();
+      expect(banner()).toContain(BANNER);
+      expect(banner()).toContain("Version 4 was saved 2m ago.");
+      // The minutes count up: a screen reader must not read the banner out again each time.
+      expect(document.querySelector('[role="status"] [aria-live="off"]')?.textContent).toContain("2m ago");
+      expect(editor()!.value).toBe(body);
+    });
+
+    it("restored over a newer version, is saved over it only after asking", async () => {
+      file = { ...file, current_version: 4 };
+      keepDraft(3, WORK);
+      await render();
+      click(button("Restore"));
+      expect(editor()!.value).toBe(WORK);
+      await save();
+      expect(uploadFileInParts).not.toHaveBeenCalled();
+      expect(conflict()!.textContent).toContain("This file changed since you opened it.");
+      click(button("Cancel"));
+      expect(drafts()).toEqual([WORK]);
+      await save();
+      expect(uploadFileInParts).not.toHaveBeenCalled();
+      click(button("Overwrite"));
+      await flush();
+      expect(uploadFileInParts).toHaveBeenCalledTimes(1);
+      expect(await readBlob(uploadFileInParts.mock.calls[0][0].file as Blob)).toBe(WORK);
+      expect(drafts()).toEqual([]);
+      // From here on it is an ordinary edit of the version just saved.
+      type(WORK + " And more.");
+      await save();
+      expect(conflict()).toBeNull();
+      expect(uploadFileInParts).toHaveBeenCalledTimes(2);
+    });
+
+    it("restored over a newer version, can become a copy beside it", async () => {
+      uploadFileInParts.mockImplementation(async () => ({ fileId: "f2", version: 1 }));
+      file = { ...file, current_version: 4 };
+      keepDraft(3, WORK);
+      await render();
+      click(button("Restore"));
+      await save();
+      click(button("Save as copy"));
+      await flush();
+      expect(uploadFileInParts).toHaveBeenCalledTimes(1);
+      expect(uploadFileInParts.mock.calls[0][0].fileId).toBeFalsy();
+      expect(where()).toBe("/text-editor/f2");
+      expect(drafts()).toEqual([]);
+    });
+
+    it("still on offer is not lost by saving something else", async () => {
+      keepDraft(3, WORK);
+      await render();
+      type("A quick fix.");
+      await save();
+      expect(uploadFileInParts).toHaveBeenCalledTimes(1);
+      expect(drafts()).toEqual([WORK]);
+      expect(banner()).toContain(BANNER);
+      expect(banner()).toContain("Version 4 was saved just now.");
+      click(button("Restore"));
+      await save();
+      expect(conflict()).not.toBeNull();
+      expect(uploadFileInParts).toHaveBeenCalledTimes(1);
+    });
+
+    it("still on offer is not written over by typing, nor given up with it", async () => {
+      keepDraft(3, WORK);
+      await render();
+      type("Something else.");
+      await pause();
+      expect(drafts()).toEqual(["Something else.", WORK]);
+      click(button("Close"));
+      click(button("Discard changes"));
+      await flush();
+      expect(where()).toBe("/files?folder=d1");
+      expect(drafts()).toEqual([WORK]);
+    });
+
+    it("taken back leaves nothing to offer", async () => {
+      await render();
+      type("x");
+      await pause();
+      expect(drafts()).toEqual(["x"]);
+      type(body);
+      expect(drafts()).toEqual([]);
+    });
+
+    it("is offered whatever the clock said when it was typed", async () => {
+      keepDraft(3, WORK, 1_000);
+      await render();
+      expect(banner()).toContain(BANNER);
+    });
+
+    it("typed while a save runs is a draft of the new version", async () => {
+      await render();
+      type("Saved.");
+      const finish = holdUpload();
+      await save();
+      type("Saved. And typed meanwhile.");
+      await pause();
+      finish();
+      await flush();
+      await pause();
+      expect(Object.keys(localStorage)).toEqual(["dosya_text_draft:ws1:f1:v4"]);
+      expect(drafts()).toEqual(["Saved. And typed meanwhile."]);
+    });
+
+    it("cannot be restored in the middle of a save", async () => {
+      keepDraft(3, WORK);
+      await render();
+      type("A quick fix.");
+      const finish = holdUpload();
+      await save();
+      expect((button("Restore") as HTMLButtonElement).disabled).toBe(true);
+      finish();
+      await flush();
+      expect((button("Restore") as HTMLButtonElement).disabled).toBe(false);
+    });
   });
 
   it("refuses a password-locked file without fetching it", async () => {

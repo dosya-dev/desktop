@@ -112,6 +112,21 @@ describe("VaultBrowser", () => {
     expect(written).toEqual([0]);
   });
 
+  it("downloads a file from the folder it is really in", async () => {
+    const from: string[] = [];
+    useVault.getState().__setEngine(engine({
+      listFolder: async () => [{ id: "e1", name: "w2.pdf", kind: "file", folderId: "root" }],
+      downloadFileToSink: async (folderId) => { from.push(folderId); },
+    }));
+    useVault.getState().__setSink({ open: async () => ({ ok: true, id: "s1" }), write: async () => {}, close: async () => ({ path: "/x" }), abort: async () => {} });
+    await render();
+    await act(async () => { (q("vault-space-s1") as HTMLButtonElement).click(); });
+    await flush();
+    await act(async () => { (q("vault-download-e1") as HTMLButtonElement).click(); });
+    await flush();
+    expect(from).toEqual(["root"]);
+  });
+
   it("lock returns to the gate", async () => {
     await render();
     await act(async () => { (q("vault-lock") as HTMLButtonElement).click(); });

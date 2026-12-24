@@ -5,7 +5,8 @@ import type { T } from "../i18n/translator";
  * and the tray tooltip so the two can never disagree about what state the
  * app is in. Priority: a deliberate pause always wins, then real errors, then
  * a folder waiting on the user, then active work, then files that failed to
- * sync, then a partial pause, else everything is caught up.
+ * sync, then a folder waiting for the server, then a partial pause, else
+ * everything is caught up.
  *
  * `fileErrorCount` is the fix for the 2026-09-02 field report: a pair ends
  * its cycle "idle" even when files were left in the error ledger, so the old
@@ -38,6 +39,7 @@ export function summarizeSyncStatus(status: {
   // sync at all read as "All synced".
   const attention = pairs.filter((p) => p.status === "needs-confirmation" || p.status === "needs-permission").length;
   const offline = pairs.filter((p) => p.status === "offline").length;
+  const waiting = pairs.some((p) => p.status === "rate-limited");
   const transferCount = activeTransfers.length;
   const failedFiles = status.fileErrorCount ?? 0;
 
@@ -50,6 +52,9 @@ export function summarizeSyncStatus(status: {
   if (attention > 0) return t("sync.status.folderNeedsAttention", { count: attention });
   if (syncing > 0 || transferCount > 0) return t("sync.status.syncingFile", { transferCount });
   if (failedFiles > 0) return t("sync.label.fileNotSynced", { failedFiles });
+  // The server asked for a break. The pair goes on by itself, but until then
+  // it is not caught up, and its own row says "Waiting".
+  if (waiting) return t("common.status.waiting");
   if (paused > 0) return t("sync.label.pausedPaused", { paused });
   return t("sync.status.allSynced");
 }

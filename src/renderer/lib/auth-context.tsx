@@ -13,6 +13,8 @@ import { resetSessionState } from "./session-reset";
 import { setPersonasUser } from "./personas-device/teardown";
 import { SESSION_CHECK_INTERVAL_MS, SIGNED_OUT_NOTICE_KEY, sessionLoss } from "./session-loss";
 import { startSessionCheckTimer } from "./session-check-timer";
+import { wipeStorage } from "./session-wipe";
+import { draftStorage, dropDraftsOfOthers } from "./text-drafts";
 import { toast } from "sonner";
 import { setSentryUser } from "./sentry";
 import { t } from "./i18n";
@@ -131,6 +133,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // On-device Personas keeps one engine per user and needs to know when
     // the user changes (lib/personas-device/teardown.ts).
     setPersonasUser(userId);
+    // Unsaved editor text outlives a session that ended by itself, for the
+    // person who wrote it and nobody else.
+    if (userId) dropDraftsOfOthers(draftStorage(), userId);
   }, [userId]);
 
   // Check session on mount. Retry transient failures a few times before
@@ -256,7 +261,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     prevUserRef.current = user;
   }, [user]);
 
+  // Sign out was pressed: the 401s that follow must not keep what it removes.
+  const signingOutRef = useRef(false);
+
   const logout = useCallback(async () => {
+    signingOutRef.current = true;
     // Server-side: invalidate session in DB + KV cache
     try {
       await api.post("/api/auth/logout");
@@ -268,7 +277,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // stopping all watchers, pollers, and timers automatically.
     // Don't call pauseAllSync() here - that persists pausedGlobally=true
     // to disk, which would prevent sync from starting on the next login.
-    await window.electronAPI.clearSession();
+    await wipeStorage(() => window.electronAPI.clearSession(), null);
     setUser(null);
     resetSessionState();
     // Hard guarantee: reload the renderer so NOTHING from this session survives
@@ -292,12 +301,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const checkingRef = useRef(false);
   const lastCheckRef = useRef(0);
 
-  const endSession = useCallback(async (notice: string) => {
+  const endSession = useCallback(async (notice: string, userId: string) => {
     try { sessionStorage.setItem(SIGNED_OUT_NOTICE_KEY, notice); } catch { /* storage unavailable */ }
     // Same teardown as logout(): drop the stale cookie (which also stops the
     // sync engine), wipe caches, and reload so nothing of this account
-    // survives in memory. The server side is already gone.
-    try { await window.electronAPI.clearSession(); } catch { /* best effort */ }
+    // survives in memory. The server side is already gone. Only unsaved
+    // editor text is kept for this person: nobody has asked them about it.
+    const keepFor = signingOutRef.current ? null : userId;
+    try { await wipeStorage(() => window.electronAPI.clearSession(), keepFor); } catch { /* best effort */ }
     setUser(null);
     resetSessionState();
     window.location.hash = "#/onboarding";
@@ -305,7 +316,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const confirmSession = useCallback(async (opts: { throttle: boolean }) => {
-    if (!userRef.current || checkingRef.current) return;
+    // Noted now: another request that got the 401 may forget them meanwhile.
+    const person = userRef.current;
+    if (!person || checkingRef.current) return;
     // Focus and the timer are throttled; a reported 401 always re-checks.
     if (opts.throttle && Date.now() - lastCheckRef.current < 30_000) return;
     checkingRef.current = true;
@@ -316,7 +329,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Only a confirmed 401 ends the session. Network blips and 5xx keep
       // the user signed in, exactly like refreshUser above.
       if (err instanceof ApiError && err.status === 401) {
-        await endSession(t("common.label.yourSessionWasEndedPleaseSignInAgain"));
+        await endSession(t("common.label.yourSessionWasEndedPleaseSignInAgain"), person.id);
       }
     } finally {
       checkingRef.current = false;

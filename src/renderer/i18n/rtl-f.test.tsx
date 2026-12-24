@@ -112,7 +112,7 @@ const screens: Screen[] = [
   {
     name: "archive viewer",
     setup: () => get.mockImplementation(async (p: string) => (p.startsWith("/api/folders/tree") ? { ok: true, folders: [] } : ARCHIVE)),
-    ui: () => <ArchiveViewer file={file()} onDownload={noop} workspaceId="ws_1" />,
+    ui: () => <ArchiveViewer file={file()} version={1} onDownload={noop} workspaceId="ws_1" />,
   },
   {
     name: "file viewer chrome",

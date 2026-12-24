@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useMemo, type DragEvent, type ChangeEvent } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, useSyncExternalStore, type DragEvent, type ChangeEvent } from "react";
 import { ErrorState } from "@/components/ErrorState";
 import { EmptyState } from "@/components/EmptyState";
 import { useDialog } from "@/lib/use-dialog";
@@ -18,13 +18,14 @@ import {
   Loader2,
 } from "lucide-react";
 import { api, ApiError, apiRequest } from "@/lib/api-client";
-import { uploadFileInParts } from "@/lib/upload-in-parts";
-import { uploadTransport } from "@/lib/upload-transport";
+import {
+  addToQueue, clearDoneUploads, clearQueue, pauseUploads, queuePaused, queueSnapshot, queueStats,
+  removeFromQueue, retryUploads, stopUploads, subscribeQueue,
+} from "@/lib/upload-queue";
+import { runUpload, sayUnreadable } from "@/lib/upload-run";
 import { batchesToTree, batchFileCount } from "@/lib/shell-upload";
 import type { ShellBatch } from "../../main/win-shell/shell-upload-types";
-import { LIBRARY_QUERY_ROOT } from "@/lib/library-request";
 import { useWorkspace } from "@/lib/workspace-context";
-import { useResourceBudget } from "@/lib/resource-budget";
 import { formatBytes } from "@/lib/format";
 import { announce } from "@/lib/announce";
 import { toast } from "sonner";
@@ -36,7 +37,7 @@ import {
   MAX_DROPPED_FILES, type DroppedTree, type FolderPlan,
 } from "@/lib/dropped-entries";
 import { intlLocale } from "@/lib/locale-state";
-import { useT, t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { richText } from "@/lib/rich-text";
 import type { MessageKey } from "../../i18n/keys";
 
@@ -49,25 +50,6 @@ interface PickerFolder {
   file_count: number;
 }
 
-// ── Concurrent upload limit ──────────────────────────────────────────
-
-/**
- * Files uploading at once: at most 3, and never more than the resource
- * budget's transfer ceiling (1 under critical memory pressure).
- */
-export function maxConcurrentUploads(transferCeiling: number): number {
-  return Math.max(1, Math.min(3, Math.floor(transferCeiling) || 1));
-}
-
-/**
- * How often the queue on screen catches up with the uploads. Progress events
- * arrive many times a second per file; re-rendering the whole queue (its
- * counts and its folder tree) on each one is what made a 10k-file drop crawl.
- */
-const FLUSH_MS = 250;
-/** `flushTimer` while hidden: a flush is owed, and no timer runs. */
-const HELD_FLUSH = -1;
-
 /** The format chips under the drop zone. */
 const FORMAT_CHIPS: MessageKey[] = [
   "common.label.videoTitleCase", "common.label.images", "common.label.documents", "upload.label.archives", "upload.label.anyFormat",
@@ -79,8 +61,9 @@ export function UploadPage() {
   const t = useT();
   const { active } = useWorkspace();
   const queryClient = useQueryClient();
-  const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [paused, setPaused] = useState(false);
+  // The queue outlives this page (lib/upload-queue.ts).
+  const queue = useSyncExternalStore(subscribeQueue, queueSnapshot);
+  const paused = useSyncExternalStore(subscribeQueue, queuePaused);
   const [selectedFolder, setSelectedFolder] = useState<{
     id: string | null;
     name: string;
@@ -91,52 +74,6 @@ export function UploadPage() {
   const createFolderDialog = useDialog(() => { setShowCreateFolder(false); setNewFolderName(""); });
   const [newFolderName, setNewFolderName] = useState("");
   const [pickerSelected, setPickerSelected] = useState<string | null>(null);
-
-  // The live queue. Uploads patch this ref (progress, status) without a
-  // render; the rendered `queue` is a snapshot of it, refreshed at most every
-  // FLUSH_MS, or at once for a change the user made (add, remove, retry). The
-  // scheduler reads this ref, so it always sees the newest status.
-  const queueRef = useRef<QueueItem[]>([]);
-  const indexRef = useRef(new Map<string, number>());
-  // True while queueRef.current is the very array React holds as state; a
-  // patch then copies it first, so a rendered snapshot is never mutated.
-  const sharedRef = useRef(true);
-  // A pending flush, or HELD_FLUSH while the window is hidden: nobody sees
-  // the queue then, so progress collects in the ref and the snapshot catches
-  // up once, when the window shows again.
-  const flushTimer = useRef<number | null>(null);
-
-  const flushNow = useCallback(() => {
-    if (flushTimer.current != null) {
-      clearTimeout(flushTimer.current);
-      flushTimer.current = null;
-    }
-    sharedRef.current = true;
-    setQueue(queueRef.current);
-  }, []);
-
-  /** Replace the whole queue (a structural change) and show it at once. */
-  const replaceQueue = useCallback((fn: (prev: QueueItem[]) => QueueItem[]) => {
-    const next = fn(queueRef.current);
-    queueRef.current = next;
-    const index = new Map<string, number>();
-    next.forEach((q, i) => index.set(q.id, i));
-    indexRef.current = index;
-    flushNow();
-  }, [flushNow]);
-
-  useEffect(() => () => { if (flushTimer.current != null) clearTimeout(flushTimer.current); }, []);
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState !== "hidden" && flushTimer.current === HELD_FLUSH) flushNow();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [flushNow]);
-
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-  const abortControllers = useRef(new Map<string, AbortController>());
 
   // Fetch folder tree
   const { data: foldersData, isLoading: foldersLoading, isError: foldersFailed, error: foldersError, refetch: refetchFolders, isFetching: foldersFetching } = useQuery({
@@ -169,141 +106,6 @@ export function UploadPage() {
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
-  // ── Upload logic ───────────────────────────────────────────────────
-
-  /** Patch one item by id: O(1) into the live queue, shown on the next flush. */
-  const updateItem = (id: string, updates: Partial<QueueItem>) => {
-    const i = indexRef.current.get(id);
-    if (i === undefined) return; // removed meanwhile
-    if (sharedRef.current) {
-      queueRef.current = queueRef.current.slice();
-      sharedRef.current = false;
-    }
-    queueRef.current[i] = { ...queueRef.current[i], ...updates };
-    if (flushTimer.current == null) {
-      flushTimer.current = window.setTimeout(() => {
-        if (document.visibilityState === "hidden") {
-          flushTimer.current = HELD_FLUSH;
-          return;
-        }
-        flushTimer.current = null;
-        sharedRef.current = true;
-        setQueue(queueRef.current);
-      }, FLUSH_MS);
-    }
-  };
-
-  const uploadFile = async (item: QueueItem) => {
-    if (pausedRef.current) return;
-    updateItem(item.id, { status: "uploading", progress: 0, bytesUploaded: 0 });
-
-    const controller = new AbortController();
-    abortControllers.current.set(item.id, controller);
-
-    try {
-      // Small files go up as one PUT; anything over 50 MB goes through the
-      // resumable part API - the edge refuses any single body over 100 MB.
-      const outcome = await uploadFileInParts(
-        {
-          file: item.file,
-          fileName: item.file.name,
-          mimeType: item.file.type,
-          workspaceId: item.workspaceId,
-          folderId: item.folderId,
-          lastModifiedMs: item.file.lastModified,
-          signal: controller.signal,
-          onProgress: (bytes) => {
-            const pct = item.file.size > 0 ? Math.round((bytes / item.file.size) * 100) : 100;
-            updateItem(item.id, { progress: Math.min(100, pct), bytesUploaded: bytes });
-          },
-        },
-        uploadTransport,
-      );
-
-      updateItem(item.id, { status: "done", progress: 100, bytesUploaded: item.file.size, fileId: outcome?.fileId ?? null });
-    } catch (err: unknown) {
-      if (controller.signal.aborted) {
-        updateItem(item.id, { status: "pending", progress: 0, bytesUploaded: 0 });
-      } else {
-        // Module-level translate: this runs from a scheduler closure that may
-        // predate the last language switch.
-        const message = err instanceof Error ? err.message : translate("common.error.uploadFailed");
-        updateItem(item.id, { status: "error", error: message, errorRaw: err instanceof ApiError });
-      }
-    } finally {
-      abortControllers.current.delete(item.id);
-    }
-  };
-
-  // ── Concurrent upload processor ──────────────────────────────────
-
-  // Live count of uploads actually in flight, plus the ids already claimed by
-  // this scheduler. Both are refs so the scheduler reads them synchronously:
-  // The status in `queueRef.current` is patched right away, but `uploadFile`
-  // marks an item "uploading" only after it starts, so a second pass in the
-  // same tick could still pick it; the claim set closes that gap.
-  const { transferCeiling } = useResourceBudget();
-  const maxConcurrentRef = useRef(maxConcurrentUploads(transferCeiling));
-  maxConcurrentRef.current = maxConcurrentUploads(transferCeiling);
-  const inFlightCount = useRef(0);
-  const claimedIds = useRef(new Set<string>());
-  const scanFrom = useRef(0);
-
-  const processQueue = useCallback(() => {
-    if (pausedRef.current) return;
-
-    while (inFlightCount.current < maxConcurrentRef.current) {
-      if (pausedRef.current) break;
-
-      // From the last item claimed: a 10k-file queue is not rescanned from
-      // the top for every slot that frees up.
-      const list = queueRef.current;
-      let next: QueueItem | undefined;
-      for (let n = 0; n < list.length; n++) {
-        const q = list[(scanFrom.current + n) % list.length];
-        if (q.status === "pending" && !claimedIds.current.has(q.id)) {
-          next = q;
-          scanFrom.current = (scanFrom.current + n) % list.length;
-          break;
-        }
-      }
-      if (!next) break;
-
-      // Claim + count synchronously so a concurrent pass (e.g. the one kicked
-      // off from another upload's completion) can't grab the same item or blow
-      // past the concurrency cap before React re-renders.
-      claimedIds.current.add(next.id);
-      inFlightCount.current++;
-
-      uploadFile(next).finally(() => {
-        inFlightCount.current--;
-        claimedIds.current.delete(next.id);
-        // A slot freed up - try to start the next pending file. No shared
-        // "processing" guard is cleared here, so this can't race the loop above.
-        processQueue();
-      });
-    }
-  }, [active, selectedFolder]);
-
-  // A higher ceiling (pressure eased) fills the new slots straight away; a
-  // lower one simply starts nothing new until uploads drop below it.
-  const processQueueRef = useRef(processQueue);
-  processQueueRef.current = processQueue;
-  const maxConcurrent = maxConcurrentUploads(transferCeiling);
-  useEffect(() => {
-    if (queueRef.current.length > 0) processQueueRef.current();
-  }, [maxConcurrent]);
-
-  // Abort any in-flight uploads when leaving the page so their XHRs don't
-  // outlive the component (orphaned requests / setState-after-unmount).
-  useEffect(() => {
-    const controllers = abortControllers.current;
-    return () => {
-      for (const [, ctrl] of controllers) ctrl.abort();
-      controllers.clear();
-    };
-  }, []);
-
   // Switching workspace mid-queue: cancel everything. Continuing would keep a
   // progress panel on screen for a workspace the user has left, and pending
   // items pointing at the old workspace would quietly upload "somewhere else".
@@ -313,15 +115,13 @@ export function UploadPage() {
     const prev = prevWsIdRef.current;
     prevWsIdRef.current = wsId;
     if (!prev || !wsId || prev === wsId) return; // initial load or no real switch
-    if (queueRef.current.length === 0) return;
-    for (const [, ctrl] of abortControllers.current) ctrl.abort();
-    abortControllers.current.clear();
-    // Each aborted controller's uploadFile() eventually settles and its
-    // processQueue().finally() re-entry reads queueRef.current to claim the
-    // next "pending" sibling. queueRef is the source of truth (React state is
-    // only its rendered snapshot), and replaceQueue clears it synchronously,
-    // so that re-entry finds an empty queue and claims nothing.
-    replaceQueue(() => []);
+    // A folder chosen in the other workspace is no destination in this one.
+    setSelectedFolder({ id: null, name: "" });
+    setPickerSelected(null);
+    setShowFolderPicker(false);
+    setShowCreateFolder(false);
+    if (queueSnapshot().length === 0) return;
+    clearQueue();
     toast.info(t("upload.label.uploadsCanceled"), {
       description: t("upload.description.theUploadQueueWasClearedBecauseYouSwitchedWorkspace"),
     });
@@ -334,12 +134,6 @@ export function UploadPage() {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const activeIdRef = useRef(active?.id);
   activeIdRef.current = active?.id;
-  const aliveRef = useRef(true);
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => { aliveRef.current = false; };
-  }, []);
-
   // Turns the second hidden input into a folder picker. Set as an attribute
   // because React's input types have no webkitdirectory prop.
   useEffect(() => {
@@ -363,8 +157,9 @@ export function UploadPage() {
    * folder, so a dropped folder arrived flat; now its folders are recreated
    * under the selection first and each file is queued into its own.
    */
-  const enqueueTree = useCallback(async (tree: DroppedTree) => {
+  const enqueueTree = useCallback((tree: DroppedTree) => runUpload(async (signal) => {
     if (!active) return;
+    sayUnreadable(tree.unreadable);
     const workspaceId = active.id;
     const root = selectedFolder.id;
     if (tree.entries.length === 0 && tree.dirs.length === 0) return;
@@ -377,8 +172,8 @@ export function UploadPage() {
       toast.info(t("common.label.uploadingFolder"), {
         description: t("common.description.recreatingFolderThenUploadingFile", { dirCount: dirs.length, entryCount: tree.entries.length }),
       });
-      plan = await createFolderTree(dirs, root, (name, parentId) => createFolder(workspaceId, name, parentId));
-      if (!aliveRef.current) return;
+      plan = await createFolderTree(dirs, root, (name, parentId) => createFolder(workspaceId, name, parentId), signal);
+      if (signal.aborted) return;
       if (plan.failed.length > 0) {
         toast.error(t("common.error.someFoldersCouldNotBeCreated"), {
           description: t("common.error.folderFailedError", { failedCount: plan.failed.length, error: plan.error ?? "" }).trim(),
@@ -423,10 +218,8 @@ export function UploadPage() {
       folderId: target.folderId,
       relativePath: target.path,
     }));
-    replaceQueue((prev) => [...prev, ...items]);
-    // Start processing after state update
-    setTimeout(() => processQueue(), 50);
-  }, [processQueue, active, selectedFolder.id, createFolder, queryClient, t]);
+    addToQueue(items);
+  }), [active, selectedFolder.id, createFolder, queryClient, t]);
 
   // ── From File Explorer ("Upload to dosya", Send To) ──────────────
   // Main hands the files over; they wait here until the user says where and
@@ -483,100 +276,14 @@ export function UploadPage() {
 
   // ── Queue actions ─────────────────────────────────────────────────
 
-  const clearDone = () => replaceQueue((prev) => prev.filter((q) => q.status !== "done"));
-
-  const removeItems = (ids: string[]) => {
-    for (const id of ids) abortControllers.current.get(id)?.abort();
-    const gone = new Set(ids);
-    replaceQueue((prev) => prev.filter((q) => !gone.has(q.id)));
-  };
-
-  const retryItems = (ids: string[]) => {
-    const again = new Set(ids);
-    replaceQueue((prev) =>
-      prev.map((q) =>
-        again.has(q.id) && q.status === "error"
-          ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0, error: undefined }
-          : q,
-      ),
-    );
-    setTimeout(() => processQueue(), 50);
-  };
-
-  const retryAll = () => {
-    replaceQueue((prev) =>
-      prev.map((q) =>
-        q.status === "error"
-          ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0, error: undefined }
-          : q,
-      ),
-    );
-    setTimeout(() => processQueue(), 50);
-  };
-
-  const togglePause = () => {
-    if (paused) {
-      setPaused(false);
-      setTimeout(() => processQueue(), 50);
-    } else {
-      setPaused(true);
-    }
-  };
-
-  const cancelAll = () => {
-    for (const [, ctrl] of abortControllers.current) ctrl.abort();
-    replaceQueue((prev) =>
-      prev.map((q) =>
-        q.status === "uploading" ? { ...q, status: "pending" as const, progress: 0, bytesUploaded: 0 } : q,
-      ),
-    );
-    setPaused(true);
-  };
+  const togglePause = () => pauseUploads(!paused);
 
   // ── Aggregate stats ───────────────────────────────────────────────
 
-  // One pass over the snapshot, once per flush, instead of six per render.
-  const stats = useMemo(() => {
-    let doneCount = 0, errorCount = 0, uploadingCount = 0, pendingCount = 0, totalBytes = 0, uploadedBytes = 0;
-    for (const q of queue) {
-      totalBytes += q.file.size;
-      if (q.status === "done") { doneCount++; uploadedBytes += q.file.size; continue; }
-      uploadedBytes += q.bytesUploaded;
-      if (q.status === "error") errorCount++;
-      else if (q.status === "uploading") uploadingCount++;
-      else pendingCount++;
-    }
-    return { doneCount, errorCount, uploadingCount, pendingCount, totalBytes, uploadedBytes };
-  }, [queue]);
+  const stats = useMemo(() => queueStats(queue), [queue]);
   const totalFiles = queue.length;
   const { doneCount, errorCount, uploadingCount, pendingCount, totalBytes, uploadedBytes } = stats;
   const overallPct = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
-  // The Windows taskbar button fills with the queue (main ignores it elsewhere).
-  // Only while something is left to do; a finished or empty queue clears it.
-  const taskbarActive = uploadingCount > 0 || (pendingCount > 0 && !paused);
-  useEffect(() => {
-    window.electronAPI?.setTaskbarUploadProgress?.(taskbarActive ? { bytesTotal: totalBytes, bytesDone: uploadedBytes } : null);
-  }, [taskbarActive, totalBytes, uploadedBytes]);
-  useEffect(() => () => window.electronAPI?.setTaskbarUploadProgress?.(null), []);
-
-  // When the queue settles, tell main what finished: it shows "Upload finished"
-  // with "Copy link" while no dosya window is in front. Each file is reported once.
-  const reportedRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (uploadingCount > 0 || pendingCount > 0 || doneCount === 0) return;
-    const byWorkspace = new Map<string, { fileIds: string[]; names: string[] }>();
-    for (const q of queueRef.current) {
-      if (q.status !== "done" || reportedRef.current.has(q.id)) continue;
-      reportedRef.current.add(q.id);
-      const group = byWorkspace.get(q.workspaceId) ?? { fileIds: [], names: [] };
-      if (q.fileId) group.fileIds.push(q.fileId);
-      group.names.push(q.file.name);
-      byWorkspace.set(q.workspaceId, group);
-    }
-    for (const [workspaceId, g] of byWorkspace) {
-      window.electronAPI?.reportUploadFinished?.({ workspaceId, fileIds: g.fileIds, names: g.names });
-    }
-  }, [uploadingCount, pendingCount, doneCount]);
   const isActive = uploadingCount > 0;
   const counts = { doneCount, totalFiles, uploadedBytes: formatBytes(uploadedBytes), totalBytes: formatBytes(totalBytes) };
 
@@ -598,19 +305,6 @@ export function UploadPage() {
   }, [isActive, pendingCount]);
 
   const folders = foldersData?.folders ?? [];
-
-  // Invalidate file queries when all uploads are done
-  useEffect(() => {
-    if (totalFiles > 0 && pendingCount === 0 && uploadingCount === 0 && doneCount > 0) {
-      queryClient.invalidateQueries({ queryKey: ["files"] });
-      // An uploaded file belongs to the workspace-wide library view too (photos,
-      // videos, documents), and that view is not a folder listing - ["files"] does
-      // not partial-match it, so without this the grid stayed stale until its own
-      // staleTime expired.
-      queryClient.invalidateQueries({ queryKey: [LIBRARY_QUERY_ROOT] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-    }
-  }, [totalFiles, pendingCount, uploadingCount, doneCount]);
 
   return (
     <div className="flex h-full gap-6" data-testid="upload-page">
@@ -747,17 +441,17 @@ export function UploadPage() {
                     </button>
                   )}
                   {(isActive || pendingCount > 0) && (
-                    <button onClick={cancelAll} className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]" title={t("upload.tooltip.cancelAll")}>
+                    <button onClick={stopUploads} className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]" title={t("upload.tooltip.cancelAll")}>
                       <X size={14} />
                     </button>
                   )}
                   {errorCount > 0 && (
-                    <button onClick={retryAll} className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]" title={t("upload.tooltip.retryAllFailed")}>
+                    <button onClick={() => retryUploads()} className="rounded p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]" title={t("upload.tooltip.retryAllFailed")}>
                       <RefreshCw size={14} />
                     </button>
                   )}
                   {doneCount > 0 && (
-                    <button onClick={clearDone} className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] px-2">
+                    <button onClick={clearDoneUploads} className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] px-2">
                       {t("upload.action.clearDone")}
                     </button>
                   )}
@@ -778,7 +472,7 @@ export function UploadPage() {
             </div>
 
             {/* File list, grouped under the folders it came from */}
-            <UploadQueueTree queue={queue} onRetry={retryItems} onRemove={removeItems} />
+            <UploadQueueTree queue={queue} onRetry={retryUploads} onRemove={removeFromQueue} />
           </div>
         )}
       </div>

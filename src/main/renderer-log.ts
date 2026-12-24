@@ -11,6 +11,8 @@
  *
  * Pure so `node --test` can load it: no electron import.
  */
+import { withoutFileName } from "./telemetry-config.ts";
+
 export interface RendererConsoleDetails {
   level?: "info" | "warning" | "error" | "debug";
   message?: string;
@@ -25,6 +27,14 @@ export interface RendererLogLine {
 
 /** Numeric levels of the deprecated signature: 0 verbose, 1 info, 2 warning, 3 error. */
 const NUMERIC: Record<number, "warning" | "error"> = { 2: "warning", 3: "error" };
+
+/**
+ * Every address in `text` without its query, which can hold a signed link to
+ * a stored file, the key of an unlocked one or what somebody searched for.
+ */
+export function dropQueries(text: string): string {
+  return withoutFileName(text).replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s"'`)<>?]*)\?[^\s"'`)<>]*/gi, "$1?<query>");
+}
 
 export function rendererLogLine(
   details?: RendererConsoleDetails,
@@ -42,5 +52,7 @@ export function rendererLogLine(
 
   const source = details?.sourceId ?? legacySourceId ?? "?";
   const line = details?.lineNumber ?? legacyLine ?? 0;
-  return { tag: level === "error" ? "error" : "warn", text: `${message}  (${source}:${line})` };
+  // Chromium quotes the address of a request it had to stop, and what main
+  // logs also travels in its crash reports.
+  return { tag: level === "error" ? "error" : "warn", text: `${dropQueries(message)}  (${dropQueries(source)}:${line})` };
 }

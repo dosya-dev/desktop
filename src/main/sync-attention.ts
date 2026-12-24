@@ -6,7 +6,9 @@
  * Decided here from plain data so it can be tested; the caller shows it.
  * Rules:
  * - only on the transition into a needs-attention state, never on every tick;
- * - only while no dosya window is focused (the in-app banner already says it);
+ * - never while a dosya window is focused; when it is not any more and the
+ *   folder still needs the user, it is said then (they may have been on
+ *   another page, where nothing about it shows);
  * - at most once per folder per state per REPEAT_MS, so a flapping folder
  *   does not spam the notification centre.
  */
@@ -47,7 +49,10 @@ export class AttentionTracker {
       const key = `${p.pairId}:${p.status}`;
       const at = this.notifiedAt.get(key);
       if (at !== undefined && now - at < REPEAT_MS) continue;
-      if (focused) continue;
+      if (focused) {
+        this.last.set(p.pairId, before); // still to be said
+        continue;
+      }
       this.notifiedAt.set(key, now);
       out.push({ pairId: p.pairId, status: p.status, pair: p });
     }

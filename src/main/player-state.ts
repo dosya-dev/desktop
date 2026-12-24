@@ -6,7 +6,8 @@
  *
  * An open mini player window holds the reclaim too, even while paused: it
  * shows and drives the queue that lives in that renderer, so reclaiming it
- * would close the mini window and lose the queue (playerHoldsWindow).
+ * would close the mini window and lose the queue (playerHoldsWindow). So do
+ * unfinished uploads, which run in that renderer as well.
  *
  * Kept apart from index.ts so ipc.ts can write it without importing the app
  * entry point. No Electron import: plain state plus listeners.
@@ -22,9 +23,11 @@ export function isPlayerPlaying(): boolean {
 let miniOpen = false;
 const holdListeners = new Set<(hold: boolean) => void>();
 
-/** True while the main window's renderer must not be reclaimed: music plays, or a mini window is open. */
+let uploading = false;
+
+/** True while the main window's renderer must not be reclaimed: music plays, a mini window is open, or uploads run. */
 export function playerHoldsWindow(): boolean {
-  return playing || miniOpen;
+  return playing || miniOpen || uploading;
 }
 
 function changeHold(update: () => void): void {
@@ -45,6 +48,12 @@ export function setPlayerPlaying(next: boolean): void {
 export function setMiniPlayerOpen(next: boolean): void {
   if (next === miniOpen) return;
   changeHold(() => { miniOpen = next; });
+}
+
+/** Records whether the renderer has unfinished uploads: they run in it, and would end with it. */
+export function setUploadsRunning(next: boolean): void {
+  if (next === uploading) return;
+  changeHold(() => { uploading = next; });
 }
 
 /** Hear real changes to playerHoldsWindow(). */

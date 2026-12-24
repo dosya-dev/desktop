@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, type WebContents } from "electron";
+import { devEnv } from "./dev-env";
 import { tMain } from "./i18n";
 import { promptFor, confirmedBy, type DangerousAction } from "./dangerous-actions";
 
@@ -17,10 +18,11 @@ type TestHooks = {
  * Under NODE_ENV=test a native dialog would hang the harness, so the answer
  * comes from a main-process global the specs set through electronApp.evaluate
  * (never reachable from the renderer), and each question is logged so a spec
- * can prove it was asked.
+ * can prove it was asked. An installed copy always asks: NODE_ENV may be set
+ * there because of some other program.
  */
 export async function confirmDangerousAction(action: DangerousAction, sender?: WebContents): Promise<boolean> {
-  if (process.env.NODE_ENV === "test") {
+  if (devEnv(app.isPackaged, process.env).NODE_ENV === "test") {
     const g = globalThis as TestHooks;
     (g.__dosyaTestConfirmLog ??= []).push(action.kind);
     return g.__dosyaTestConfirmAnswer ?? true;

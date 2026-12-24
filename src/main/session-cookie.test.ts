@@ -44,7 +44,7 @@ test("the API origin gate rejects hosts that merely start with the API base", ()
 test("captures the legacy session cookie value", () => {
   assert.deepEqual(
     parseSessionCookieHeaders(sc("dosya_session=abc123; Path=/; HttpOnly; Secure; SameSite=None")),
-    [{ action: "store", name: LEGACY_SESSION_COOKIE, value: "abc123" }],
+    [{ action: "store", name: LEGACY_SESSION_COOKIE, value: "abc123", maxAgeSeconds: null }],
   );
 });
 
@@ -56,19 +56,19 @@ test("treats an empty value as a logout that clears the cookie", () => {
 
 test("preserves a value containing '=' padding", () => {
   assert.deepEqual(parseSessionCookieHeaders(sc("dosya_session=a=b=; Path=/")), [
-    { action: "store", name: LEGACY_SESSION_COOKIE, value: "a=b=" },
+    { action: "store", name: LEGACY_SESSION_COOKIE, value: "a=b=", maxAgeSeconds: null },
   ]);
 });
 
 test("finds the header whatever its capitalisation", () => {
   assert.deepEqual(parseSessionCookieHeaders({ "Set-Cookie": ["dosya_session=abc"] }), [
-    { action: "store", name: LEGACY_SESSION_COOKIE, value: "abc" },
+    { action: "store", name: LEGACY_SESSION_COOKIE, value: "abc", maxAgeSeconds: null },
   ]);
 });
 
 test("ignores other cookies on the same response", () => {
   assert.deepEqual(parseSessionCookieHeaders(sc("csrf=zzz; Path=/", "dosya_session=abc", "theme=dark")), [
-    { action: "store", name: LEGACY_SESSION_COOKIE, value: "abc" },
+    { action: "store", name: LEGACY_SESSION_COOKIE, value: "abc", maxAgeSeconds: null },
   ]);
 });
 
@@ -86,7 +86,7 @@ test("returns nothing when the response sets no cookies", () => {
 test("captures the __Host- session cookie, reporting its name", () => {
   assert.deepEqual(
     parseSessionCookieHeaders(sc("__Host-dosya_session=xyz; Path=/; HttpOnly; Secure; SameSite=None")),
-    [{ action: "store", name: HOST_SESSION_COOKIE, value: "xyz" }],
+    [{ action: "store", name: HOST_SESSION_COOKIE, value: "xyz", maxAgeSeconds: null }],
   );
 });
 
@@ -189,4 +189,13 @@ test("sessionCookieHeader with apiBase ignores another host's session cookie", (
   ];
   assert.equal(sessionCookieHeader(store, API), "dosya_session=mine");
   assert.equal(sessionCookieHeader([store[0]], API), null);
+});
+
+test("keeps how long the API lets the session live, and drops one that is over", () => {
+  assert.deepEqual(parseSessionCookieHeaders(sc("__Host-dosya_session=xyz; Path=/; max-age=3600; Secure")), [
+    { action: "store", name: HOST_SESSION_COOKIE, value: "xyz", maxAgeSeconds: 3600 },
+  ]);
+  assert.deepEqual(parseSessionCookieHeaders(sc("__Host-dosya_session=xyz; Path=/; Max-Age=0")), [
+    { action: "clear", name: HOST_SESSION_COOKIE },
+  ]);
 });

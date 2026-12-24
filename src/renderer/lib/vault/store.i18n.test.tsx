@@ -88,6 +88,25 @@ describe("useVault in the chosen language", () => {
     expect(useVault.getState().error).toBe(tr["vault.error.e2eeNoActiveWorkspace"]);
   });
 
+  it("redoes the error over the folder on screen, also after an upload into another folder failed", async () => {
+    let fail!: (e: Error) => void;
+    const sent = new Promise<void>((_done, no) => { fail = no; });
+    useVault.getState().__setEngine(engine({
+      listFolder: async (folderId) => {
+        if (folderId === "two") throw new Error(ENGINE_NO_ACTIVE_WORKSPACE);
+        return [];
+      },
+      uploadFile: () => sent,
+    }));
+    const file = { name: "1.pdf", arrayBuffer: async () => new ArrayBuffer(1) } as unknown as File;
+    const upload = useVault.getState().uploadFiles([file], "one");
+    await useVault.getState().refreshFolder("two");
+    fail(new Error(""));
+    await upload;
+    language("tr");
+    expect(useVault.getState().error).toBe(tr["vault.error.e2eeNoActiveWorkspace"]);
+  });
+
   it("does not rewrite an error that replaced its own sentence", async () => {
     language("tr");
     useVault.getState().__setEngine(engine({ unlock: async () => { throw new Error("x"); } }));

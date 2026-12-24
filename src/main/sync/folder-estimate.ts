@@ -1,4 +1,4 @@
-import { readdir } from "fs/promises";
+import { opendir } from "fs/promises";
 import { join } from "path";
 
 export interface FolderEstimate {
@@ -8,9 +8,10 @@ export interface FolderEstimate {
 }
 
 /**
- * Cheap folder-size preflight for the Add-folder modal: Dirent-only BFS (no
+ * Cheap folder-size preflight for the Add-folder modal: one entry at a time, Dirent-only BFS (no
  * stat calls, symlinks not followed) with entry and time budgets, so the UI
- * can warn about a 500K-file tree BEFORE the user starts syncing it. Denied
+ * can warn about a 500K-file tree BEFORE the user starts syncing it. The
+ * budgets hold inside a folder as well: all those files may lie in one. Denied
  * directories are simply not counted - this is an estimate, not a scan.
  */
 export async function estimateFolder(
@@ -26,26 +27,31 @@ export async function estimateFolder(
   let truncated = false;
   const queue: string[] = [root];
 
-  while (queue.length > 0) {
-    if (files + folders >= maxEntries || Date.now() - start > timeBudgetMs) {
+  const spent = (): boolean => files + folders >= maxEntries || Date.now() - start > timeBudgetMs;
+
+  while (queue.length > 0 && !truncated) {
+    if (spent()) {
       truncated = true;
       break;
     }
     const dir = queue.shift()!;
-    let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      continue; // unreadable - not counted, this is only an estimate
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        folders++;
-        queue.push(join(dir, entry.name));
-      } else if (entry.isFile()) {
-        files++;
+      // Leaving the loop early closes the folder.
+      for await (const entry of await opendir(dir, { bufferSize: 256 })) {
+        if (spent()) {
+          truncated = true;
+          break;
+        }
+        if (entry.isDirectory()) {
+          folders++;
+          queue.push(join(dir, entry.name));
+        } else if (entry.isFile()) {
+          files++;
+        }
+        // Symlinks and special files are ignored, matching the sync scanner.
       }
-      // Symlinks and special files are ignored, matching the sync scanner.
+    } catch {
+      // unreadable - not counted, this is only an estimate
     }
   }
 

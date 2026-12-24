@@ -11,7 +11,8 @@ import nodePath from "path";
  *
  *  - missed double-encoded traversal (`%252E%252E` survives the single decode
  *    URLSearchParams performs and reaches the check as the harmless-looking
- *    literal `%2E%2E`),
+ *    literal `%2E%2E`); such a link is refused, but the path itself is taken as
+ *    it was sent, decoded once, or a folder called "50%25" would become another,
  *  - missed Windows separators inside otherwise-clean segments,
  *  - never normalised, so the value handed to the renderer could still contain
  *    traversal segments, and
@@ -97,29 +98,15 @@ export async function validateSyncDeepLinkPath(
 
   if (!rawPath || rawPath.length > MAX_PATH_CHARS) return null;
 
-  const decoded = fullyDecode(rawPath);
-  if (decoded === null || decoded.length > MAX_PATH_CHARS) return null;
-
-  // A NUL truncates the path in some native calls, so "safe.txt\0/../../etc"
-  // can validate as one thing and act as another. Other control characters
-  // have no business in a path the user picked.
-  // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f]/.test(decoded)) return null;
-
-  // Network paths go before ANY filesystem access: on Windows even a failed
-  // stat of one connects out to the named host with the user's credentials.
-  if (isWindows && isWindowsNetworkOrDevicePath(decoded)) return null;
-
-  if (!isAbsolute(decoded)) return null;
-
-  // Reject traversal on the SEGMENTS, so it catches both separators on every
-  // platform rather than relying on a substring match.
-  const segments = decoded.split(/[/\\]+/);
-  if (segments.some((s) => s === "..")) return null;
+  // The link was decoded when it was read, so a "%" left in here belongs to the
+  // folder's name. What it would spell if decoded again must be harmless too.
+  const again = fullyDecode(rawPath);
+  if (again !== null && again !== rawPath && !isPlainLocalPath(again, isWindows, isAbsolute)) return null;
+  if (!isPlainLocalPath(rawPath, isWindows, isAbsolute)) return null;
 
   // normalize() first collapses any remaining oddities (`.` segments, repeated
   // separators); resolve() then produces the absolute form actually used.
-  const resolved = resolve(normalize(decoded));
+  const resolved = resolve(normalize(rawPath));
   if (!isAbsolute(resolved)) return null;
   // Belt and braces: whatever normalisation did, the path handed to the probe
   // must still be a local one.
@@ -130,4 +117,23 @@ export async function validateSyncDeepLinkPath(
   if (!(await isDirectory(resolved))) return null;
 
   return resolved;
+}
+
+function isPlainLocalPath(path: string, isWindows: boolean, isAbsolute: (p: string) => boolean): boolean {
+  // A NUL truncates the path in some native calls, so "safe.txt\0/../../etc"
+  // can validate as one thing and act as another. Other control characters
+  // have no business in a path the user picked.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f]/.test(path)) return false;
+
+  // Network paths go before ANY filesystem access: on Windows even a failed
+  // stat of one connects out to the named host with the user's credentials.
+  if (isWindows && isWindowsNetworkOrDevicePath(path)) return false;
+
+  if (!isAbsolute(path)) return false;
+
+  // Reject traversal on the SEGMENTS, so it catches both separators on every
+  // platform rather than relying on a substring match.
+  const segments = path.split(/[/\\]+/);
+  return !segments.some((s) => s === "..");
 }

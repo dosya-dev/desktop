@@ -38,16 +38,20 @@ export function apiBase(): string {
 export class ApiError extends Error {
   status: number;
   data: Record<string, unknown>;
+  /** The answer's Retry-After header, as sent. */
+  retryAfter: string | null;
 
   constructor(
     message: string,
     status: number,
     data: Record<string, unknown> = {},
+    retryAfter: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.data = data;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -133,10 +137,14 @@ export async function apiRequest<T>(
       // non-JSON error response
     }
     throw new ApiError(
-      // The server's own message as sent; only the fallback is ours.
-      (errorData.error as string) || t("common.error.requestFailedStatus", { status: res.status }),
+      // The server's own message as sent, but for the code of a locked folder,
+      // which `data.error` keeps; only the fallback is ours.
+      errorData.error === "folder_locked"
+        ? t("common.error.thisFolderIsLockedUnlockItInTheWebAppToOpenItHere")
+        : (errorData.error as string) || t("common.error.requestFailedStatus", { status: res.status }),
       res.status,
       errorData,
+      res.headers.get("Retry-After"),
     );
   }
 

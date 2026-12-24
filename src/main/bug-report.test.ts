@@ -64,3 +64,11 @@ test("the constants are the spec's", () => {
   assert.equal(LOG_TAIL_LINES, 200);
   assert.equal(LOG_TAIL_MAX_BYTES, 64 * 1024);
 });
+
+test("tailOfFile leaves out the queries an older version has logged", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "bug-report-"));
+  const path = join(dir, "main.log");
+  await writeFile(path, "[error] blocked https://api.dosya.dev/api/search?q=divorce+papers (app://bundle/index.html:0)\n[warn] slow\n");
+  assert.equal(await tailOfFile(path, 200), "[error] blocked https://api.dosya.dev/api/search?<query> (app://bundle/index.html:0)\n[warn] slow");
+  await rm(dir, { recursive: true, force: true });
+});

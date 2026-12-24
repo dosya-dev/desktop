@@ -281,6 +281,15 @@ describe("resource budget application", () => {
     expect(engine.transferSemaphore.limit).toBe(6);
   });
 
+  it("lets one large file use four parts at once, and all of them no more than the setting", () => {
+    engine.config = { maxConcurrentTransfers: 3 };
+    expect(engine.client.partLimit()).toBe(4);
+    engine.config = { maxConcurrentTransfers: 10 }; // the ceiling makes it 6
+    expect(engine.client.partLimit()).toBe(6);
+    engine.setResourceBudget(critical); // read live: a ceiling of 1
+    expect(engine.client.partLimit()).toBe(2);
+  });
+
   it("uses the budget's hash concurrency", () => {
     expect(engine.hashConcurrency()).toBe(standard.hashConcurrency);
     engine.setResourceBudget(critical);

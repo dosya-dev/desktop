@@ -7,8 +7,13 @@
 // sync-engine-maintenance.test.ts - see vitest.config.ts's include list.
 import { describe, expect, test, vi } from "vitest";
 import { EventEmitter } from "events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { FSWatcher } from "chokidar";
-import { LocalWatcher } from "./local-watcher";
+import { LocalWatcher, type WatchEvent } from "./local-watcher";
+import { nativeRecursiveWatchSupported } from "./native-watcher";
+import { toRelPath } from "./paths";
 
 /**
  * `stop()`'s contract: it never rejects, and it resets the watcher's state
@@ -177,6 +182,25 @@ describe("LocalWatcher chokidar entry cap (Linux)", () => {
     expect(reasons).toEqual(["file-cap"]);
   });
 
+  test("asks for a walk once the crawl is done: what was saved before that is never reported", () => {
+    const w = new ChokidarTestWatcher({ "/tmp/dosya-entry-cap": ["a", "b"] }, { maxWatchedFiles: 3 });
+    const asked: (string | undefined)[] = [];
+    w.on("overflow", (kind?: string) => asked.push(kind));
+    w.start();
+    expect(asked).toEqual([]);
+    w.backend.emit("ready");
+    expect(asked).toEqual(["lost"]);
+  });
+
+  test("asks for no walk when the crawl shows a tree too large to watch: that one is rescanned anyway", () => {
+    const w = new ChokidarTestWatcher({ "/tmp/dosya-entry-cap": ["a", "b", "c", "d"] }, { maxWatchedFiles: 3 });
+    const asked: (string | undefined)[] = [];
+    w.on("overflow", (kind?: string) => asked.push(kind));
+    w.start();
+    w.backend.emit("ready");
+    expect(asked).toEqual([]);
+  });
+
   test("a pair already tracking more files than the cap never opens chokidar", () => {
     const w = new ChokidarTestWatcher({}, { maxWatchedFiles: 10, trackedFiles: 11 });
     const reasons: string[] = [];
@@ -184,5 +208,71 @@ describe("LocalWatcher chokidar entry cap (Linux)", () => {
     w.start();
     expect(reasons).toEqual(["file-cap"]);
     expect(w.isWatching()).toBe(false);
+  });
+});
+
+/**
+ * What is left out must not even be reported, on either backend: in upload
+ * pairs an event is all it takes to send a file. chokidar compares strings
+ * exactly, so the globs it used to be given left nothing out.
+ */
+describe.each(["chokidar", "native"] as const)("LocalWatcher leaves out what the pair leaves out (%s)", (backend) => {
+  const usable = backend === "chokidar" || nativeRecursiveWatchSupported();
+
+  class RealWatcher extends LocalWatcher {
+    /** chokidar has read the tree; the native handle has nothing to read. */
+    ready = Promise.resolve();
+    protected override openWatcher(): ReturnType<LocalWatcher["openWatcher"]> {
+      const w = super.openWatcher();
+      if (backend === "chokidar") this.ready = new Promise((r) => { w.on("ready", () => r()); });
+      return w;
+    }
+  }
+
+  /** Saves the files while the folder is watched and returns the paths that were reported. */
+  async function reported(patterns: string[], before: string[], saved: string[]): Promise<string[]> {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "dosya-watch-excludes-")));
+    const save = async (rel: string, content = rel): Promise<void> => {
+      await mkdir(dirname(join(root, rel)), { recursive: true });
+      await writeFile(join(root, rel), content);
+    };
+    const settle = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    for (const rel of before) await save(rel);
+    const w = new RealWatcher(root, 100, 500, patterns, { backend });
+    const seen = new Set<string>();
+    w.on("batch", (events: WatchEvent[]) => { for (const e of events) seen.add(toRelPath(root, e.path)); });
+    try {
+      w.start();
+      await w.ready;
+      for (let i = 0; !seen.has("started.txt") && i < 200; i++) { await save("started.txt", String(i)); await settle(50); }
+      await settle(700); // macOS still reports what was saved just before it was asked to watch
+      seen.clear();
+      for (const rel of saved) await save(rel);
+      await save("last.txt");
+      for (let i = 0; !seen.has("last.txt") && i < 200; i++) await settle(50);
+      await settle(700); // what is slower than the last file
+      return [...seen].filter((rel) => rel !== "started.txt" && rel !== "last.txt").sort();
+    } finally {
+      await w.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  test.runIf(usable)("a file saved in an excluded folder, old or new", async () => {
+    const seen = await reported(
+      ["node_modules", "private", "*.log"],
+      ["docs/a.txt", "private/a.txt", "project/node_modules/pkg/a.js", "other/a.txt"],
+      ["docs/b.txt", "private/salary.txt", "private/new/b.txt", "project/node_modules/pkg/index.js", "project/app.log", "other/node_modules/x/y.js", "other/c.txt"],
+    );
+    expect(seen).toEqual(["docs/b.txt", "other/c.txt"]);
+  });
+
+  test.runIf(usable)("our own files, Git's and those of an editor", async () => {
+    const seen = await reported(
+      [],
+      ["docs/a.txt", ".git/HEAD", "sub/a.txt"],
+      [".git/config", "sub/.git/config", ".dosya-trash/a.txt", "docs/~$a.docx", "docs/a.txt~", "docs/a.jpg.dosya-sync-tmp", "docs/._a.jpg", "docs/b.txt"],
+    );
+    expect(seen).toEqual(["docs/b.txt"]);
   });
 });

@@ -24,6 +24,7 @@ interface SentryEvent {
   server_name?: string;
   user?: unknown;
   tags?: Record<string, string>;
+  breadcrumbs?: { category?: string; message?: string; data?: Record<string, unknown> }[];
 }
 
 function startSink(): Promise<{ url: string; events: SentryEvent[]; close: () => Promise<void> }> {
@@ -104,6 +105,47 @@ test.describe("Crash reporting", () => {
       expect(event.server_name).toBeUndefined();
       expect(event.user).toBeUndefined();
       expect(event.tags?.["event.process"]).toBe("renderer");
+    } finally {
+      await app.close().catch(() => {});
+      await mock.close();
+      await sink.close();
+      cleanup();
+    }
+  });
+
+  test("a failed upload is in the trail without the file's name", async () => {
+    const sink = await startSink();
+    const mock = await startMockServer({ authenticated: false });
+    const { app, cleanup } = await launchApp(mock.url, {
+      DOSYA_SENTRY_DSN: `${sink.url.replace("http://", "http://publickey@")}/1`,
+      DOSYA_SENTRY_DEV: "1",
+    });
+    try {
+      const page = await app.firstWindow();
+      await page.waitForLoadState("domcontentloaded");
+
+      // A small file goes up in one request that names it in its address. Here
+      // the server does not allow one of the request's headers, so Chromium
+      // stops it and quotes the whole address in the console, and main copies
+      // that line into its own log. Both trails end up in the next report.
+      await page.evaluate(async (base) => {
+        await new Promise<void>((done) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", `${base}/api/upload/file?workspace_id=ws1&file_name=passport.pdf`);
+          xhr.setRequestHeader("X-Not-Allowed", "1");
+          xhr.onloadend = () => done();
+          xhr.send("x");
+        });
+        setTimeout(() => {
+          throw new Error("desktop-sentry-e2e-upload");
+        }, 500);
+      }, mock.url);
+
+      const event = await waitForEvent(sink.events, "desktop-sentry-e2e-upload");
+      const trail = (event.breadcrumbs ?? []).map((crumb) => JSON.stringify(crumb)).filter((crumb) => crumb.includes("/api/upload/file"));
+      expect(trail.some((crumb) => crumb.includes('"xhr"'))).toBe(true);
+      expect(trail.some((crumb) => crumb.includes("[renderer:error]"))).toBe(true);
+      expect(JSON.stringify(event)).not.toContain("passport");
     } finally {
       await app.close().catch(() => {});
       await mock.close();

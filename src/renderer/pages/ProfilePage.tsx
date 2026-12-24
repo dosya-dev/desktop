@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useId } from "react";
-import { ErrorState } from "@/components/ErrorState";
+import { ErrorState, errorReason } from "@/components/ErrorState";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -42,6 +42,7 @@ import { api, ApiError, apiRequest } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { useVisibleInterval } from "@/lib/use-visible-interval";
 import { useAvatarVersion, avatarUrl } from "@/lib/avatar-version";
+import { readActiveAccess } from "@/lib/active-access";
 import { formatDate } from "@/lib/format";
 import {
   DELETE_CODE_LENGTH, normaliseDeleteCode, isCompleteDeleteCode,
@@ -193,6 +194,18 @@ export function ProfilePage() {
     </div>
   );
 }
+
+/**
+ * Changes to the account run now or fail now. Held back until the connection
+ * returns (the default), they would run by themselves at a moment nobody chose.
+ */
+const RUN_NOW = { networkMode: "always" } as const;
+
+/**
+ * Who is signed in and how: asked again on every visit. Offline that fails and
+ * says so instead of waiting, and it recovers once the connection is back.
+ */
+const ASK_NOW = { staleTime: 0, networkMode: "always", refetchOnReconnect: true } as const;
 
 // ── Appearance Section ──────────────────────────────────────────────
 // Same 8 themes × light/dark/system offered on the web. Apply/persist/rollback
@@ -386,8 +399,10 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
   });
 
   const deleteAvatarMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.delete("/api/me/avatar"),
     onSuccess: () => { bumpAvatar(); refreshUser(); toast.success(t("profile.label.avatarRemoved")); },
+    onError: (e) => toast.error(t("common.error.deleteFailed"), { description: autoDir(errorReason(e)) }),
   });
 
   // Phase 1: request email change → sends code to new email
@@ -472,6 +487,7 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
           {user?.avatar_url && (
             <button
               onClick={() => deleteAvatarMut.mutate()}
+              disabled={deleteAvatarMut.isPending}
               className="mt-1 text-xs text-[var(--color-danger)] hover:underline"
             >
               {t("profile.action.removeAvatar")}
@@ -613,6 +629,9 @@ function IdentitySection({ apiBase }: { apiBase: string }) {
 
 // ── Password & 2FA Section ──────────────────────────────────────────
 
+/** How long the change password dialog waits for what is signed in besides the password. */
+const ACCESS_WAIT_MS = 8_000;
+
 function PasswordSection() {
   const fid = useId();
   const t = useT();
@@ -648,47 +667,103 @@ function PasswordSection() {
   const [disablePw, setDisablePw] = useState("");
   const [regenPw, setRegenPw] = useState("");
 
-  const { data: tfaStatus, refetch: refetchTfa } = useQuery({
+  const { data: tfaData, isError: tfaFailed, error: tfaError, isFetching: tfaFetching, refetch: refetchTfa } = useQuery({
+    ...ASK_NOW,
     queryKey: ["2fa-status"],
     queryFn: () => api.get<{ ok: boolean; method: string | null; totp_enabled: boolean; recovery_codes_remaining: number }>("/api/me/2fa/status"),
   });
 
+  // Without an answer nothing is claimed. The status is asked again after every
+  // change, so what was known before a failed request may be wrong by now.
+  const tfaStatus = tfaFailed ? undefined : tfaData;
+  // Once a change was made the status from before is wrong: it goes at once,
+  // however long the new one takes.
+  const tfaChanged = () => { void queryClient.resetQueries({ queryKey: ["2fa-status"] }); };
+  /** A failed change without a clear refusal may still have been made, only the answer got lost. */
+  const tfaFailedChange = (e: unknown) => {
+    if (!(e instanceof ApiError && e.status >= 400 && e.status < 500)) tfaChanged();
+  };
+
+  // "Also sign out apps and API keys": PUT /api/me/password removes every key
+  // and disconnects every AI app unless told `revoke_api_keys: false`, so the
+  // dialog asks, as the web's does. Read once each time it opens: nothing may
+  // change the question while it is being answered.
+  const accessQ = useQuery({
+    ...ASK_NOW,
+    refetchOnReconnect: false,
+    queryKey: ["active-access"],
+    queryFn: () => readActiveAccess(),
+    enabled: showPwModal,
+  });
+  // A list that does not answer must not keep somebody from changing the
+  // password: after eight seconds it counts as unreadable, as on the phone.
+  const [gaveUp, setGaveUp] = useState(false);
+  useEffect(() => {
+    if (!showPwModal) return;
+    const timer = setTimeout(() => setGaveUp(true), ACCESS_WAIT_MS);
+    return () => { clearTimeout(timer); setGaveUp(false); };
+  }, [showPwModal]);
+  // Null while it is read and when that failed; the box shows only when something is active.
+  const access = accessQ.isFetching || accessQ.isError ? null : accessQ.data ?? null;
+  const accessCount = access ? access.keys + access.apps : 0;
+  // Null until the person touches the box.
+  const [revokeChoice, setRevokeChoice] = useState<boolean | null>(null);
+  const revokeTicked = revokeChoice ?? access?.revokeByDefault ?? false;
+
   const changePwMut = useMutation({
-    mutationFn: () => api.put("/api/me/password", { current_password: currentPw, new_password: newPw }),
-    onSuccess: () => {
+    ...RUN_NOW,
+    mutationFn: () => api.put<{ revoked_api_keys?: number }>("/api/me/password", {
+      current_password: currentPw,
+      new_password: newPw,
+      // Unknown (a read failed or does not answer): the server's own default,
+      // revoke, and the success message says how many keys went.
+      revoke_api_keys: access === null ? true : accessCount > 0 && revokeTicked,
+    }),
+    onSuccess: (res) => {
       setShowPwModal(false); setCurrentPw(""); setNewPw(""); setConfirmPw("");
-      toast.success(t("profile.label.passwordChangedOtherSessionsHaveBeenRevoked"));
+      // The other devices were signed out: the list from before is wrong now.
+      void queryClient.resetQueries({ queryKey: ["sessions"] });
+      const removed = res.revoked_api_keys ?? 0;
+      toast.success(
+        t("profile.label.passwordChangedOtherSessionsHaveBeenRevoked"),
+        removed > 0 ? { description: t("profile.feedback.weRemovedCountPluralOneApiKeyOtherApiKeys", { count: removed }) } : undefined,
+      );
     },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
   const setupTotpMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.post<{ ok: boolean; secret: string; uri: string }>("/api/me/2fa/setup-totp", { password: enrollPw }),
     onSuccess: (data) => { setTotpSecret(data.secret); setTotpUri(data.uri); setTfaModal("verify-totp"); },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
   const verifyTotpMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.post<{ ok: boolean; recovery_codes: string[] }>("/api/me/2fa/verify-totp", { code: totpCode, password: enrollPw }),
-    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setTotpCode(""); setEnrollPw(""); setTfaModal("recovery"); refetchTfa(); },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("profile.error.invalidCode")),
+    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setTotpCode(""); setEnrollPw(""); setTfaModal("recovery"); tfaChanged(); },
+    onError: (e) => { toast.error(e instanceof ApiError ? autoDir(e.message) : t("profile.error.invalidCode")); tfaFailedChange(e); },
   });
 
   const enableEmailMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.post("/api/me/2fa/enable-email", { password: enrollPw }),
-    onSuccess: () => { setTfaModal(null); setEnrollPw(""); toast.success(t("profile.label.emailBased2FAEnabled")); refetchTfa(); },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
+    onSuccess: () => { setTfaModal(null); setEnrollPw(""); toast.success(t("profile.label.emailBased2FAEnabled")); tfaChanged(); },
+    onError: (e) => { toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")); tfaFailedChange(e); },
   });
 
   const disableMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.post("/api/me/2fa/disable", { password: disablePw }),
-    onSuccess: () => { setTfaModal(null); setDisablePw(""); toast.success(t("profile.label.twoFactorAuthenticationDisabled")); refetchTfa(); },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
+    onSuccess: () => { setTfaModal(null); setDisablePw(""); toast.success(t("profile.label.twoFactorAuthenticationDisabled")); tfaChanged(); },
+    onError: (e) => { toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")); tfaFailedChange(e); },
   });
 
   const regenMut = useMutation({
+    ...RUN_NOW,
     mutationFn: () => api.post<{ ok: boolean; recovery_codes: string[] }>("/api/me/2fa/recovery-codes", { password: regenPw }),
-    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setRegenPw(""); setTfaModal("recovery"); },
+    onSuccess: (data) => { setRecoveryCodes(data.recovery_codes); setRegenPw(""); setTfaModal("recovery"); tfaChanged(); },
     onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
   });
 
@@ -703,14 +778,18 @@ function PasswordSection() {
       <div className="rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }}>
         <h3 className="mb-1 text-sm font-semibold">{t("common.label.password")}</h3>
         <p className="mb-3 text-xs text-[var(--color-text-muted)]">{t("profile.description.changeYourPasswordThisWillRevokeAllOtherSessions")}</p>
-        <button onClick={() => setShowPwModal(true)} className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>{t("profile.action.changePassword")}</button>
+        <button onClick={() => { setRevokeChoice(null); setShowPwModal(true); }} className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-[var(--color-bg-secondary)]" style={{ borderColor: "var(--color-border)" }}>{t("profile.action.changePassword")}</button>
       </div>
 
       {/* 2FA */}
       <div className="rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }}>
         <h3 className="mb-3 text-sm font-semibold">{t("common.heading.twoFactorAuthentication")}</h3>
 
-        {tfaStatus?.method ? (
+        {tfaFailed ? (
+          <ErrorState compact inline icon={Shield} testId="tfa-error" error={tfaError} onRetry={() => { void refetchTfa(); }} retrying={tfaFetching} />
+        ) : !tfaStatus ? (
+          <div className="h-16 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />
+        ) : tfaStatus.method ? (
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm">
               <Shield size={16} className="text-[var(--color-primary-text)]" />
@@ -763,10 +842,21 @@ function PasswordSection() {
               <PasswordInput label={t("profile.label.confirmNewPassword")} value={confirmPw} onChange={setConfirmPw} autoComplete="new-password" errorId={mismatch ? `${fid}-confirm-pw-error` : undefined} />
               {mismatch && <p id={`${fid}-confirm-pw-error`} role="alert" className="mt-1 text-xs text-[var(--color-danger)]">{t("common.error.passwordsDonTMatch")}</p>}
             </div>
+            {access && accessCount > 0 && (
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--color-border)" }}>
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" checked={revokeTicked} onChange={(e) => setRevokeChoice(e.target.checked)} aria-describedby={access.keys > 0 ? `${fid}-keys-note` : undefined} className="size-4 shrink-0 accent-[var(--color-primary)]" />
+                  {t("profile.label.alsoSignOutAppsAndApiKeysCountActive", { count: accessCount })}
+                </label>
+                {access.keys > 0 && (
+                  <p id={`${fid}-keys-note`} className="mt-1 ps-6 text-xs text-[var(--color-text-muted)]">{t("profile.description.appsThatUseAKeyStopWorkingUntilYouAddANewKey")}</p>
+                )}
+              </div>
+            )}
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <button onClick={() => setShowPwModal(false)} className="rounded-lg border px-4 py-2 text-sm" style={{ borderColor: "var(--color-border)" }}>{t("common.cancel")}</button>
-            <button onClick={() => changePwMut.mutate()} disabled={!currentPw || !newPw || !!pwError || mismatch || changePwMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
+            <button onClick={() => changePwMut.mutate()} disabled={!currentPw || !newPw || !!pwError || mismatch || (accessQ.isFetching && !gaveUp) || changePwMut.isPending} className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50" style={{ background: "var(--color-primary)" }}>
               {changePwMut.isPending ? t("profile.status.changing") : t("profile.action.changePassword")}
             </button>
           </div>
@@ -928,19 +1018,29 @@ function SessionsSection() {
   const queryClient = useQueryClient();
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    ...ASK_NOW,
     queryKey: ["sessions"],
     queryFn: () => api.get<{ ok: boolean; sessions: { id: string; device: string; kind: string; browser: string; meta: string; is_current: boolean; created_at: number }[] }>("/api/me/sessions"),
   });
 
+  // Worked or not, the list shows what the server has now: a session that
+  // could not be revoked may be gone already.
+  const revoking = {
+    ...RUN_NOW,
+    onError: (e: Error) => toast.error(t("common.error.revokeFailed"), { description: autoDir(errorReason(e)) }),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ["sessions"] }); },
+  };
+
   const revokeMut = useMutation({
+    ...revoking,
     mutationFn: (id: string) => api.delete(`/api/me/sessions/${id}`),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["sessions"] }); toast.success(t("profile.label.sessionRevoked")); },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("common.error.failed")),
+    onSuccess: () => toast.success(t("profile.label.sessionRevoked")),
   });
 
   const revokeAllMut = useMutation({
+    ...revoking,
     mutationFn: () => api.delete("/api/me/sessions"),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["sessions"] }); toast.success(t("profile.label.allOtherSessionsRevoked")); },
+    onSuccess: () => toast.success(t("profile.label.allOtherSessionsRevoked")),
   });
 
   const sessions = data?.sessions ?? [];
@@ -955,7 +1055,7 @@ function SessionsSection() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">{t("profile.heading.sessions")}</h2>
         {sessions.length > 1 && (
-          <button onClick={() => revokeAllMut.mutate()} className="text-xs text-[var(--color-danger)] hover:underline">
+          <button onClick={() => revokeAllMut.mutate()} disabled={revokeAllMut.isPending} className="text-xs text-[var(--color-danger)] hover:underline disabled:opacity-50">
             {t("profile.action.revokeAllOtherSessions")}
           </button>
         )}
@@ -963,7 +1063,7 @@ function SessionsSection() {
 
       {isLoading ? (
         <div className="space-y-2">{[1,2,3].map(i => <div key={i} className="h-16 animate-pulse rounded-lg bg-[var(--color-bg-tertiary)]" />)}</div>
-      ) : isError && !data ? (
+      ) : isError ? (
         <ErrorState compact inline icon={MonitorSmartphone} testId="sessions-error" title={t("profile.error.couldNotLoadYourSessions")} description={t("profile.error.yourDevicesStaySignedIn")} error={error} onRetry={() => { void refetch(); }} retrying={isFetching} />
       ) : (
         <div className="space-y-2">
@@ -980,7 +1080,7 @@ function SessionsSection() {
                 <p className="text-xs text-[var(--color-text-muted)]">{s.meta}</p>
               </div>
               {!s.is_current && (
-                <button onClick={() => revokeMut.mutate(s.id)} aria-label={t("common.action.revoke")} className="rounded p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"><Trash2 size={14} /></button>
+                <button onClick={() => revokeMut.mutate(s.id)} disabled={revokeMut.isPending} aria-label={t("common.action.revoke")} className="rounded p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]"><Trash2 size={14} /></button>
               )}
             </div>
           ))}

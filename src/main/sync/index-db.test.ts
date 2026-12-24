@@ -280,6 +280,44 @@ test("deleteFileById clears the path lookup too", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("deleteUnconfirmedFiles forgets only rows that were never seen on this disk", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-"));
+  try {
+    const db = SyncIndex.open(join(dir, "index.db"));
+    db.upsertFile("p1", rec({ remoteId: "seen", localPath: "seen.txt" }));
+    db.upsertFile("p1", rec({ remoteId: "from-1970", localPath: "from-1970.txt", localMtimeMs: 0, onDisk: true }));
+    db.upsertFile("p1", rec({ remoteId: "listed", localPath: "listed.txt", localMtimeMs: 0 }));
+    db.upsertFile("p2", rec({ remoteId: "listed", localPath: "listed.txt", localMtimeMs: 0 }));
+    assert.equal(db.deleteUnconfirmedFiles("p1"), 1);
+    assert.deepEqual([...db.iterFiles("p1")].map((r) => r.remoteId).sort(), ["from-1970", "seen"]);
+    assert.equal(db.countFiles("p2"), 1);
+    assert.equal(db.deleteUnconfirmedFiles("p1"), 0);
+    db.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("what the server's list said about a file stays with its row until the row is confirmed here", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-"));
+  try {
+    const db = SyncIndex.open(join(dir, "index.db"));
+    const full = { mtimeSeconds: 1_600_000_000, sha256: "ab".repeat(32) };
+    for (const listed of [full, { ...full, mtimeSeconds: null }, { ...full, sha256: null }]) {
+      const row = rec({ localMtimeMs: 0, listed });
+      db.upsertFile("p1", row);
+      assert.deepEqual(db.getFileById("p1", "f_1"), row);
+    }
+    // Confirmed by a real date, which may be one of 1970.
+    for (const seen of [{ localMtimeMs: 1234.5 }, { localMtimeMs: 0, onDisk: true }]) {
+      db.upsertFile("p1", rec({ ...seen, listed: full }));
+      assert.deepEqual(db.getFileById("p1", "f_1"), rec(seen));
+    }
+    // An adopted row nobody said anything about, as older versions wrote it.
+    db.upsertFile("p1", rec({ localMtimeMs: 0 }));
+    assert.deepEqual(db.getFileById("p1", "f_1"), rec({ localMtimeMs: 0 }));
+    db.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("error ledger: count, newest-first listing, reset for retry, clear", async () => {
   // Field report 2026-09-02 (desktop #5/#6): permanent errors were never
   // retried and there was no "clear errors". The Sync page's Retry resets the
@@ -385,7 +423,7 @@ test("findHashedFilesBySize returns only hashed rows of that size, capped, throu
     // Reopening an existing database re-runs the migration idempotently.
     db.close();
     db = SyncIndex.open(join(dir, "index.db"));
-    assert.equal(db.getMeta("schema_version"), "9");
+    assert.equal(db.getMeta("schema_version"), "10");
     assert.deepEqual(db.findFilesByContentHash("p", "h3", 501).map((r) => r.remoteId), ["d"]);
   } finally {
     db.close();

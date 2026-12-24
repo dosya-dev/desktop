@@ -128,6 +128,13 @@ describe("folder deltas and the summary gate", () => {
     expect(paths[1]).not.toContain("folders_delta");
   });
 
+  it("asks for the files' hashes only when told to", async () => {
+    const { client, paths } = clientWith(() => ({ ok: true, files: [], folders: [], hasMore: false, nextCursor: null }));
+    await client.fetchSnapshotFast("ws", null);
+    await client.fetchSnapshotFast("ws", null, undefined, undefined, undefined, { hashes: true });
+    expect(paths.map((p) => p.includes("hashes=1"))).toEqual([false, true]);
+  });
+
   it("an older server's delta (no flag) keeps today's meaning: the visible folder list", async () => {
     const { client } = clientWith(() => ({
       ok: true, files: [], hasMore: false, nextCursor: null, deleted: { files: [], folders: [] },
@@ -219,7 +226,7 @@ describe("folder delta fingerprint check", () => {
   const D = folder("D", "New");
 
   /** A RemoteClient whose server answers by request shape. */
-  function server(state: { visible: ReturnType<typeof folder>[]; delta: ReturnType<typeof folder>[]; fingerprint?: unknown }) {
+  function server(state: { visible: ReturnType<typeof folder>[]; delta: ReturnType<typeof folder>[]; fingerprint?: unknown; files?: unknown[]; locked?: string[] }) {
     const client = new RemoteClient("https://api.dosya.dev", NULL_ENV);
     const paths: string[] = [];
     (client as any).fetchOnce = async (path: string) => {
@@ -234,8 +241,9 @@ describe("folder delta fingerprint check", () => {
           folders_fingerprint: "fingerprint" in state ? state.fingerprint : folderFingerprint(state.visible),
         };
       } else {
-        body = { ok: true, files: [], hasMore: false, nextCursor: null, folders: state.visible, ...(q.get("since") ? { deleted: { files: [], folders: [] } } : {}) };
+        body = { ok: true, files: q.get("since") ? [] : state.files ?? [], hasMore: false, nextCursor: null, folders: state.visible, ...(q.get("since") ? { deleted: { files: [], folders: [] } } : {}) };
       }
+      if (state.locked?.length && !q.get("summary")) body.withheld_folder_ids = state.locked;
       return { status: 200, headers: {}, json: async () => body, buffer: async () => Buffer.alloc(0) };
     };
     (client as any).getSessionCookie = async () => "s=1";
@@ -345,6 +353,44 @@ describe("folder delta fingerprint check", () => {
       // What is stored matches memory after a reload.
       const reopened = new SqliteRemoteStore(db, "pair", null);
       expect([...reopened.folders.keys()].sort()).toEqual(["A", "D"]);
+    } finally {
+      db.close();
+      await h12Rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("store-backed: a locked folder is remembered with what is in it, and listed anew by the first poll that finds it open", async () => {
+    const dir = await h12Mkdtemp(h12Join(h12Tmpdir(), "dosya-flock-"));
+    const db = SyncIndex.open(h12Join(dir, "index.db"));
+    try {
+      const store = new SqliteRemoteStore(db, "pair", null);
+      const inB = { id: "b.txt", name: "b.txt", folder_id: "B", size_bytes: 1, updated_at: 1, current_version: 1 };
+      const state: Parameters<typeof server>[0] = { visible: [A, B, C], delta: [], files: [inB] };
+      const { client, paths } = server(state);
+      const poller: any = new RemotePoller(client, pair, store);
+      await poller.fetchSnapshot();
+      expect(store.isWithheld("B")).toBe(false);
+
+      Object.assign(state, { visible: [C], locked: ["A"], files: [] });
+      await poller.fetchSnapshot();
+      expect(["A", "B", "C"].filter((id) => store.isWithheld(id))).toEqual(["A", "B"]);
+      paths.length = 0;
+      await poller.fetchSnapshot(); // nothing new
+      expect(paths).toHaveLength(1);
+      poller.lastFullSnapshotAt = 0;
+      await poller.fetchSnapshot(); // the hourly full listing no longer has the file
+      expect(store.hasFile("b.txt")).toBe(false);
+      expect(new SqliteRemoteStore(db, "pair", null).isWithheld("B")).toBe(true);
+
+      Object.assign(state, { visible: [A, B, C], locked: [], files: [inB] });
+      paths.length = 0;
+      await poller.fetchSnapshot();
+      expect(paths.map((p) => p.includes("since="))).toEqual([true, false]);
+      expect(store.hasFile("b.txt")).toBe(true);
+      expect(["A", "B", "C"].filter((id) => store.isWithheld(id))).toEqual([]);
+      paths.length = 0;
+      await poller.fetchSnapshot();
+      expect(paths).toHaveLength(1);
     } finally {
       db.close();
       await h12Rm(dir, { recursive: true, force: true });

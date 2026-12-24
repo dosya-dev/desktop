@@ -1,7 +1,7 @@
 // Ported from apps/web/src/lib/ical.worker.ts - keep in sync with the web copy.
 /// <reference lib="webworker" />
 
-import { expandCalendar, parseIcal } from "@dosya-dev/shared/files/ical";
+import { calendarWindow, expandDates, parseIcal } from "@dosya-dev/shared/files/ical";
 
 /**
  * Reads a .ics off the main thread. A Google Takeout calendar can be tens of
@@ -12,8 +12,7 @@ import { expandCalendar, parseIcal } from "@dosya-dev/shared/files/ical";
 self.onmessage = (e: MessageEvent<{ text: string; now: number }>) => {
   try {
     const cal = parseIcal(e.data.text);
-    const occ = expandCalendar(cal, e.data.now);
-    self.postMessage({ ok: true, cal, occ });
+    self.postMessage({ ok: true, cal, ...expandDates(cal, calendarWindow(cal, e.data.now)) });
   } catch {
     self.postMessage({ ok: false });
   }
