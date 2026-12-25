@@ -35,7 +35,7 @@ const VIEWS: Array<[string, string, string]> = [
   ["dashboard", "/dashboard", "text=Storage breakdown"],
   ["files", "/files", "[data-testid=nav-files]"],
   ["sync", "/sync", "[data-testid=nav-sync]"],
-  ["lan", "/lan-transfer", "text=/room code/i"],
+  ["lan", "/lan-transfer", "[data-testid=share-with-computer]"],
 ];
 
 test.setTimeout(300_000);

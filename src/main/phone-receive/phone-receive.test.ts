@@ -10,6 +10,9 @@ import { openLibrary } from "./library.ts";
 import { localAddresses, pairingLink } from "./link.ts";
 import { fileNameFor, mediaExtension, safeSegment, stemOf } from "./names.ts";
 import { startReceiver, type PairedDevice, type Receiver } from "./server.ts";
+import { WALL_CELLS } from "./types.ts";
+import { Speed, Wall } from "./wall.ts";
+import { linuxIsSlowBand, macIsSlowBand, windowsIsSlowBand } from "./wifi.ts";
 
 const identity = createIdentity();
 let dir: string;
@@ -18,6 +21,7 @@ let receiver: Receiver;
 let devices: PairedDevice[];
 let log: string[];
 let net: number;
+let slot: number | null;
 let agent: Agent;
 
 async function start() {
@@ -27,10 +31,11 @@ async function start() {
     remember: async (d) => { devices = [...devices.filter((x) => x.id !== d.id), d]; },
     library: () => openLibrary(folder, join(dir, "record", "phone.jsonl")),
     events: {
-      connected: (d) => log.push(`connected ${d.name}`),
-      planned: (f, b) => log.push(`plan ${f} ${b}`),
+      connected: (d, address) => { assert.equal(address, "127.0.0.1"); log.push(`connected ${d.name}`); },
+      planned: (f, b, more) => log.push(`plan ${f} ${b}${more ? " so far" : ""}`),
       progress: (b) => { net += b; },
-      received: (n) => log.push(`got ${n}`),
+      received: (f) => { log.push(`got ${f.kind} ${f.size}`); return slot; },
+      preview: (n, src) => log.push(`picture ${n} ${src}`),
       finished: (f) => log.push(`done ${f}`),
     },
   });
@@ -39,7 +44,7 @@ async function start() {
 beforeEach(async () => {
   dir = await fsp.mkdtemp(join(tmpdir(), "phone-receive-"));
   folder = join(dir, "iPhone");
-  devices = []; log = []; net = 0;
+  devices = []; log = []; net = 0; slot = null;
   agent = new Agent({ keepAlive: true });
   await start();
 });
@@ -199,4 +204,77 @@ test("a refusal in the middle of a big body reaches the phone", async () => {
     req.write(randomBytes(4_000_000));
   });
   assert.equal(answer, 415);
+});
+
+test("a picture is taken only when it was asked for, and only as a JPEG", async () => {
+  const token = await pair();
+  assert.deepEqual((await send(token, photo("a"), randomBytes(10))).body, { bytes: 10 });
+  slot = 7;
+  assert.deepEqual((await send(token, photo("b"), randomBytes(10))).body, { bytes: 10, preview: 7 });
+  const image = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(500)]).toString("base64");
+  assert.equal((await call("POST", "/v1/preview", token, { slot: 7, image })).status, 200);
+  assert.equal(log.at(-1), `picture 7 data:image/jpeg;base64,${image}`);
+  for (const bad of ["PHN2Zz4=", `${image}"><script>`, "/9j/".padEnd(200_000, "A")]) {
+    assert.equal((await call("POST", "/v1/preview", token, { slot: 7, image: bad })).status, 400);
+  }
+  assert.equal((await call("POST", "/v1/preview", "x".repeat(20), { slot: 7, image })).status, 401);
+});
+
+test("the wall fills from the first photo on, in order, then goes on all over", () => {
+  const wall = new Wall();
+  const cells: number[] = [];
+  for (let i = 0; i < WALL_CELLS * 3; i++) cells.push(wall.place(wall.ask("original", i * 200)!)!);
+  assert.deepEqual(cells.slice(0, WALL_CELLS), Array.from({ length: WALL_CELLS }, (_, i) => i));
+  for (const round of [1, 2]) assert.equal(new Set(cells.slice(round * WALL_CELLS, (round + 1) * WALL_CELLS)).size, WALL_CELLS, "every square has its turn");
+});
+
+test("pictures are asked for a few times a second, and never for the motion of a Live Photo", () => {
+  const wall = new Wall();
+  let asked = 0;
+  for (let ms = 0; ms < 10_000; ms += 10) if (wall.ask("original", ms) !== null) asked++;
+  assert.equal(asked, 50);
+  assert.equal(wall.ask("pairedVideo", 60_000), null);
+});
+
+test("a photo without a picture leaves no hole, and a picture nobody asked for is not shown", () => {
+  const wall = new Wall();
+  wall.ask("original", 0);
+  const second = wall.ask("original", 1000)!;
+  assert.equal(wall.place(second), 0);
+  assert.equal(wall.place(second), null, "once each");
+  assert.equal(wall.place(999), null);
+});
+
+test("the speed is that of the last seconds", () => {
+  const speed = new Speed();
+  assert.equal(speed.add(100, 0), 0);
+  for (let t = 500; t <= 10_000; t += 500) speed.add(500, t);
+  assert.equal(speed.add(0, 10_000), 1000);
+  let now = 0;
+  for (let t = 10_500; t <= 20_000; t += 500) now = speed.add(5000, t);
+  assert.equal(now, 10_000);
+});
+
+test("the slow band is read on each system, and any doubt is a no", () => {
+  const mac = (channel: string) => `Wi-Fi:
+
+      Interfaces:
+        en0:
+          Status: Connected
+          Current Network Information:
+            Home:
+              PHY Mode: 802.11n
+              Channel: ${channel}
+          Other Local Wi-Fi Networks:
+            Next door:
+              Channel: 5 (2GHz, 20MHz)
+`;
+  assert.equal(macIsSlowBand(mac("10 (2GHz, 20MHz)"), "en0"), true);
+  assert.equal(macIsSlowBand(mac("149 (5GHz, 80MHz)"), "en0"), false);
+  assert.equal(macIsSlowBand(mac("10 (2GHz, 20MHz)"), "en7"), false, "the phone came in over the cable");
+  assert.equal(windowsIsSlowBand("    Band                   : 2.4 GHz\r\n"), true);
+  assert.equal(windowsIsSlowBand("    Bant                   : 5 GHz\r\n    Kanal : 36\r\n"), false);
+  assert.equal(linuxIsSlowBand("Connected to aa:bb (on wlan0)\n\tfreq: 2437\n"), true);
+  assert.equal(linuxIsSlowBand("Connected to aa:bb (on wlan0)\n\tfreq: 5745.0\n"), false);
+  assert.equal(linuxIsSlowBand(""), false);
 });

@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { autoDir, ipcErrorText, useAutoDir } from "@/lib/bidi-ui";
 import {
   AlertCircle,
-  ArrowUpDown,
+  ArrowLeftRight,
+  ArrowRight,
   Check,
   Copy,
+  Laptop,
   Loader2,
   MonitorSmartphone,
-  Plus,
-  Smartphone,
   Unplug,
   Upload,
   FileCheck2,
@@ -24,17 +24,9 @@ import { ipcSink, signalTransport } from "@/lib/lan-transport";
 import { formatBytes } from "@/lib/format";
 import { t as translate, useT } from "@/lib/i18n";
 import { PhoneReceive } from "@/components/lan/PhoneReceive";
-import type { MessageKey } from "../../i18n/keys";
 
-/** The four "How it works" steps; each message carries its own number. */
-const HOW_IT_WORKS: MessageKey[] = [
-  "lan-transfer.label.oneOneDeviceCreatesARoomAndGetsA",
-  "lan-transfer.label.twoTheOtherDeviceJoinsUsingThatCode",
-  "lan-transfer.label.threeFilesGoStraightBetweenTheTwoDevicesNever",
-  "lan-transfer.description.fourBothDevicesMustBeOnTheSameNetwork",
-];
-
-type Mode = "idle" | "hosting" | "joining" | "phone";
+/** "computer": this computer shows its code. "joined": the code of the other one was typed here. */
+type Mode = "idle" | "phone" | "computer" | "joined";
 
 interface ReceivedFile {
   name: string;
@@ -58,8 +50,8 @@ interface ReceivingFile {
   total: number;
 }
 
-/** What a code looks like. Not a word in any language. */
-const CODE_EXAMPLE = "K7MPX-4QR2B";
+/** The shape of a code, and clearly not one. Not a word in any language. */
+const CODE_SHAPE = "XXXXX-XXXXX";
 /** A gigabit network moves a thousand chunks a second; nobody reads that many numbers. */
 const PROGRESS_EVERY_MS = 100;
 
@@ -70,6 +62,7 @@ export function LanTransferPage() {
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
   const [connection, setConnection] = useState<"waiting" | "connected" | "ended">("waiting");
+  const [everConnected, setEverConnected] = useState(false);
   const [received, setReceived] = useState<ReceivedFile[]>([]);
   const [receiving, setReceiving] = useState<ReceivingFile | null>(null);
   const [sends, setSends] = useState<SendRow[]>([]);
@@ -77,6 +70,8 @@ export function LanTransferPage() {
   const sessionRef = useRef<LanSession | null>(null);
   const goneRef = useRef(false);
   const nextKey = useRef(0);
+  /** Counts what the person chose. A room that is ready after they went on to something else is closed. */
+  const choice = useRef(0);
 
   // One place to wire a new session's callbacks, whichever side opened it.
   const adopt = useCallback((session: LanSession): boolean => {
@@ -89,7 +84,7 @@ export function LanTransferPage() {
     const mine = () => sessionRef.current === session;
     session.onState = (state: LanState) => {
       if (!mine()) return;
-      if (state === "connected") setConnection("connected");
+      if (state === "connected") { setConnection("connected"); setEverConnected(true); }
       else if (state === "closed" || state === "failed") {
         setConnection("ended");
         setReceiving(null);
@@ -115,7 +110,10 @@ export function LanTransferPage() {
       setReceiving(null);
       toast.error(raw ? ipcErrorText(message, translate("lan-transfer.error.transferFailed")) : message);
     };
+    const before = sessionRef.current;
     sessionRef.current = session;
+    // Typing the other computer's code replaces the room this one had open.
+    void before?.close();
     setConnection(session.ended ? "ended" : "waiting");
     return true;
   }, []);
@@ -133,34 +131,45 @@ export function LanTransferPage() {
   }, []);
 
   const createMut = useMutation({
-    mutationFn: () => LanSession.host({ transport: signalTransport, sink: ipcSink }),
-    onSuccess: (session) => {
-      if (!adopt(session)) return;
-      setRoomCode(session.roomCode);
-      setMode("hosting");
+    mutationFn: (_choice: number) => LanSession.host({ transport: signalTransport, sink: ipcSink }),
+    onSuccess: (session, mine) => {
+      if (mine !== choice.current) return void session.close();
+      if (adopt(session)) setRoomCode(session.roomCode);
     },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("lan-transfer.error.failedToCreateRoom")),
   });
 
   const joinMut = useMutation({
-    mutationFn: (code: string) => LanSession.join({ transport: signalTransport, sink: ipcSink }, code),
-    onSuccess: (session) => {
-      if (adopt(session)) setMode("joining");
+    mutationFn: ({ code }: { code: string; mine: number }) => LanSession.join({ transport: signalTransport, sink: ipcSink }, code),
+    onSuccess: (session, { mine }) => {
+      if (mine !== choice.current) return void session.close();
+      choice.current++;
+      if (adopt(session)) setMode("joined");
     },
-    onError: (e) => toast.error(e instanceof ApiError ? autoDir(e.message) : t("lan-transfer.error.failedToJoinRoom")),
+    onError: (e, { mine }) => {
+      if (mine === choice.current) toast.error(e instanceof ApiError ? autoDir(e.message) : t("lan-transfer.error.failedToJoinRoom"));
+    },
   });
 
-  const busy = createMut.isPending || joinMut.isPending;
+  const showCode = () => {
+    setMode("computer");
+    setRoomCode("");
+    setConnection("waiting");
+    createMut.mutate(++choice.current);
+  };
+  const join = () => joinMut.mutate({ code: typedCode, mine: choice.current });
+
   const typedCode = normaliseRoomCode(joinCode);
-  const canJoin = typedCode.length === ROOM_CODE_LENGTH && !busy;
+  const canJoin = typedCode.length === ROOM_CODE_LENGTH && !joinMut.isPending;
 
   const leave = () => {
+    choice.current++;
     const session = sessionRef.current;
     sessionRef.current = null;
     void session?.close();
     setMode("idle");
     setRoomCode("");
     setJoinCode("");
+    setEverConnected(false);
     setConnection("waiting");
     setReceived([]);
     setReceiving(null);
@@ -223,176 +232,168 @@ export function LanTransferPage() {
     if (files.length) void sendFiles(files);
   };
 
-  const panel = (
-    <TransferPanel
-      connected={connection === "connected"}
-      sends={sends}
-      receiving={receiving}
-      received={received}
-      onFiles={(files) => void sendFiles(files)}
-      onDropped={onDropped}
-    />
-  );
+  if (mode === "phone") {
+    return (
+      <div className="mx-auto flex min-h-full max-w-[1100px] items-center justify-center lg:px-4" data-testid="lan-transfer-page">
+        <PhoneReceive onClose={() => setMode("idle")} />
+      </div>
+    );
+  }
 
-  return (
-    <div className="flex min-h-full flex-col items-center justify-center" data-testid="lan-transfer-page">
-      <div className="w-full max-w-md space-y-6">
-        {/* Header */}
+  if (mode === "idle") {
+    return (
+      <Centered wide>
         <div className="text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--color-primary)]/10">
-            <ArrowUpDown size={28} className="text-[var(--color-primary-text)]" />
+          <p className="text-sm text-[var(--color-text-muted)]">{t("lan-transfer.heading.lanTransfer")}</p>
+          <h1 className="mt-2 text-balance text-3xl font-bold leading-tight tracking-tight">{t("lan-transfer.heading.whatDoYouWantToDo")}</h1>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Choice
+            testId="receive-from-phone"
+            onClick={() => setMode("phone")}
+            picture={<><Phone /><ArrowRight size={24} className="rtl:-scale-x-100" /><Laptop size={72} strokeWidth={1.1} /></>}
+            title={t("phone-receive.heading.receiveFromPhone")}
+            text={t("phone-receive.description.getAllPhotosAndVideos")}
+          />
+          <Choice
+            testId="share-with-computer"
+            onClick={showCode}
+            picture={<><Laptop size={72} strokeWidth={1.1} /><ArrowLeftRight size={24} /><Laptop size={72} strokeWidth={1.1} /></>}
+            title={t("lan-transfer.heading.shareWithAnotherComputer")}
+            text={t("lan-transfer.description.sendOrReceiveAnyFiles")}
+          />
+        </div>
+        <p className="text-balance text-center text-sm text-[var(--color-text-muted)]">{t("lan-transfer.description.sameWiFiAndPrivate")}</p>
+      </Centered>
+    );
+  }
+
+  // Nobody has connected with this computer's code yet.
+  if (mode === "computer" && !everConnected) {
+    const noCode = createMut.isError || connection === "ended";
+    return (
+      <Centered>
+        <h1 className="text-balance text-center text-3xl font-bold leading-tight tracking-tight">{t("lan-transfer.heading.connectTheTwoComputers")}</h1>
+
+        <section className="rounded-2xl border border-[var(--color-border)] p-6 text-center">
+          <p className="text-balance text-sm">{t("lan-transfer.description.openLanTransferThere")}</p>
+          <div className="my-5 flex h-12 items-center justify-center gap-3">
+            {noCode ? (
+              <button onClick={showCode} className={PRIMARY}>{t("lan-transfer.action.getANewCode")}</button>
+            ) : roomCode ? (
+              <>
+                <span dir="ltr" data-testid="room-code" className="whitespace-nowrap font-mono text-4xl font-bold tracking-[0.12em]">{formatRoomCode(roomCode)}</span>
+                <button onClick={copyCode} aria-label={t("lan-transfer.accessibility.copyCode")} className="rounded-lg border border-[var(--color-border)] p-2 transition-colors hover:bg-[var(--color-bg-secondary)]">
+                  {copied ? <Check size={16} className="text-[var(--color-primary-text)]" /> : <Copy size={16} />}
+                </button>
+              </>
+            ) : (
+              <Loader2 size={24} className="animate-spin text-[var(--color-text-muted)]" aria-hidden />
+            )}
           </div>
-          <h1 className="text-2xl font-semibold">{t("lan-transfer.heading.lanTransfer")}</h1>
-          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            {t("lan-transfer.description.transferFilesDirectlyBetweenDevicesOnTheSameNetwork")}
-          </p>
+          {noCode
+            ? <p role="alert" className="text-sm text-[var(--color-danger)]">{t(createMut.isError ? "lan-transfer.error.couldNotGetACode" : "lan-transfer.error.codeExpired")}</p>
+            : <ConnectionLine connection="waiting" />}
+        </section>
+
+        <div className="flex items-center gap-4 text-sm text-[var(--color-text-muted)]">
+          <span className="h-px flex-1 bg-[var(--color-border)]" />{t("common.label.or")}<span className="h-px flex-1 bg-[var(--color-border)]" />
         </div>
 
-        {mode === "phone" && <PhoneReceive onClose={() => setMode("idle")} />}
-
-        {mode === "idle" && (
-          <div className="space-y-3">
-            <button
-              onClick={() => setMode("phone")}
-              disabled={busy}
-              data-testid="receive-from-phone"
-              className="flex w-full items-center gap-4 rounded-xl border p-5 text-start hover:bg-[var(--color-bg-secondary)] transition-colors"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-primary)]/10">
-                <Smartphone size={20} className="text-[var(--color-primary-text)]" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold">{t("phone-receive.heading.receiveFromPhone")}</p>
-                <p className="text-xs text-[var(--color-text-muted)]">{t("phone-receive.description.getAllPhotosAndVideos")}</p>
-              </div>
-            </button>
-
-            <button
-              onClick={() => createMut.mutate()}
-              disabled={busy}
-              className="flex w-full items-center gap-4 rounded-xl border p-5 text-start hover:bg-[var(--color-bg-secondary)] transition-colors"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-primary)]/10">
-                {createMut.isPending
-                  ? <Loader2 size={20} className="animate-spin text-[var(--color-primary-text)]" />
-                  : <Plus size={20} className="text-[var(--color-primary-text)]" />}
-              </div>
-              <div>
-                <p className="text-sm font-semibold">{t("lan-transfer.label.createARoom")}</p>
-                <p className="text-xs text-[var(--color-text-muted)]">
-                  {t("lan-transfer.description.getACodeToShareWithTheOtherDevice")}
-                </p>
-              </div>
-            </button>
-
-            <div className="rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }}>
-              <p className="text-sm font-semibold">{t("lan-transfer.label.joinARoom")}</p>
-              <p className="mb-3 text-xs text-[var(--color-text-muted)]">
-                {t("lan-transfer.label.enterTheCodeFromTheOtherDevice")}
-              </p>
-              <div className="flex gap-2">
-                <input
-                  value={joinCode}
-                  onChange={(e) => {
-                    // A text that is still being composed (an Asian keyboard)
-                    // must not be rewritten under the person's hands.
-                    const composing = (e.nativeEvent as InputEvent).isComposing;
-                    setJoinCode(composing ? e.target.value : formatRoomCode(normaliseRoomCode(e.target.value)));
-                  }}
-                  onCompositionEnd={(e) => setJoinCode(formatRoomCode(normaliseRoomCode(e.currentTarget.value)))}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing && canJoin) joinMut.mutate(typedCode);
-                  }}
-                  placeholder={CODE_EXAMPLE}
-                  aria-label={t("lan-transfer.label.enterTheCodeFromTheOtherDevice")}
-                  dir="ltr"
-                  autoComplete="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  className="ltr-value flex-1 rounded-lg border px-3 py-2 font-mono text-sm"
-                  style={{ borderColor: "var(--color-border)", background: "var(--color-bg)" }}
-                />
-                <button
-                  onClick={() => joinMut.mutate(typedCode)}
-                  disabled={!canJoin}
-                  className="rounded-lg px-4 py-2 text-sm font-medium text-[var(--color-primary-fg)] disabled:opacity-50"
-                  style={{ background: "var(--color-primary)" }}
-                >
-                  {joinMut.isPending ? t("lan-transfer.status.joining") : t("lan-transfer.action.join")}
-                </button>
-              </div>
-            </div>
-
-            <div className="rounded-xl border p-5" style={{ borderColor: "var(--color-border)" }}>
-              <p className="mb-2 text-sm font-semibold">{t("lan-transfer.label.howItWorks")}</p>
-              <ul className="space-y-1 text-xs text-[var(--color-text-muted)]">
-                {HOW_IT_WORKS.map((key) => <li key={key}>{t(key)}</li>)}
-              </ul>
-            </div>
-          </div>
-        )}
-
-        {mode === "hosting" && (
-          <div className="space-y-4">
-            <div className="rounded-xl border p-6 text-center" style={{ borderColor: "var(--color-border)" }}>
-              {/* A code lets one device in. After that it opens nothing. */}
-              {connection === "waiting" && (
-                <>
-                  <p className="mb-2 text-sm text-[var(--color-text-secondary)]">
-                    {t("lan-transfer.label.shareThisCodeWithTheOtherDevice")}
-                  </p>
-                  <div className="mb-3 flex items-center justify-center gap-3">
-                    <span dir="ltr" className="whitespace-nowrap text-4xl font-bold tracking-[0.2em] font-mono">{formatRoomCode(roomCode)}</span>
-                    <button
-                      onClick={copyCode}
-                      aria-label={t("lan-transfer.accessibility.copyCode")}
-                      className="rounded-lg border p-2 hover:bg-[var(--color-bg-secondary)]"
-                      style={{ borderColor: "var(--color-border)" }}
-                    >
-                      {copied ? <Check size={16} className="text-[var(--color-primary-text)]" /> : <Copy size={16} />}
-                    </button>
-                  </div>
-                </>
-              )}
-              <ConnectionLine connection={connection} />
-            </div>
-            {panel}
-            <button
-              onClick={leave}
-              className="w-full rounded-lg border px-4 py-2 text-sm hover:bg-[var(--color-bg-secondary)]"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              {connection === "connected" ? t("lan-transfer.action.disconnect") : connection === "ended" ? t("common.close") : t("common.cancel")}
+        <section className="space-y-3">
+          <label htmlFor="lan-code" className="block text-center text-sm">{t("lan-transfer.label.typeTheOtherCode")}</label>
+          <div className="flex gap-2">
+            <input
+              id="lan-code"
+              value={joinCode}
+              onChange={(e) => {
+                // A text that is still being composed (an Asian keyboard)
+                // must not be rewritten under the person's hands.
+                const composing = (e.nativeEvent as InputEvent).isComposing;
+                setJoinCode(composing ? e.target.value : formatRoomCode(normaliseRoomCode(e.target.value)));
+              }}
+              onCompositionEnd={(e) => setJoinCode(formatRoomCode(normaliseRoomCode(e.currentTarget.value)))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && canJoin) join();
+              }}
+              placeholder={CODE_SHAPE}
+              dir="ltr"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="ltr-value h-11 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 text-center font-mono text-lg tracking-[0.08em]"
+            />
+            <button onClick={join} disabled={!canJoin} className={PRIMARY}>
+              {joinMut.isPending ? t("lan-transfer.status.connecting") : t("lan-transfer.action.connect")}
             </button>
           </div>
-        )}
+        </section>
 
-        {mode === "joining" && (
-          <div className="space-y-4">
-            <div className="rounded-xl border p-6 text-center" style={{ borderColor: "var(--color-border)" }}>
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
-                <MonitorSmartphone size={24} className="text-[var(--color-primary-text)]" />
-              </div>
-              <ConnectionLine connection={connection} />
-            </div>
-            {panel}
-            <button
-              onClick={leave}
-              className="w-full rounded-lg border px-4 py-2 text-sm hover:bg-[var(--color-bg-secondary)]"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              {connection === "ended" ? t("common.close") : t("lan-transfer.action.disconnect")}
-            </button>
-          </div>
-        )}
+        <button onClick={leave} className={QUIET}>{t("common.cancel")}</button>
+      </Centered>
+    );
+  }
+
+  return (
+    <Centered>
+      <div className="rounded-2xl border border-[var(--color-border)] p-6 text-center">
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-primary)]/10">
+          <MonitorSmartphone size={24} className="text-[var(--color-primary-text)]" />
+        </div>
+        <ConnectionLine connection={connection} joining={mode === "joined"} />
       </div>
+      <TransferPanel
+        connected={connection === "connected"}
+        sends={sends}
+        receiving={receiving}
+        received={received}
+        onFiles={(files) => void sendFiles(files)}
+        onDropped={onDropped}
+      />
+      <button onClick={leave} className={QUIET}>
+        {connection === "ended" ? t("common.close") : t("lan-transfer.action.disconnect")}
+      </button>
+    </Centered>
+  );
+}
+
+const PRIMARY = "h-11 shrink-0 rounded-lg bg-[var(--color-primary)] px-5 text-sm font-semibold text-[var(--color-primary-fg)] disabled:opacity-50";
+const QUIET = "h-10 w-full rounded-lg border border-[var(--color-border)] px-4 text-sm font-medium transition-colors hover:bg-[var(--color-bg-secondary)]";
+
+function Centered({ wide, children }: { wide?: boolean; children: ReactNode }) {
+  return (
+    <div className="flex min-h-full flex-col items-center justify-center" data-testid="lan-transfer-page">
+      <div className={`w-full ${wide ? "max-w-3xl space-y-8" : "max-w-md space-y-6"}`}>{children}</div>
     </div>
   );
 }
 
-function ConnectionLine({ connection }: { connection: "waiting" | "connected" | "ended" }) {
+/** Lucide's phone is as wide as a tablet beside the laptop. */
+function Phone() {
+  return (
+    <svg width="36" height="66" viewBox="0 0 36 66" fill="none" stroke="currentColor" strokeWidth="3.3" strokeLinecap="round">
+      <rect x="2" y="2" width="32" height="62" rx="7" />
+      <path d="M14 55.5h8" />
+    </svg>
+  );
+}
+
+/** One of the two things this page does, as a card that is a button. */
+function Choice({ picture, title, text, testId, onClick }: { picture: ReactNode; title: string; text: string; testId: string; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      data-testid={testId}
+      className="flex flex-col items-center rounded-2xl border border-[var(--color-border)] px-6 pb-7 pt-10 text-center transition-colors hover:border-[var(--color-text-muted)] hover:bg-[var(--color-bg-secondary)]"
+    >
+      <span aria-hidden className="flex h-20 items-center gap-4 text-[var(--color-text)]">{picture}</span>
+      <span className="mt-6 text-lg font-semibold">{title}</span>
+      <span className="mt-1.5 text-balance text-sm text-[var(--color-text-muted)]">{text}</span>
+    </button>
+  );
+}
+
+function ConnectionLine({ connection, joining }: { connection: "waiting" | "connected" | "ended"; joining?: boolean }) {
   const t = useT();
   if (connection === "connected") {
     return (
@@ -413,7 +414,7 @@ function ConnectionLine({ connection }: { connection: "waiting" | "connected" | 
   return (
     <div className="flex items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]">
       <Loader2 size={14} className="animate-spin" />
-      {t("lan-transfer.status.waitingForTheOtherDeviceToJoin")}
+      {t(joining ? "lan-transfer.status.connecting" : "lan-transfer.status.waitingForTheOtherComputer")}
     </div>
   );
 }

@@ -211,3 +211,15 @@ test("a sync root inside a sensitive folder is itself sensitive", () => {
   assert.equal(sensitiveRootReason("/Users/u/dosya"), null);
   assert.equal(sensitiveRootReason("C:\\Users\\u\\dosya"), null);
 });
+
+test("chat, mail, download and game programs that run what they find in their folder", () => {
+  for (const p of [
+    ".irssi/scripts/autorun/x.pl", ".weechat/python/autoload/x.py", ".mutt/muttrc", ".neomuttrc", ".newsboat/config",
+    ".mailfilters/list", ".mailfilter", ".lftp/rc", ".lftprc", ".aria2/aria2.conf", ".rtorrent.rc", ".minecraft/mods/x.jar",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+  for (const p of [".minecraft/saves/World/level.dat", "minecraft/mods/x.jar", "irssi/notes.txt", "lftp.md"]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});

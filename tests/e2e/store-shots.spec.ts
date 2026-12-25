@@ -34,7 +34,7 @@ const VIEWS: Array<{ name: string; route: string; clicks?: string[]; ready: stri
   { name: "dashboard", route: "/dashboard", ready: "text=Storage breakdown" },
   { name: "files", route: "/files", ready: "[data-testid=nav-files]" },
   { name: "sync", route: "/sync", ready: "[data-testid=nav-sync]" },
-  { name: "lan", route: "/lan-transfer", ready: "text=/room code/i" },
+  { name: "lan", route: "/lan-transfer", ready: "[data-testid=share-with-computer]" },
   { name: "appearance", route: "/profile", clicks: ["button:has-text(\"Appearance\")"], ready: "text=/theme/i" },
   // The add-folder modal: step 1 with the Documents preset chosen, then step 2 (sync modes).
   { name: "add-folder", route: "/sync", clicks: ["button:has-text(\"Add sync folder\")", "button:has-text(\"Documents\")"], ready: "text=Add sync folder" },

@@ -51,6 +51,8 @@ async function page() {
   await act(async () => root!.render(<QueryClientProvider client={new QueryClient()}><LanTransferPage /></QueryClientProvider>));
 }
 
+const openComputers = () => click(container.querySelector<HTMLElement>('[data-testid="share-with-computer"]')!);
+
 /** The innermost elements whose whole text is this. */
 const all = (text: string) => [...container.querySelectorAll<HTMLElement>("*")].filter((el) =>
   el.textContent === text && ![...el.children].some((c) => c.textContent === text));
@@ -58,7 +60,7 @@ const shows = (text: string) => all(text).length > 0;
 const click = async (el: HTMLElement) => { await act(async () => el.click()); await settle(); };
 
 const codeField = () => container.querySelector<HTMLInputElement>('input:not([type="file"])')!;
-const joinButton = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Join")!;
+const joinButton = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Connect")!;
 const type = (value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(codeField(), value);
   codeField().dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -72,7 +74,7 @@ const file = (name: string, size = 10) => new File([new Uint8Array(size)], name)
 async function connected(session = fakeSession()) {
   host.mockResolvedValue(session);
   await page();
-  await click(all("Create a room")[0]);
+  await openComputers();
   expect(shows("K7MPX-4QR2B")).toBe(true);
   act(() => session.onState?.("connected"));
   const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -83,10 +85,23 @@ async function connected(session = fakeSession()) {
   return { session, picker, pick };
 }
 
-describe("joining a room", () => {
-  it("takes the code the other device shows, in any spelling, and joins with it", async () => {
+describe("connecting two computers", () => {
+  it("asks one question first, and shows a code as soon as the computer is chosen", async () => {
+    host.mockResolvedValue(fakeSession());
+    await page();
+    expect(container.querySelectorAll("button")).toHaveLength(2);
+    expect(host).not.toHaveBeenCalled();
+    await openComputers();
+    expect(shows("K7MPX-4QR2B")).toBe(true);
+    expect(shows("Waiting for the other computer")).toBe(true);
+  });
+
+  it("takes the code the other computer shows, in any spelling, and gives up its own", async () => {
+    const mine = fakeSession();
+    host.mockResolvedValue(mine);
     join.mockResolvedValue(fakeSession());
     await page();
+    await openComputers();
     await type("k7mpx");
     expect(codeField().value).toBe("K7MPX");
     expect(joinButton().disabled).toBe(true);
@@ -98,11 +113,15 @@ describe("joining a room", () => {
     await click(joinButton());
     expect(join).toHaveBeenCalledTimes(1);
     expect(join.mock.calls[0][1]).toBe("K7MPX4QR2B");
+    expect(mine.close).toHaveBeenCalled();
+    expect(shows("Connecting")).toBe(true);
   });
 
-  it("joins on Enter, and not with half a code", async () => {
+  it("connects on Enter, and not with half a code", async () => {
+    host.mockResolvedValue(fakeSession());
     join.mockResolvedValue(fakeSession());
     await page();
+    await openComputers();
     await type("K7MP");
     await enter();
     expect(join).not.toHaveBeenCalled();
@@ -111,18 +130,54 @@ describe("joining a room", () => {
     expect(join).toHaveBeenCalledTimes(1);
   });
 
-  it("closes a room that is ready only after the page was left", async () => {
+  it("a wrong code leaves its own one standing", async () => {
+    const mine = fakeSession();
+    host.mockResolvedValue(mine);
+    join.mockRejectedValue(new Error("no such room"));
+    await page();
+    await openComputers();
+    await type("AAAAA-AAAAA");
+    await click(joinButton());
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(shows("K7MPX-4QR2B")).toBe(true);
+    expect(mine.close).not.toHaveBeenCalled();
+  });
+
+  it("offers a new code when the old one ran out, or none came", async () => {
+    const old = fakeSession();
+    host.mockResolvedValueOnce(old);
+    await page();
+    await openComputers();
+    act(() => old.onState?.("failed"));
+    expect(shows("This code no longer works.")).toBe(true);
+    expect(shows("K7MPX-4QR2B")).toBe(false);
+
+    host.mockRejectedValueOnce(new Error("offline"));
+    await click(all("Get a new code")[0]);
+    expect(shows("Could not get a code. Check your internet connection.")).toBe(true);
+
+    host.mockResolvedValueOnce(fakeSession());
+    await click(all("Get a new code")[0]);
+    expect(shows("K7MPX-4QR2B")).toBe(true);
+    expect(shows("Waiting for the other computer")).toBe(true);
+  });
+
+  it.each(["the page was left", "it was cancelled", "the other code was typed first"])("closes a room that is ready only after %s", async (why) => {
     let ready = (_: unknown) => {};
     host.mockReturnValue(new Promise((r) => { ready = r; }));
+    const other = fakeSession();
+    join.mockResolvedValue(other);
     await page();
-    await click(all("Create a room")[0]);
+    await openComputers();
     expect(host).toHaveBeenCalled();
-    act(() => root!.unmount());
-    root = null;
+    if (why === "the page was left") { act(() => root!.unmount()); root = null; }
+    else if (why === "it was cancelled") await click(all("Cancel")[0]);
+    else { await type("K7MPX-4QR2B"); await enter(); }
     const session = fakeSession();
     ready(session);
     await settle();
     expect(session.close).toHaveBeenCalled();
+    expect(other.close).not.toHaveBeenCalled();
   });
 });
 

@@ -492,13 +492,13 @@ function createRoom(c: HTMLElement): HTMLButtonElement | null {
   return c.querySelector('button:not([data-testid="receive-from-phone"])');
 }
 
-/** sha1 of the English textContent at the base commit (2b6ee1e7a), before this task. */
+/** sha1 of the English textContent. A new one only when the words of a screen were changed on purpose. */
 const EN_SCREENS: Array<{ name: string; node: () => ReactNode; url?: string; setup?: () => void; hash: string }> = [
   { name: "files list", node: () => <FileBrowserPage />, url: "/files?folder=d9", setup: () => localStorage.setItem("dosya_files_view", "table"), hash: "79b3b9fb93ac" },
   { name: "files grid", node: () => <FileBrowserPage />, url: "/files?folder=d9", setup: () => localStorage.setItem("dosya_files_view", "card"), hash: "9bfd6c49ad6d" },
   { name: "detail panel", node: () => detail(HEBREW), hash: "1e42708b6e82" },
   { name: "sync", node: () => <SyncPage />, url: "/sync", setup: () => { syncState.status = syncStatus(); }, hash: "3e3d5844444a" },
-  { name: "lan transfer", node: () => <LanTransferPage />, hash: "7d82fe86d0c4" },
+  { name: "lan transfer", node: () => <LanTransferPage />, hash: "45d30f251843" },
 ];
 
 describe.each(EN_SCREENS)("English $name", (s) => {

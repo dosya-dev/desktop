@@ -18,40 +18,34 @@ import { test, expect, navigateTo } from "../fixtures";
  */
 
 test.describe("LAN Transfer", () => {
-  test("creating a room renders the code the API returned", async ({ appPage }) => {
+  test("choosing the other computer shows the code the API returned, and waits", async ({ appPage }) => {
     await navigateTo(appPage, "/lan-transfer");
+    if (process.env.SHOTS) await appPage.screenshot({ path: `${process.env.SHOTS}/lan-first.png` });
+    await appPage.getByTestId("share-with-computer").click();
 
-    await appPage.getByText("Create a room").click();
-
-    const code = appPage.locator(".font-mono.text-4xl");
-    await expect(code).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
-  });
-
-  test("the room card offers the code for copying, and waits for the peer", async ({ appPage }) => {
-    await navigateTo(appPage, "/lan-transfer");
-    await appPage.getByText("Create a room").click();
-
-    await expect(appPage.getByText("Share this code with the other device")).toBeVisible();
+    await expect(appPage.getByTestId("room-code")).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
     await expect(appPage.getByRole("button", { name: "Copy code" })).toBeVisible();
-    // Until a peer actually connects the card must say so - it used to claim
+    // Until a peer actually connects the page must say so - it used to claim
     // "Device connected! Ready to transfer." off a local flag that nothing
     // but the join request had set.
-    await expect(appPage.getByText(/Waiting for the other device/)).toBeVisible();
+    await expect(appPage.getByText("Waiting for the other computer")).toBeVisible();
     await expect(appPage.getByText("Drop files to send")).toBeHidden();
+    if (process.env.SHOTS) await appPage.screenshot({ path: `${process.env.SHOTS}/lan-computer.png` });
   });
 
-  test("the join button stays disabled until a whole code is entered", async ({ appPage }) => {
+  test("the connect button stays disabled until a whole code is entered", async ({ appPage }) => {
     await navigateTo(appPage, "/lan-transfer");
+    await appPage.getByTestId("share-with-computer").click();
 
-    const join = appPage.getByRole("button", { name: "Join" });
-    await expect(join).toBeDisabled();
+    const connect = appPage.getByRole("button", { name: "Connect", exact: true });
+    await expect(connect).toBeDisabled();
 
-    const code = appPage.getByRole("textbox", { name: "Enter the code from the other device" });
+    const code = appPage.getByRole("textbox", { name: "Type the code from the other computer here" });
     await code.fill("k7mpx");
-    await expect(join).toBeDisabled();
+    await expect(connect).toBeDisabled();
 
     await code.fill("k7mpx 4qr2b");
     await expect(code).toHaveValue("K7MPX-4QR2B");
-    await expect(join).toBeEnabled();
+    await expect(connect).toBeEnabled();
   });
 });

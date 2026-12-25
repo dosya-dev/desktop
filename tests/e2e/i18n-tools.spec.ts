@@ -97,16 +97,14 @@ test.describe("tool pages in Turkish", () => {
     await inTurkish(page, "/lan-transfer");
     const root = page.getByTestId("lan-transfer-page");
 
-    await expect(root.getByRole("heading", { name: "LAN aktarımı" })).toBeVisible();
-    await expect(root).toContainText("Oda oluşturma");
-    await expect(root).toContainText("2. Diğer cihaz bu kodla katılır");
-    await expect(root.getByRole("textbox", { name: "Diğer cihazdaki kodu girin" })).toBeVisible();
+    await expect(root.getByTestId("receive-from-phone")).toBeVisible();
+    await expect(root.getByTestId("share-with-computer")).toBeVisible();
     expect(await leftoverEnglish(page, "[data-testid=lan-transfer-page]")).toEqual([]);
 
-    await root.getByText("Oda oluşturma").click();
-    await expect(root.locator(".font-mono.text-4xl")).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
-    await expect(root).toContainText("Bu kodu diğer cihazla paylaşın");
-    await expect(root).toContainText("Diğer cihazın katılması bekleniyor…");
+    // The code of this computer and the field for the other one, together.
+    await root.getByTestId("share-with-computer").click();
+    await expect(root.getByTestId("room-code")).toHaveText("K7MPX-4QR2B", { timeout: 10_000 });
+    await expect(root.locator("#lan-code")).toBeVisible();
     await expect(root.getByRole("button", { name: "Kodu kopyala" })).toBeVisible();
     expect(await leftoverEnglish(page, "[data-testid=lan-transfer-page]")).toEqual([]);
   });
@@ -153,8 +151,9 @@ test.describe("tool pages in Turkish", () => {
     });
 
     const root = page.getByTestId("lan-transfer-page");
-    await root.getByRole("textbox", { name: "Diğer cihazdaki kodu girin" }).fill("K7MPX4QR2B");
-    await root.getByRole("button", { name: "Katıl" }).click();
+    await root.getByTestId("share-with-computer").click();
+    await root.locator("#lan-code").fill("K7MPX4QR2B");
+    await root.locator("#lan-code").press("Enter");
     await expect(root).toContainText("Cihaz bağlandı", { timeout: 10_000 });
     await expect(root).toContainText("Göndermek için dosyaları bırakın");
 

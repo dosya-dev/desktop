@@ -37,8 +37,7 @@ import { tMain as t } from "./i18n";
 import { osDirection } from "./os-direction";
 import { clampZoom, createZoomSaver } from "./zoom";
 import { openSink, writeSink, closeSink, abortSink } from "./lan-receive";
-import type { PhoneReceiveState } from "./phone-receive/types";
-import { choosePhoneReceiveFolder, openPhoneReceiveFolder, startPhoneReceive, stopPhoneReceive } from "./phone-receive/host";
+import { choosePhoneReceiveFolder, openPhoneReceiveFolder, startPhoneReceive, stopPhoneReceive, type PhoneReceivePage } from "./phone-receive/host";
 import { openVaultSink, writeVaultSink, closeVaultSink, abortVaultSink } from "./vault-save";
 import {
   linkFileProvider,
@@ -512,13 +511,14 @@ export function registerIpcHandlers(apiBase: string): void {
   // ── Receive from phone ────────────────────────────────────────────
   // The receiver listens on the local network, so it runs only between start
   // and stop: while the page is open. See src/main/phone-receive/.
-  const phoneState = (event: Electron.IpcMainInvokeEvent) => (state: PhoneReceiveState) => {
-    if (!event.sender.isDestroyed()) event.sender.send("phone-receive:state", state);
+  const phonePage = (event: Electron.IpcMainInvokeEvent): PhoneReceivePage => {
+    const tell = (channel: string, what: unknown) => { if (!event.sender.isDestroyed()) event.sender.send(channel, what); };
+    return { state: (state) => tell("phone-receive:state", state), tile: (tile) => tell("phone-receive:tile", tile) };
   };
-  handle("phone-receive:start", (event) => startPhoneReceive(phoneState(event)));
+  handle("phone-receive:start", (event) => startPhoneReceive(phonePage(event)));
   handle("phone-receive:stop", () => stopPhoneReceive());
   handle("phone-receive:choose-folder", (event) =>
-    choosePhoneReceiveFolder(BrowserWindow.fromWebContents(event.sender), phoneState(event)));
+    choosePhoneReceiveFolder(BrowserWindow.fromWebContents(event.sender), phonePage(event)));
   handle("phone-receive:open-folder", () => openPhoneReceiveFolder());
 
   // ── File Open ─────────────────────────────────────────────────────

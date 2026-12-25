@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { Locale } from "../i18n/locales";
 import type { MenuAction, MenuState } from "../main/menu-template";
 import type { AppleSignInOutcome } from "../main/apple-sign-in-types";
-import type { PhoneReceiveState } from "../main/phone-receive/types";
+import type { PhoneReceiveState, WallTile } from "../main/phone-receive/types";
 import type { PlayerCommand, PlayerStateMsg } from "../main/player-messages";
 import type { ShellBatch, ShellShareItem, UploadFinishedInfo } from "../main/win-shell/shell-upload-types";
 import type { DriveStatus, DriveToggleResult } from "../main/win-drive/types";
@@ -243,6 +243,11 @@ const electronAPI = {
   phoneReceiveStop: (): Promise<void> => ipcRenderer.invoke("phone-receive:stop"),
   phoneReceiveChooseFolder: (): Promise<PhoneReceiveState> => ipcRenderer.invoke("phone-receive:choose-folder"),
   phoneReceiveOpenFolder: (): Promise<void> => ipcRenderer.invoke("phone-receive:open-folder"),
+  onPhoneReceiveTile: (cb: (tile: WallTile) => void): (() => void) => {
+    const handler = (_e: unknown, tile: WallTile) => cb(tile);
+    ipcRenderer.on("phone-receive:tile", handler);
+    return () => ipcRenderer.removeListener("phone-receive:tile", handler);
+  },
   onPhoneReceiveState: (cb: (state: PhoneReceiveState) => void): (() => void) => {
     const handler = (_e: unknown, state: PhoneReceiveState) => cb(state);
     ipcRenderer.on("phone-receive:state", handler);

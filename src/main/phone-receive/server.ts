@@ -17,19 +17,24 @@ import { FILE_KINDS, mediaExtension, type FileKind } from "./names.ts";
  *
  *   POST /v1/pair   {deviceId, deviceName}   -> {token, computerName}
  *   POST /v1/hello                           -> {computerName}
- *   POST /v1/plan   {files, bytes}           -> {}      what this run will send
+ *   POST /v1/plan   {files, bytes, planning} -> {}      what this run will send
  *   POST /v1/check  {items: ItemKey[]}       -> {have: boolean[]}
- *   PUT  /v1/file   x-dosya-file, body       -> {bytes}
+ *   PUT  /v1/file   x-dosya-file, body       -> {bytes, preview?: slot}
+ *   POST /v1/preview {slot, image}           -> {}      only when a file's answer asked for it
  *   POST /v1/done   {failed}                 -> {}
  */
 
 export interface PairedDevice { id: string; name: string; tokenHash: string }
 
 export interface ReceiveEvents {
-  connected(device: PairedDevice): void;
-  planned(files: number, bytes: number): void;
+  /** `address`: the one of this computer's that the phone came in on. */
+  connected(device: PairedDevice, address: string): void;
+  /** `planning`: the phone is still counting, and will say so again with more. */
+  planned(files: number, bytes: number, planning: boolean): void;
   progress(bytes: number): void;
-  received(name: string, size: number): void;
+  /** Answers with a number to be sent a small picture of this file, or null. */
+  received(file: { kind: FileKind; size: number; takenAt: number | null }): number | null;
+  preview(slot: number, src: string): void;
   finished(failed: number): void;
 }
 
@@ -52,6 +57,7 @@ export interface Receiver {
 
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_CHECK_ITEMS = 2000;
+const MAX_PREVIEW_CHARS = 100_000;
 const MAX_CONNECTIONS = 32;
 const MAX_FILE_BYTES = 256 * 1024 * 1024 * 1024;
 /** A phone fetching an original from iCloud mid-file can be quiet for a while. */
@@ -91,6 +97,12 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 const text = (v: unknown, max: number): string => {
   if (typeof v !== "string" || !v || v.length > max) throw new Refused(400, "bad_request");
   return v;
+};
+/** Base64 of a JPEG and nothing else: it ends up in the page as a data: URL. */
+const jpeg = (v: unknown): string => {
+  const image = text(v, MAX_PREVIEW_CHARS);
+  if (!/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Refused(400, "bad_request");
+  return `data:image/jpeg;base64,${image}`;
 };
 const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);
 
@@ -140,7 +152,7 @@ export async function startReceiver(opts: ReceiverOptions): Promise<Receiver> {
     const token = randomBytes(32).toString("base64url");
     const device = { id: text(body.deviceId, 100), name: text(body.deviceName, 200), tokenHash: hashToken(token) };
     await opts.remember(device);
-    opts.events.connected(device);
+    opts.events.connected(device, req.socket.localAddress ?? "");
     return { token, computerName: opts.computerName };
   }
 
@@ -200,9 +212,9 @@ export async function startReceiver(opts: ReceiverOptions): Promise<Receiver> {
       }
       if (!req.complete) throw new Error("cut");
       if (!bytes) throw new Refused(400, "empty");
-      const name = await incoming.commit(bytes, takenAt);
-      opts.events.received(name, bytes);
-      return { bytes };
+      await incoming.commit(bytes, takenAt);
+      const slot = opts.events.received({ kind: item.kind, size: bytes, takenAt });
+      return slot === null ? { bytes } : { bytes, preview: slot };
     } catch (err) {
       if (bytes) opts.events.progress(-bytes);
       await incoming.discard();
@@ -221,11 +233,16 @@ export async function startReceiver(opts: ReceiverOptions): Promise<Receiver> {
       case "PUT /v1/file": return takeFile(req, device);
       case "POST /v1/hello":
         await readJson(req);
-        opts.events.connected(device);
+        opts.events.connected(device, req.socket.localAddress ?? "");
         return { computerName: opts.computerName };
       case "POST /v1/plan": {
         const body = await readJson(req);
-        opts.events.planned(count(body.files), count(body.bytes));
+        opts.events.planned(count(body.files), count(body.bytes), body.planning === true);
+        return {};
+      }
+      case "POST /v1/preview": {
+        const body = await readJson(req);
+        opts.events.preview(count(body.slot), jpeg(body.image));
         return {};
       }
       case "POST /v1/check": {

@@ -10,9 +10,11 @@ import { acquireFolderAccess, type AccessHandle, type AppSeam } from "../sync/bo
 import { createIdentity, fingerprint, type Identity } from "./cert";
 import { openLibrary } from "./library";
 import { localAddresses, pairingLink } from "./link";
-import { safeSegment } from "./names";
+import { safeSegment, type FileKind } from "./names";
 import { startReceiver, type PairedDevice, type Receiver } from "./server";
-import type { PhoneReceiveState } from "./types";
+import type { PhoneReceiveState, WallTile } from "./types";
+import { Speed, Wall } from "./wall";
+import { isOnSlowBand } from "./wifi";
 
 /**
  * "Receive from phone" as the app runs it: where the photos go, which phones
@@ -31,20 +33,40 @@ interface Saved {
 
 const MAX_DEVICES = 20;
 const PUSH_MS = 200;
+/** Slower than this for a while is worth a hint. 5 GHz gives about 20 MB/s through a router. */
+const SLOW_BYTES_PER_SECOND = 7_000_000;
+const SLOW_AFTER_MS = 12_000;
 const dir = () => join(app.getPath("userData"), "phone-receive");
+
+const nothingYet = {
+  planning: false, files: 0, bytes: 0, filesDone: 0, bytesDone: 0, failed: 0,
+  bytesPerSecond: 0, seconds: 0, takenAt: null, slow: null,
+} satisfies Partial<PhoneReceiveState>;
 
 let saved: Saved | null = null;
 let receiver: Receiver | null = null;
 let access: AccessHandle | null = null;
 let blocker: number | null = null;
 let state: PhoneReceiveState = idle();
-let push: ((state: PhoneReceiveState) => void) | null = null;
+/** Where the page hears what happens. Pictures go once each, not with every figure. */
+export interface PhoneReceivePage { state(state: PhoneReceiveState): void; tile(tile: WallTile): void }
+
+/** What belongs to one run of the phone. */
+interface Run {
+  wall: Wall;
+  speed: Speed;
+  startedAt: number;
+  slowSince: number | null;
+  address: string;
+}
+let run: Run | null = null;
+let page: PhoneReceivePage | null = null;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 /** Start and stop take turns: leaving the page and coming back is quick. */
 let turn: Promise<unknown> = Promise.resolve();
 
 function idle(): PhoneReceiveState {
-  return { phase: "off", qr: null, folder: null, device: null, files: 0, bytes: 0, filesDone: 0, bytesDone: 0, failed: 0, lastName: null };
+  return { phase: "off", qr: null, folder: null, device: null, ...nothingYet };
 }
 
 function inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -75,8 +97,48 @@ function changed(patch: Partial<PhoneReceiveState>, now = false): void {
   if (now) {
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = null;
-    push?.(state);
-  } else pushTimer ??= setTimeout(() => { pushTimer = null; push?.(state); }, PUSH_MS);
+    page?.state(state);
+  } else pushTimer ??= setTimeout(() => { pushTimer = null; page?.state(state); }, PUSH_MS);
+}
+
+function progressed(bytes: number): void {
+  if (!run) return;
+  const now = Date.now();
+  const bytesPerSecond = run.speed.add(bytes, now);
+  changed({ bytesDone: Math.max(0, state.bytesDone + bytes), bytesPerSecond, seconds: (now - run.startedAt) / 1000 });
+  if (!bytesPerSecond || state.planning) return;
+  if (bytesPerSecond > SLOW_BYTES_PER_SECOND) {
+    run.slowSince = null;
+    // Well above, so the hint does not come and go.
+    if (state.slow && bytesPerSecond > SLOW_BYTES_PER_SECOND * 1.5) changed({ slow: null });
+    return;
+  }
+  run.slowSince ??= now;
+  const left = (state.bytes - state.bytesDone) / bytesPerSecond;
+  if (state.slow || now - run.slowSince < SLOW_AFTER_MS || left < 60) return;
+  const mine = run;
+  changed({ slow: "unknown" });
+  void isOnSlowBand(mine.address).then((yes) => { if (yes && run === mine && state.slow) changed({ slow: "this-computer" }); });
+}
+
+/** Counts a file, and asks for its picture when the wall wants one. */
+function arrived(file: { kind: FileKind; size: number; takenAt: number | null }): number | null {
+  if (!run) return null;
+  changed({ filesDone: state.filesDone + 1, takenAt: file.takenAt ?? state.takenAt });
+  return run.wall.ask(file.kind, Date.now());
+}
+
+function pictured(slot: number, src: string): void {
+  const cell = run?.wall.place(slot) ?? null;
+  if (cell !== null) page?.tile({ cell, src });
+}
+
+function finished(failed: number): void {
+  stayAwake(false);
+  changed({
+    phase: "done", failed, planning: false, slow: null,
+    seconds: run ? (Date.now() - run.startedAt) / 1000 : 0,
+  }, true);
 }
 
 function stayAwake(on: boolean): void {
@@ -112,9 +174,9 @@ async function showCode(): Promise<void> {
 
 const computerName = () => safeSegment(hostname().replace(/\.(local|lan|home)$/i, "").replace(/-/g, " "), "Computer");
 
-export function startPhoneReceive(send: (state: PhoneReceiveState) => void): Promise<PhoneReceiveState> {
+export function startPhoneReceive(to: PhoneReceivePage): Promise<PhoneReceiveState> {
   return inTurn(async () => {
-    push = send;
+    page = to;
     if (receiver) return state;
     const s = await load();
     const root = destination(s);
@@ -137,14 +199,19 @@ export function startPhoneReceive(send: (state: PhoneReceiveState) => void): Pro
         return openLibrary(folder, join(dir(), "records", `${key}.jsonl`));
       },
       events: {
-        connected: (device) => changed({
-          phase: "connected", qr: null, device: device.name, folder: join(root, safeSegment(device.name, "Phone")),
-          files: 0, bytes: 0, filesDone: 0, bytesDone: 0, failed: 0, lastName: null,
-        }, true),
-        planned: (files, bytes) => { stayAwake(true); changed({ phase: "receiving", files, bytes }); },
-        progress: (bytes) => changed({ bytesDone: Math.max(0, state.bytesDone + bytes) }),
-        received: (name) => changed({ filesDone: state.filesDone + 1, lastName: name }),
-        finished: (failed) => { stayAwake(false); changed({ phase: "done", failed }, true); },
+        connected: (device, address) => {
+          run = { wall: new Wall(), speed: new Speed(), startedAt: Date.now(), slowSince: null, address };
+          changed({ phase: "connected", qr: null, device: device.name, folder: join(root, safeSegment(device.name, "Phone")), ...nothingYet }, true);
+        },
+        planned: (files, bytes, planning) => {
+          stayAwake(true);
+          if (run && state.phase !== "receiving") run.startedAt = Date.now();
+          changed({ phase: "receiving", files, bytes, planning });
+        },
+        progress: progressed,
+        received: arrived,
+        preview: pictured,
+        finished,
       },
     });
     if (s.port !== receiver.port) { s.port = receiver.port; await store(); }
@@ -155,7 +222,8 @@ export function startPhoneReceive(send: (state: PhoneReceiveState) => void): Pro
 
 export function stopPhoneReceive(): Promise<void> {
   return inTurn(async () => {
-    push = null;
+    page = null;
+    run = null;
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = null;
     const closing = receiver;
@@ -168,7 +236,7 @@ export function stopPhoneReceive(): Promise<void> {
   });
 }
 
-export async function choosePhoneReceiveFolder(win: BrowserWindow | null, send: (state: PhoneReceiveState) => void): Promise<PhoneReceiveState> {
+export async function choosePhoneReceiveFolder(win: BrowserWindow | null, to: PhoneReceivePage): Promise<PhoneReceiveState> {
   const mas = currentDistribution() === "mas";
   const options: Electron.OpenDialogOptions = {
     title: t("phone-receive.action.chooseFolder"),
@@ -183,7 +251,7 @@ export async function choosePhoneReceiveFolder(win: BrowserWindow | null, send: 
   s.folder = picked.filePaths[0];
   s.bookmark = picked.bookmarks?.[0];
   await store();
-  return startPhoneReceive(send);
+  return startPhoneReceive(to);
 }
 
 export async function openPhoneReceiveFolder(): Promise<void> {

@@ -161,9 +161,12 @@ export function SyncPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const helpDialog = useDialog(() => setShowHelp(false));
-  // Sync › Add Folder to Sync… arrives as `/sync?add=1`.
+  // Sync › Add Folder to Sync… arrives as `/sync?add=1`, with `localPath` when
+  // the folder is known already (photos just received from a phone).
   const location = useLocation();
-  const addRequested = new URLSearchParams(location.search).get("add") === "1";
+  const search = new URLSearchParams(location.search);
+  const addRequested = search.get("add") === "1";
+  const requestedPath = addRequested ? search.get("localPath") ?? "" : "";
   useEffect(() => { if (addRequested) setShowAdd(true); }, [addRequested, location.key]);
 
   useEffect(() => {
@@ -846,7 +849,7 @@ export function SyncPage() {
       )}
 
       {showAdd && (
-        <AddSyncPairModal onClose={() => setShowAdd(false)} onAdded={refresh} />
+        <AddSyncPairModal initialPath={requestedPath} onClose={() => setShowAdd(false)} onAdded={refresh} />
       )}
     </div>
   );
@@ -1561,7 +1564,7 @@ const DEFAULT_EXCLUDED = [
   "/tmp", "/snap", "/mnt", "/media", "/srv", "/lost+found",
 ];
 
-function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+function AddSyncPairModal({ initialPath, onClose, onAdded }: { initialPath: string; onClose: () => void; onAdded: () => void }) {
   const fid = useId();
   const t = useT();
   const dialog = useDialog(onClose);
@@ -1574,6 +1577,10 @@ function AddSyncPairModal({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const [remoteFolderId, setRemoteFolderId] = useState<string | null>(null);
   const [remoteFolderName, setRemoteFolderName] = useState(DEFAULT_ROOT_FOLDER_NAME);
   const [localPath, setLocalPath] = useState("");
+  // The store build may only read a folder that was picked in its own dialog.
+  useEffect(() => {
+    if (distribution && distribution !== "mas" && initialPath) setLocalPath((now) => now || initialPath);
+  }, [distribution, initialPath]);
   const [localBookmark, setLocalBookmark] = useState<string | undefined>(undefined);
   const [stdPaths, setStdPaths] = useState<{ desktop: string | null; documents: string | null; pictures: string | null; downloads: string | null; home: string | null } | null>(null);
 
