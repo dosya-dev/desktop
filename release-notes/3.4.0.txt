@@ -1,0 +1,10 @@
+What's new in 3.4.0
+
+• Copy your phone's whole photo library to this computer over your own Wi-Fi. Open LAN Transfer, choose to receive from a phone and scan the code. Your photos and videos arrive in full quality, and next time only new ones are copied.
+• LAN Transfer starts with one simple question, and sharing with another computer needs only its code.
+• Sync keeps going when one folder has a problem, keeps both versions when two people changed a file, and never takes a file for deleted because iCloud moved it off your disk.
+• Files that can run code on your computer are held back in more cases. You find them under Sync > Issues.
+• Saving a text file never replaces a newer version somebody else saved.
+• Uploads go on when you leave the page, and files that could not be read are named.
+• Search finds words in every script.
+• Downloads and updates work behind a company proxy.
