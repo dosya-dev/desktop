@@ -35,7 +35,7 @@ const NAMES: Record<Locale, string> = LOCALE_LABELS;
 const DO_NOT_TRANSLATE = new Set([
   "dosya", "dosya.dev", "Vault", "S3", "SFTP", "WebDAV", "FTP", "rclone", "Cyberduck",
   "Dropbox", "Google Drive", "OneDrive", "iCloud", "Lightroom", "WordPress", "Zapier",
-  "n8n", "MCP", "API", "OAuth", "TOTP", "E2EE", "GB", "TB", "MB", "KB",
+  "n8n", "Obsidian", "obsidian.md", "MCP", "API", "OAuth", "TOTP", "E2EE", "GB", "TB", "MB", "KB",
 ]);
 
 /** The English catalog sources, normalized: text the sweep must never excuse on its own. */

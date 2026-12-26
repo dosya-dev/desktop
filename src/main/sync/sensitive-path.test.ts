@@ -223,3 +223,16 @@ test("chat, mail, download and game programs that run what they find in their fo
     assert.equal(sensitiveDownloadPathReason(p), null, p);
   }
 });
+
+test("wallets, version managers and package tools", () => {
+  for (const p of [
+    ".bitcoin/wallet.dat", ".litecoin/litecoin.conf", ".dogecoin/dogecoin.conf", ".dashcore/dash.conf", ".luarocks/config-5.4.lua",
+    ".cpan/CPAN/MyConfig.pm", ".cpanm/work/x", ".pub-cache/bin/x", ".positron/extensions/x/main.js", ".goenv/shims/go",
+    ".jenv/shims/java", ".plenv/shims/perl", ".perlbrew/bin/perlbrew", ".phpenv/shims/php", ".phpbrew/bashrc", ".proto/shims/node",
+  ]) {
+    assert.notEqual(sensitiveDownloadPathReason(p), null, p);
+  }
+  for (const p of ["bitcoin/whitepaper.pdf", "proto/user.proto", "api.proto", "positron/notes.txt"]) {
+    assert.equal(sensitiveDownloadPathReason(p), null, p);
+  }
+});
