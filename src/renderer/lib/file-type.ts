@@ -159,6 +159,9 @@ export function initials(name: string | null | undefined): string {
 const ORIGIN_LABELS: Record<string, MessageKey | { name: string }> = {
   web: "common.label.web", desktop: "common.label.desktop", mobile: "common.label.mobileTitleCase", cli: { name: "CLI" },
   webdav: { name: "WebDAV" }, s3: { name: "S3" }, ftp: { name: "FTP" }, import: "common.label.import",
+  // Not stored today: a phone backup the server completes is recorded as mobile.
+  // Here so that a server that names it one day does not show as "-".
+  arrival: "common.label.mobileTitleCase",
 };
 
 export function originLabel(origin: string | null | undefined): string {

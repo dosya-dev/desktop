@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n";
 const BADGE_STYLE: Record<string, { icon: LucideIcon; bg: string }> = {
   desktop: { icon: Monitor, bg: "bg-green-600" },
   mobile: { icon: Smartphone, bg: "bg-blue-500" },
+  arrival: { icon: Smartphone, bg: "bg-blue-500" },
   cli: { icon: Terminal, bg: "bg-zinc-700" },
   webdav: { icon: Plug, bg: "bg-orange-500" },
   s3: { icon: Plug, bg: "bg-orange-500" },

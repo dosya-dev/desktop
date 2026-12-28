@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from "fs";
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync, writeFileSync } from "fs";
 import { join } from "path";
 import { homedir, tmpdir } from "os";
 import { sensitiveMoveReason, sensitiveRootLocation, sensitiveWriteReason } from "./sensitive-root.ts";
@@ -126,5 +126,81 @@ test("nothing moves under a root that is a protected place itself, or into the h
     assert.notEqual(sensitiveMoveReason(join(base, "link"), "backup/.bashrc", ".bashrc"), null);
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// Bounty report 2026-12-28: a folder laid out as a bare Git repository (HEAD +
+// objects/ + refs/, no .git) was written without a warning, and its config can
+// run a command through core.fsmonitor.
+test("the write that completes a bare Git layout is refused, in any order", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dosya-bare-")));
+  try {
+    mkdirSync(join(root, "designs", "objects", "aa"), { recursive: true });
+    mkdirSync(join(root, "designs", "refs", "heads"), { recursive: true });
+    // Ordinary content beside two markers stays allowed.
+    assert.equal(sensitiveWriteReason(root, "designs/notes.txt"), null);
+    assert.equal(sensitiveWriteReason(root, "designs/config"), null);
+    // The completing marker is refused, case folded like Git's own lookup.
+    assert.match(String(sensitiveWriteReason(root, "designs/HEAD")), /bare layout/);
+    assert.match(String(sensitiveWriteReason(root, "designs/head")), /bare layout/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a folder that is a bare layout on disk takes no server write at all", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dosya-bare-")));
+  try {
+    mkdirSync(join(root, "repo", "objects"), { recursive: true });
+    mkdirSync(join(root, "repo", "refs"), { recursive: true }); // empty refs/ still counts
+    writeFileSync(join(root, "repo", "HEAD"), "ref: refs/heads/main\n");
+    assert.match(String(sensitiveWriteReason(root, "repo/config")), /bare layout/);
+    assert.match(String(sensitiveWriteReason(root, "repo/objects/ab/cd")), /bare layout/);
+    // A sibling folder is untouched by the rule.
+    assert.equal(sensitiveWriteReason(root, "other/notes.txt"), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("creating the refs folder itself can be the completing write", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dosya-bare-")));
+  try {
+    mkdirSync(join(root, "repo", "objects"), { recursive: true });
+    writeFileSync(join(root, "repo", "HEAD"), "ref: refs/heads/main\n");
+    assert.match(String(sensitiveWriteReason(root, "repo/refs", { directory: true })), /bare layout/);
+    assert.match(String(sensitiveWriteReason(root, "repo/refs/heads/main")), /bare layout/);
+    // A refs FILE completes nothing: Git wants a folder.
+    assert.equal(sensitiveWriteReason(root, "repo/refs"), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pair root that is itself a bare layout refuses writes at the top", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dosya-bare-")));
+  try {
+    mkdirSync(join(root, "objects"), { recursive: true });
+    mkdirSync(join(root, "refs"), { recursive: true });
+    writeFileSync(join(root, "HEAD"), "ref: refs/heads/main\n");
+    assert.match(String(sensitiveWriteReason(root, "config")), /bare layout/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two markers alone, or a HEAD that is a folder, complete nothing", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dosya-bare-")));
+  try {
+    mkdirSync(join(root, "a", "objects"), { recursive: true });
+    mkdirSync(join(root, "a", "refs"), { recursive: true });
+    assert.equal(sensitiveWriteReason(root, "a/notes.txt"), null);
+    // HEAD exists but as a folder: not Git's marker.
+    mkdirSync(join(root, "b", "HEAD"), { recursive: true });
+    mkdirSync(join(root, "b", "objects"), { recursive: true });
+    mkdirSync(join(root, "b", "refs"), { recursive: true });
+    assert.equal(sensitiveWriteReason(root, "b/config"), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

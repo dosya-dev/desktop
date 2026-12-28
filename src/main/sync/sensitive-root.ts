@@ -1,7 +1,7 @@
-import { realpathSync } from "fs";
+import { readdirSync, realpathSync } from "fs";
 import { homedir, userInfo } from "os";
-import { resolve } from "path";
-import { movesWithItsFolder, sensitiveDownloadPathReason, sensitiveRootReason, sensitiveStraddleReason } from "./sensitive-path.ts";
+import { join, resolve } from "path";
+import { bareRepoMarkers, bareRepoReason, foldName, movesWithItsFolder, sensitiveDownloadPathReason, sensitiveRootReason, sensitiveStraddleReason, type BareRepoMarker } from "./sensitive-path.ts";
 
 /**
  * Why a pair root counts as a sensitive location, judged on the path as
@@ -27,7 +27,48 @@ export function sensitiveWriteReason(root: string, relPath: string, opts: { dire
   const roots = rootSpellings(root);
   return firstReason(roots, sensitiveRootReason)
     ?? sensitiveDownloadPathReason(relPath, opts)
-    ?? firstReason(roots, (r) => sensitiveStraddleReason(r, relPath, opts));
+    ?? firstReason(roots, (r) => sensitiveStraddleReason(r, relPath, opts))
+    ?? bareRepoWriteReason(root, relPath, opts);
+}
+
+/**
+ * Why writing `relPath` under `root` would complete, extend or change a bare
+ * Git repository layout, or null. Judged against the disk: the markers a
+ * folder holds already count, so the parts can arrive in different passes or
+ * in any order and the completing write is still the one refused (see
+ * bareRepoMarkers in ./sensitive-path.ts). A folder that holds all three on
+ * disk takes no server write at all, so a config with a core.fsmonitor
+ * command cannot be planted beside markers that are already there. Mirrors
+ * the CLI's bareRepoWriteReason (sensitive-sync.ts).
+ */
+export function bareRepoWriteReason(root: string, relPath: string, opts: { directory?: boolean } = {}): string | null {
+  const adds = bareRepoMarkers(relPath, opts);
+  const names = relPath.split(/[\\/]+/).filter((s) => s.length > 0);
+  for (let i = 0; i < names.length; i++) {
+    const folder = names.slice(0, i).join("/");
+    const markers = diskBareMarkers(join(root, ...names.slice(0, i)));
+    for (const a of adds) if (a.folder === folder) markers.add(a.marker);
+    if (markers.size === 3) return bareRepoReason(folder);
+  }
+  return null;
+}
+
+/** The bare-layout markers `dir` holds on disk. An empty refs/ still counts: Git only asks that it exists. */
+function diskBareMarkers(dir: string): Set<BareRepoMarker> {
+  const found = new Set<BareRepoMarker>();
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return found;
+  }
+  for (const e of entries) {
+    const name = foldName(e.name);
+    if (name === "head" && !e.isDirectory()) found.add("HEAD");
+    else if (name === "objects" && e.isDirectory()) found.add("objects");
+    else if (name === "refs" && e.isDirectory()) found.add("refs");
+  }
+  return found;
 }
 
 /**
