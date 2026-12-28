@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "「{name}」をdosyaにアップロードしました。",
   "native.message.filesUploaded": "{count, plural, other {#件のファイルをdosyaにアップロードしました。}}",
   "native.action.copyLink": "リンクをコピー",
-  "native.message.filesCount": "{count, plural, other {#件のファイル}}"
+  "native.message.filesCount": "{count, plural, other {#件のファイル}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosyaはこのフォルダーの同期を一時停止しました。クラウドで#件のファイルが削除されています。このコンピューターからも削除しますか、それとも手元のコピーを保持しますか？}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "多くの場合、別のデバイスやウェブで誰かがフォルダーを削除したときに起こります。手元のコピーを保持すると、クラウドに再度アップロードされます。削除すると、このコンピューターのゴミ箱に移動します。",
+  "sync.action.keepMyCopies": "手元のコピーを保持",
+  "sync.action.deleteFromThisComputerToo": "このコンピューターからも削除",
+  "sync.label.yourCopiesKept": "手元のコピーを保持しました。",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {このコンピューターから#件のファイルを削除しました。}}"
 }

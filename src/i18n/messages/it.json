@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} è ora su dosya.",
   "native.message.filesUploaded": "{count, plural, one {# file caricato su dosya.} other {# file caricati su dosya.}}",
   "native.action.copyLink": "Copia il link",
-  "native.message.filesCount": "{count, plural, one {# file} other {# file}}"
+  "native.message.filesCount": "{count, plural, one {# file} other {# file}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya ha messo in pausa questa cartella: # file è stato eliminato nel cloud. Vuoi eliminarlo anche da questo computer o mantenere la tua copia?} other {dosya ha messo in pausa questa cartella: # file sono stati eliminati nel cloud. Vuoi eliminarli anche da questo computer o mantenere le tue copie?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Di solito succede quando qualcuno elimina una cartella da un altro dispositivo o dal web. Se mantieni le tue copie, verranno caricate di nuovo nel cloud; se le elimini, finiranno nel cestino di questo computer.",
+  "sync.action.keepMyCopies": "Mantieni le mie copie",
+  "sync.action.deleteFromThisComputerToo": "Elimina anche da questo computer",
+  "sync.label.yourCopiesKept": "Copie locali mantenute",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# file eliminato da questo computer} other {# file eliminati da questo computer}}"
 }

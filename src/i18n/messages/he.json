@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "הקובץ {name} הועלה ל-dosya.",
   "native.message.filesUploaded": "{count, plural, one {קובץ אחד הועלה ל-dosya.} two {שני קבצים הועלו ל-dosya.} other {# קבצים הועלו ל-dosya.}}",
   "native.action.copyLink": "העתקת קישור",
-  "native.message.filesCount": "{count, plural, one {קובץ אחד} two {שני קבצים} other {# קבצים}}"
+  "native.message.filesCount": "{count, plural, one {קובץ אחד} two {שני קבצים} other {# קבצים}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya השהתה את התיקייה הזאת: קובץ אחד נמחק בענן. למחוק אותו גם מהמחשב הזה, או לשמור את העותק שלך?} two {dosya השהתה את התיקייה הזאת: שני קבצים נמחקו בענן. למחוק אותם גם מהמחשב הזה, או לשמור את העותקים שלך?} other {dosya השהתה את התיקייה הזאת: # קבצים נמחקו בענן. למחוק אותם גם מהמחשב הזה, או לשמור את העותקים שלך?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "בדרך כלל זה קורה כשמישהו מוחק תיקייה במכשיר אחר או באתר. אם שומרים את העותקים, הם יועלו שוב לענן. אם מוחקים אותם, הם יועברו לאשפה במחשב הזה.",
+  "sync.action.keepMyCopies": "שמירת העותקים שלך",
+  "sync.action.deleteFromThisComputerToo": "מחיקה גם מהמחשב הזה",
+  "sync.label.yourCopiesKept": "העותקים שלך נשמרו",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {קובץ אחד נמחק מהמחשב הזה} two {שני קבצים נמחקו מהמחשב הזה} other {# קבצים נמחקו מהמחשב הזה}}"
 }

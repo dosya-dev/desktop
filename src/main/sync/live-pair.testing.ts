@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { SyncEngine } from "./index";
 import { NULL_ENV } from "./env-provider";
 import { RemoteRefusedError } from "./remote-client";
-import { VersionConflictError } from "./upload-metadata";
+import { VersionConflictError, VersionTargetGoneError } from "./upload-metadata";
 import { closeSyncIndex, saveConfig, setSyncDataDir } from "./config";
 import { noteWithheldFolders } from "./deletion-guard";
 import { DEFAULT_SYNC_CONFIG, type SyncMode, type SyncPair } from "./types";
@@ -194,11 +194,13 @@ export class FakeCloud {
       return out;
     };
     const nameOf = (id: string | null): string => (id ? cloud.files.get(id)?.name ?? id : "");
-    const land = async (id: string, abs: string, beforeReplace?: () => Promise<void>): Promise<void> => {
+    const land = async (id: string, abs: string, beforeReplace?: () => Promise<void>, landing: "replace" | "create" = "replace"): Promise<void> => {
       const f = cloud.files.get(id);
       if (!f) throw new Error("Download failed: HTTP 404");
       const bytes = f.bytes;
       if (beforeReplace) await beforeReplace();
+      // Like the real client: a "create" landing refuses a file that appeared at the path (link(), EEXIST).
+      if (landing === "create" && await stat(abs).then(() => true, () => false)) throw new LocalChangedDuringDownloadError(basename(abs));
       await writeFile(abs, bytes);
     };
     const api: Record<string, any> = {
@@ -265,18 +267,21 @@ export class FakeCloud {
       uploadFile: (abs: string, _ws: string, folderId: string, _region: string, id: string | null, _p: unknown, opts: { expectedVersion?: number | null } = {}) =>
         call("uploadFile", `send ${basename(abs)}`, [abs, id, opts], async () => {
           const target = id ? cloud.files.get(id) : cloud.find(basename(abs), folderId);
-          if (id && !target) throw new Error("File not found for versioning");
+          // The real client raises this when the file an upload names a new
+          // version of is gone from the server (remote-client.ts); the engine
+          // then sends the file as new.
+          if (id && !target) throw new VersionTargetGoneError(id);
           if (target && opts.expectedVersion != null && target.version !== opts.expectedVersion) throw new VersionConflictError(target.version);
           const s = await stat(abs);
           const f = cloud.store(target?.id ?? null, target?.name ?? basename(abs), target?.folderId ?? folderId, await readFile(abs), Math.floor(s.mtimeMs / 1000));
           return { fileId: f.id, name: f.name, version: f.version, updatedAt: f.updatedAt };
         }),
-      downloadFile: (id: string, abs: string, _size: number, _p: unknown, _safe: unknown, beforeReplace?: () => Promise<void>) =>
-        call("downloadFile", `fetch ${nameOf(id)}`, [id, abs], () => land(id, abs, beforeReplace)),
+      downloadFile: (id: string, abs: string, _size: number, _p: unknown, _safe: unknown, beforeReplace?: () => Promise<void>, landing?: "replace" | "create") =>
+        call("downloadFile", `fetch ${nameOf(id)}`, [id, abs], () => land(id, abs, beforeReplace, landing)),
       requestDownloadManifest: async (_ws: string, ids: string[]) =>
         new Map(ids.filter((id) => cloud.files.has(id)).map((id) => [id, { url: id, name: nameOf(id), size: cloud.files.get(id)!.bytes.length }])),
-      downloadFromPresignedUrl: (id: string, abs: string, _size: number, _p: unknown, _safe: unknown, beforeReplace?: () => Promise<void>) =>
-        call("downloadFromPresignedUrl", `fetch ${nameOf(id)}`, [id, abs], () => land(id, abs, beforeReplace)),
+      downloadFromPresignedUrl: (id: string, abs: string, _size: number, _p: unknown, _safe: unknown, beforeReplace?: () => Promise<void>, landing?: "replace" | "create") =>
+        call("downloadFromPresignedUrl", `fetch ${nameOf(id)}`, [id, abs], () => land(id, abs, beforeReplace, landing)),
       deleteFile: (id: string) => call("deleteFile", `delete ${nameOf(id)}`, [id], () => { cloud.drop(id); }),
       deleteFilesBatch: (_ws: string, ids: string[]) => call("deleteFilesBatch", `delete ${ids.map(nameOf).join(", ")}`, [ids], () => {
         const deletedIds = ids.filter((id) => cloud.drop(id));

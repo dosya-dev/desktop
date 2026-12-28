@@ -436,6 +436,10 @@ describe("reconciliation with persisted sync history", () => {
       await new Promise((r) => setTimeout(r, 15));
       inFlight--;
     };
+    // Eight new small files would take the manifest route (F16); here that
+    // route hands every file back, as it does when the manifest request
+    // fails, so the pool below is what is measured.
+    engine.uploadSmallFiles = async (_rt: any, small: any[], large: any[]) => { large.push(...small); };
     const created: string[] = [];
     let level = 0;
     engine.ensureRemoteFolder = async (_rt: any, relPath: string) => {

@@ -62,12 +62,23 @@ test("open unknown type names the file, and says it is unrecognised rather than 
 // deletion on a bare IPC call. The native dialog names the pair's folder and
 // the number of files, and Cancel (first, default) decides nothing.
 test("confirm pending deletion names the folder and the file count, Cancel first", () => {
-  const p = promptFor({ kind: "confirm-pending-deletion", localPath: "/Users/a/Photos", count: 1234 }, t);
+  const p = promptFor({ kind: "confirm-pending-deletion", localPath: "/Users/a/Photos", count: 1234, direction: "local" }, t);
   assert.match(p.message, /^sync\.description\.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt/);
   assert.match(p.message, /"count":1234/);
   assert.ok(p.detail.startsWith("/Users/a/Photos\n\n"));
   assert.match(p.detail, /sync\.description\.thisUsuallyMeansADriveWasUnpluggedOrA$/);
   assert.deepEqual(p.buttons, ["common.cancel", "sync.action.deleteFromTheCloudToo"]);
+});
+
+// Audit S3b: a mass deletion that arrived from the server asks the other way
+// round - delete from this computer too? - with its own strings.
+test("confirm a server-side deletion asks about this computer, Cancel first", () => {
+  const p = promptFor({ kind: "confirm-pending-deletion", localPath: "/Users/a/Docs", count: 12, direction: "remote" }, t);
+  assert.match(p.message, /^sync\.description\.dosyaPausedThisFolderFileWasDeletedInTheCloud/);
+  assert.match(p.message, /"count":12/);
+  assert.ok(p.detail.startsWith("/Users/a/Docs\n\n"));
+  assert.match(p.detail, /sync\.description\.thisUsuallyMeansSomeoneDeletedAFolderOnAnother$/);
+  assert.deepEqual(p.buttons, ["common.cancel", "sync.action.deleteFromThisComputerToo"]);
 });
 
 // Bounty 2026-12-13: a pair writes code-running paths from the server only

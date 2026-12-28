@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} je v dosya.",
   "native.message.filesUploaded": "{count, plural, one {# datoteka je v dosya.} two {# datoteki sta v dosya.} few {# datoteke so v dosya.} other {# datotek je v dosya.}}",
   "native.action.copyLink": "Kopiraj povezavo",
-  "native.message.filesCount": "{count, plural, one {# datoteke} two {# datotek} few {# datotek} other {# datotek}}"
+  "native.message.filesCount": "{count, plural, one {# datoteke} two {# datotek} few {# datotek} other {# datotek}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {Aplikacija dosya je začasno ustavila sinhronizacijo mape, ker je bila v oblaku izbrisana # datoteka. Želite jo izbrisati tudi s tega računalnika ali obdržati lokalno kopijo?} two {Aplikacija dosya je začasno ustavila sinhronizacijo mape, ker sta bili v oblaku izbrisani # datoteki. Želite ju izbrisati tudi s tega računalnika ali obdržati lokalni kopiji?} few {Aplikacija dosya je začasno ustavila sinhronizacijo mape, ker so bile v oblaku izbrisane # datoteke. Želite jih izbrisati tudi s tega računalnika ali obdržati lokalne kopije?} other {Aplikacija dosya je začasno ustavila sinhronizacijo mape, ker je bilo v oblaku izbrisanih # datotek. Želite jih izbrisati tudi s tega računalnika ali obdržati lokalne kopije?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "To običajno pomeni, da je nekdo izbrisal mapo v drugi napravi ali na spletu. Če obdržite lokalne kopije, se znova naložijo v oblak. Če jih izbrišete, se premaknejo v koš na tem računalniku.",
+  "sync.action.keepMyCopies": "Obdrži lokalne kopije",
+  "sync.action.deleteFromThisComputerToo": "Izbriši tudi s tega računalnika",
+  "sync.label.yourCopiesKept": "Lokalne kopije ohranjene",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {S tega računalnika je izbrisana # datoteka} two {S tega računalnika sta izbrisani # datoteki} few {S tega računalnika so izbrisane # datoteke} other {S tega računalnika je izbrisanih # datotek}}"
 }

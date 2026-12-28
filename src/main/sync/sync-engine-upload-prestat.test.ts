@@ -53,6 +53,7 @@ describe("batched upload records the pre-PUT stat", () => {
       upsertFile: (_p: string, r: any) => { depthAtUpsert.push(txDepth); files.set(r.remoteId, r); },
       deleteFileById: (_p: string, id: string) => { files.delete(id); },
       transaction: (fn: () => unknown) => { txDepth++; try { return fn(); } finally { txDepth--; } },
+      redoableTransaction: (fn: () => unknown) => { txDepth++; try { return fn(); } finally { txDepth--; } },
     };
     const client = {
       requestManifest: vi.fn(async () => ({
@@ -120,6 +121,11 @@ describe("batched upload records the pre-PUT stat", () => {
       countFiles: () => files.size,
       upsertFile: (_p: string, r: any) => { files.set(r.remoteId, r); },
       deleteFileById: (_p: string, id: string) => { files.delete(id); },
+      getUploadSession: () => undefined,
+      putUploadSession: () => {},
+      dropUploadSession: () => {},
+      pruneUploadSessions: () => 0,
+      redoableTransaction: (fn: () => unknown) => fn(),
     };
     const client = {
       // The upload resolves after the user's save has landed on disk: the
@@ -452,6 +458,40 @@ describe("upload committed while the file was changing", () => {
     expect(guards).toEqual([3, 4]);
     expect(engine.index.getFileById("p", "f1")).toMatchObject({ remoteVersion: 5, remoteUpdatedAt: 11 });
   });
+
+  // Fuzz seed 9 (2026-12-28): the file was deleted between the unclean commit
+  // and the re-send. The server held a copy nobody had a row for, so both
+  // devices downloaded it back. The row is now written from the commit, and
+  // the next scan turns the missing file into a server-side trash.
+  it("records the committed copy when the file is gone before the re-send, so the next scan trashes it", async () => {
+    base = await mkdtemp(join(tmpdir(), "dosya-unclean-gone-"));
+    root = join(base, "root");
+    await mkdir(root);
+    await writeFile(join(root, "new.txt"), "first contents");
+    const engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: join(base, "app") }) as any;
+    engine.started = true;
+    engine.emitStatus = () => {};
+    engine.tryDeltaUpload = async () => null;
+    engine.recordBlocks = async () => {};
+    engine.client.setFileSyncFlag = async () => {};
+    const pair: SyncPair = {
+      id: "p", workspaceId: "ws", workspaceName: "W", remoteFolderId: null, remoteFolderName: "Root",
+      localPath: root, selectiveFolders: [], excludedPatterns: [], region: "auto", pollIntervalMs: 60_000,
+      syncMode: "push", conflictStrategy: "keep-both", enabled: true, createdAt: 1,
+    };
+    const rt: any = { pair, state: EMPTY_PAIR_STATE("p"), status: "idle", syncing: false, notices: new Map(), totalFilesInBatch: 0 };
+    engine.runtimes.set("p", rt);
+    let uploads = 0;
+    engine.client.uploadFile = async () => {
+      uploads++;
+      await rm(join(root, "new.txt")); // the user deletes it while the server commits the torn copy
+      throw new S8Unclean("File changed during upload", { fileId: "srv-new", version: 1, updatedAt: 10 });
+    };
+    await engine.uploadLocalFile(rt, join(root, "new.txt"), "new.txt");
+    expect(uploads).toBe(1); // no second send of a file that is gone
+    expect(engine.index.getFileById("p", "srv-new")).toMatchObject({ localPath: "new.txt", remoteVersion: 1, remoteUpdatedAt: 10 });
+    expect(engine.index.getError("p", "new.txt")).toBeUndefined();
+  });
 });
 
 // ── 11: a failed commit is ledgered per file ──
@@ -471,6 +511,7 @@ describe("commit failure after the presigned PUTs", () => {
         getFolder: () => undefined,
         upsertFile: () => { throw new Error("nothing may be recorded"); },
         transaction: (fn: () => unknown) => fn(),
+        redoableTransaction: (fn: () => unknown) => fn(),
       };
       const engine = new SyncEngine("https://example.test", { ...NULL_ENV, userDataDir: join(dir, "app") }) as any;
       engine.started = true;

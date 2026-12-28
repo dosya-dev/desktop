@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "อัปโหลด {name} ไปยัง dosya แล้ว",
   "native.message.filesUploaded": "{count, plural, other {อัปโหลด # ไฟล์ไปยัง dosya แล้ว}}",
   "native.action.copyLink": "คัดลอกลิงก์",
-  "native.message.filesCount": "{count, plural, other {# ไฟล์}}"
+  "native.message.filesCount": "{count, plural, other {# ไฟล์}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosya หยุดซิงค์โฟลเดอร์นี้ชั่วคราว เพราะมี # ไฟล์ถูกลบบนคลาวด์ จะลบจากคอมพิวเตอร์เครื่องนี้ด้วย หรือเก็บสำเนาในเครื่องไว้}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "มักเกิดจากมีคนลบโฟลเดอร์จากอุปกรณ์อื่นหรือบนเว็บ หากเลือกเก็บสำเนาไว้ ไฟล์ในเครื่องนี้จะถูกอัปโหลดขึ้นคลาวด์อีกครั้ง หากเลือกลบ ไฟล์จะถูกย้ายไปถังขยะของคอมพิวเตอร์เครื่องนี้",
+  "sync.action.keepMyCopies": "เก็บสำเนาในเครื่อง",
+  "sync.action.deleteFromThisComputerToo": "ลบจากคอมพิวเตอร์เครื่องนี้ด้วย",
+  "sync.label.yourCopiesKept": "เก็บสำเนาในเครื่องไว้แล้ว",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {ลบ # ไฟล์จากคอมพิวเตอร์เครื่องนี้แล้ว}}"
 }

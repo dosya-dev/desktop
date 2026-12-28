@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} je v dosya.",
   "native.message.filesUploaded": "{count, plural, one {# soubor je v dosya.} few {# soubory jsou v dosya.} many {# souboru je v dosya.} other {# souborů je v dosya.}}",
   "native.action.copyLink": "Kopírovat odkaz",
-  "native.message.filesCount": "{count, plural, one {# soubor} few {# soubory} many {# souboru} other {# souborů}}"
+  "native.message.filesCount": "{count, plural, one {# soubor} few {# soubory} many {# souboru} other {# souborů}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {Synchronizace této složky v dosya byla pozastavena: v cloudu byl smazán # soubor. Smazat ho také z tohoto počítače, nebo ponechat místní kopii?} few {Synchronizace této složky v dosya byla pozastavena: v cloudu byly smazány # soubory. Smazat je také z tohoto počítače, nebo ponechat místní kopie?} other {Synchronizace této složky v dosya byla pozastavena: v cloudu bylo smazáno # souborů. Smazat je také z tohoto počítače, nebo ponechat místní kopie?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Obvykle to znamená, že někdo smazal složku na jiném zařízení nebo na webu. Pokud místní kopie ponecháte, znovu se nahrají do cloudu. Pokud je smažete, přesunou se do koše v tomto počítači.",
+  "sync.action.keepMyCopies": "Ponechat místní kopie",
+  "sync.action.deleteFromThisComputerToo": "Smazat také z tohoto počítače",
+  "sync.label.yourCopiesKept": "Místní kopie zachovány",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Z tohoto počítače byl smazán # soubor} few {Z tohoto počítače byly smazány # soubory} other {Z tohoto počítače bylo smazáno # souborů}}"
 }

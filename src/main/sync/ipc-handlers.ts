@@ -315,7 +315,7 @@ export function registerSyncIpcHandlers(
     askingAboutHold.add(pairId);
     try {
       const yes = await confirmDangerousAction(
-        { kind: "confirm-pending-deletion", localPath: asked.localPath, count: asked.count },
+        { kind: "confirm-pending-deletion", localPath: asked.localPath, count: asked.count, direction: asked.direction },
         event.sender,
       );
       if (!yes) return false;

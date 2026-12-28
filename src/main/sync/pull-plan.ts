@@ -58,7 +58,14 @@ export function pullCollisions(
   return groups;
 }
 
-/** Whether the server names a later change than the one this row knows. A rename is one too. */
+/**
+ * Whether the server names a later change than the one this row knows. A rename is one too.
+ *
+ * Deliberately on updated_at, unlike the two-way planner's remoteContentChanged:
+ * the pull passes read this as "look at the file again" (a rename, a restore),
+ * and a pull pair never uploads, so the sync-flag echo that made two-way
+ * fetch its own uploads back (audit S1) does not arise here.
+ */
 export function changedSince(f: ListedFile, row: SyncFileRecord): boolean {
   return f.updatedAt !== row.remoteUpdatedAt || f.sizeBytes !== row.remoteSizeBytes;
 }

@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} je na dosya.",
   "native.message.filesUploaded": "{count, plural, one {# datoteka je na dosya.} few {# datoteke su na dosya.} other {# datoteka je na dosya.}}",
   "native.action.copyLink": "Kopiraj poveznicu",
-  "native.message.filesCount": "{count, plural, one {# datoteku} few {# datoteke} other {# datoteka}}"
+  "native.message.filesCount": "{count, plural, one {# datoteku} few {# datoteke} other {# datoteka}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {Aplikacija dosya pauzirala je sinkronizaciju ove mape: u oblaku je izbrisana # datoteka. Želite li je izbrisati i s ovog računala ili zadržati lokalnu kopiju?} few {Aplikacija dosya pauzirala je sinkronizaciju ove mape: u oblaku su izbrisane # datoteke. Želite li ih izbrisati i s ovog računala ili zadržati lokalne kopije?} other {Aplikacija dosya pauzirala je sinkronizaciju ove mape: u oblaku je izbrisano # datoteka. Želite li ih izbrisati i s ovog računala ili zadržati lokalne kopije?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "To obično znači da je netko izbrisao mapu na drugom uređaju ili na webu. Ako zadržite lokalne kopije, ponovno će se prenijeti u oblak. Ako ih izbrišete, premjestit će se u otpad na ovom računalu.",
+  "sync.action.keepMyCopies": "Zadrži lokalne kopije",
+  "sync.action.deleteFromThisComputerToo": "Izbriši i s ovog računala",
+  "sync.label.yourCopiesKept": "Lokalne kopije zadržane",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Izbrisana je # datoteka s ovog računala} few {Izbrisane su # datoteke s ovog računala} other {Izbrisano je # datoteka s ovog računala}}"
 }

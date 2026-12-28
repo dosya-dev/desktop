@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} đã có trong dosya.",
   "native.message.filesUploaded": "{count, plural, other {# tệp đã có trong dosya.}}",
   "native.action.copyLink": "Chép liên kết",
-  "native.message.filesCount": "{count, plural, other {# tệp}}"
+  "native.message.filesCount": "{count, plural, other {# tệp}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosya đã tạm dừng đồng bộ hóa thư mục này vì # tệp đã bị xóa trên đám mây. Bạn muốn xóa các tệp đó khỏi máy tính này hay giữ lại bản sao trên máy?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Thường là do ai đó đã xóa một thư mục trên thiết bị khác hoặc trên web. Nếu giữ lại, các tệp sẽ được tải lên đám mây lần nữa; nếu xóa, chúng sẽ được chuyển vào thùng rác của máy tính này.",
+  "sync.action.keepMyCopies": "Giữ bản sao trên máy",
+  "sync.action.deleteFromThisComputerToo": "Xóa cả trên máy tính này",
+  "sync.label.yourCopiesKept": "Đã giữ bản sao trên máy",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {Đã xóa # tệp khỏi máy tính này}}"
 }

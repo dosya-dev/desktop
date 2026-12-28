@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} est maintenant dans dosya.",
   "native.message.filesUploaded": "{count, plural, one {# fichier téléversé dans dosya.} other {# fichiers téléversés dans dosya.}}",
   "native.action.copyLink": "Copier le lien",
-  "native.message.filesCount": "{count, plural, one {# fichier} other {# fichiers}}"
+  "native.message.filesCount": "{count, plural, one {# fichier} other {# fichiers}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya a suspendu la synchronisation de ce dossier : # fichier a été supprimé dans le nuage. Le supprimer aussi de cet ordinateur ou garder votre copie?} other {dosya a suspendu la synchronisation de ce dossier : # fichiers ont été supprimés dans le nuage. Les supprimer aussi de cet ordinateur ou garder vos copies?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Cela signifie généralement que quelqu’un a supprimé un dossier sur un autre appareil ou sur le web. Garder vos copies les téléverse de nouveau dans le nuage. Les supprimer les déplace dans la corbeille de cet ordinateur.",
+  "sync.action.keepMyCopies": "Garder mes copies",
+  "sync.action.deleteFromThisComputerToo": "Supprimer aussi de cet ordinateur",
+  "sync.label.yourCopiesKept": "Copies gardées",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# fichier supprimé de cet ordinateur} other {# fichiers supprimés de cet ordinateur}}"
 }

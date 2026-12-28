@@ -1242,6 +1242,10 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
   const held = pair.pendingDeletion;
   if (!held) return null;
   const n = held.count;
+  // "remote": the files were deleted in the cloud and the question is whether
+  // to remove them from this computer too (audit S3b). "local": they vanished
+  // from this computer and the question is about the cloud copies.
+  const fromCloud = held.direction === "remote";
 
   const decide = async (kind: "delete" | "keep") => {
     setBusy(kind);
@@ -1251,10 +1255,10 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
         // no proof to it that a person pressed it). false = cancelled there,
         // or nothing was held any more: nothing was deleted, so no toast.
         const deleted = await window.electronAPI.confirmPendingDeletion(pair.pairId);
-        if (deleted) toast.success(t("sync.label.deletedFileFromTheCloud", { count: n }));
+        if (deleted) toast.success(fromCloud ? t("sync.label.deletedFileFromThisComputer", { count: n }) : t("sync.label.deletedFileFromTheCloud", { count: n }));
       } else {
         await window.electronAPI.dismissPendingDeletion(pair.pairId);
-        toast.success(t("sync.label.cloudCopiesKept"));
+        toast.success(fromCloud ? t("sync.label.yourCopiesKept") : t("sync.label.cloudCopiesKept"));
       }
       onDecided();
     } catch (e: any) {
@@ -1270,7 +1274,9 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
         <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: "#f59e0b" }} />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">
-            {t("sync.description.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt", { count: n })}
+            {fromCloud
+              ? t("sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud", { count: n })
+              : t("sync.description.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt", { count: n })}
           </p>
           <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)] font-mono truncate">
             <Bdi>{folderName(pair)}</Bdi> - <Bdi dir="ltr">{pair.localPath}</Bdi>
@@ -1283,7 +1289,7 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
             </p>
           )}
           <p className="mt-1.5 text-[11px] text-[var(--color-text-muted)]">
-            {t("sync.description.thisUsuallyMeansADriveWasUnpluggedOrA")}
+            {fromCloud ? t("sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother") : t("sync.description.thisUsuallyMeansADriveWasUnpluggedOrA")}
           </p>
         </div>
       </div>
@@ -1294,7 +1300,7 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
           className="rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--color-primary-fg)] disabled:opacity-50"
           style={{ background: "var(--color-primary)" }}
         >
-          {busy === "keep" ? t("sync.status.keeping") : t("sync.action.keepTheCloudCopies")}
+          {busy === "keep" ? t("sync.status.keeping") : fromCloud ? t("sync.action.keepMyCopies") : t("sync.action.keepTheCloudCopies")}
         </button>
         <button
           disabled={busy !== null}
@@ -1302,7 +1308,7 @@ function PendingDeletionBanner({ pair, onDecided }: { pair: SyncPairRuntimeStatu
           className="rounded-lg border px-3 py-1.5 text-xs font-medium text-[var(--color-danger)] hover:bg-[var(--color-bg-tertiary)] disabled:opacity-50"
           style={{ borderColor: "var(--color-border)" }}
         >
-          {busy === "delete" ? t("sync.status.deleting") : t("sync.action.deleteFromTheCloudToo")}
+          {busy === "delete" ? t("sync.status.deleting") : fromCloud ? t("sync.action.deleteFromThisComputerToo") : t("sync.action.deleteFromTheCloudToo")}
         </button>
       </div>
     </div>

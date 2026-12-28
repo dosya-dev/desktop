@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Tiedosto {name} on lähetetty dosya-palveluun.",
   "native.message.filesUploaded": "{count, plural, one {# tiedosto on lähetetty dosya-palveluun.} other {# tiedostoa on lähetetty dosya-palveluun.}}",
   "native.action.copyLink": "Kopioi linkki",
-  "native.message.filesCount": "{count, plural, one {# tiedosto} other {# tiedostoa}}"
+  "native.message.filesCount": "{count, plural, one {# tiedosto} other {# tiedostoa}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya-sovellus keskeytti tämän kansion synkronoinnin: # tiedosto poistettiin pilvestä. Poistetaanko se myös tältä tietokoneelta vai säilytetäänkö oma kopiosi?} other {dosya-sovellus keskeytti tämän kansion synkronoinnin: # tiedostoa poistettiin pilvestä. Poistetaanko ne myös tältä tietokoneelta vai säilytetäänkö omat kopiosi?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Tämä tarkoittaa yleensä, että joku on poistanut kansion toisella laitteella tai selaimessa. Jos säilytät omat kopiot, ne lähetetään pilveen uudelleen. Jos poistat ne, ne siirretään tämän tietokoneen roskakoriin.",
+  "sync.action.keepMyCopies": "Säilytä omat kopiot",
+  "sync.action.deleteFromThisComputerToo": "Poista myös tältä tietokoneelta",
+  "sync.label.yourCopiesKept": "Omat kopiot säilytetty",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# tiedosto poistettu tältä tietokoneelta} other {# tiedostoa poistettu tältä tietokoneelta}}"
 }

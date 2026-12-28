@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} е в dosya.",
   "native.message.filesUploaded": "{count, plural, one {# файл е в dosya.} other {# файла са в dosya.}}",
   "native.action.copyLink": "Копирай връзка",
-  "native.message.filesCount": "{count, plural, one {# файл} other {# файла}}"
+  "native.message.filesCount": "{count, plural, one {# файл} other {# файла}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya спря синхронизирането на тази папка: # файл е изтрит в облака. Да го изтриете ли и от този компютър, или да запазите копието си?} other {dosya спря синхронизирането на тази папка: # файла са изтрити в облака. Да ги изтриете ли и от този компютър, или да запазите копията си?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Обикновено това означава, че някой е изтрил папка от друго устройство или онлайн. Ако запазите копията си, те ще бъдат качени отново в облака. Ако ги изтриете, ще бъдат преместени в кошчето на този компютър.",
+  "sync.action.keepMyCopies": "Запази копията ми",
+  "sync.action.deleteFromThisComputerToo": "Изтрий и от този компютър",
+  "sync.label.yourCopiesKept": "Копията ви са запазени",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Изтрит е # файл от този компютър} other {Изтрити са # файла от този компютър}}"
 }

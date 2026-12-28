@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} је на dosya.",
   "native.message.filesUploaded": "{count, plural, one {# датотека је на dosya.} few {# датотеке су на dosya.} other {# датотека је на dosya.}}",
   "native.action.copyLink": "Копирај линк",
-  "native.message.filesCount": "{count, plural, one {# датотеку} few {# датотеке} other {# датотека}}"
+  "native.message.filesCount": "{count, plural, one {# датотеку} few {# датотеке} other {# датотека}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya је паузирао ову фасциклу: # датотека је избрисана у облаку. Избрисати је и са овог рачунара или задржати своју копију?} few {dosya је паузирао ову фасциклу: # датотеке су избрисане у облаку. Избрисати их и са овог рачунара или задржати своје копије?} other {dosya је паузирао ову фасциклу: # датотека је избрисано у облаку. Избрисати их и са овог рачунара или задржати своје копије?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "То обично значи да је неко избрисао фасциклу на другом уређају или на вебу. Ако задржите копије, поново ће бити отпремљене у облак. Ако их избришете, биће премештене у отпад на овом рачунару.",
+  "sync.action.keepMyCopies": "Задржи моје копије",
+  "sync.action.deleteFromThisComputerToo": "Избриши и са овог рачунара",
+  "sync.label.yourCopiesKept": "Копије су задржане",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Избрисана је # датотека са овог рачунара} few {Избрисане су # датотеке са овог рачунара} other {Избрисано је # датотека са овог рачунара}}"
 }

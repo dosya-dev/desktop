@@ -3,6 +3,7 @@ import { basename, join } from "path";
 import { randomUUID } from "crypto";
 import { createRequire } from "node:module";
 import { longPath } from "./sync/paths";
+import { safeOpenName } from "./open-file-policy";
 import { tMain as t } from "./i18n";
 
 /**
@@ -23,7 +24,12 @@ export function safeVaultFileName(name: unknown): string {
   // basename() understands the host separator only; neutralise the Windows
   // separator and drive colon first so "C:\x" cannot survive as a path anywhere.
   const leaf = basename(name.replace(/[\\:]/g, "_")).replace(/[/\\]/g, "_").replace(/^\.+/, "");
-  const trimmed = leaf.slice(0, 255);
+  // The same strip every other save dialog applies (open-file-policy.ts): the
+  // name may be another Space member's text, and a bidi override in it makes
+  // a program read as a document in the dialog and on disk (bounty report
+  // 2026-12-28).
+  const cleaned = safeOpenName(leaf) ?? "";
+  const trimmed = cleaned.slice(0, 255);
   return trimmed && trimmed !== "." && trimmed !== ".." ? trimmed : "vault-file";
 }
 

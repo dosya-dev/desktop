@@ -51,6 +51,18 @@ const REACT_ERROR =
   /^[(['"]*https:\/\/react\.dev\/errors\/\d+\?args\[\]=(?:(?!%3F|%23)[\w.!~*'()%-])*(?:&args\[\]=(?:(?!%3F|%23)[\w.!~*'()%-])*)*[\],;:]*$/i;
 
 /**
+ * Routes whose next path segment is a bearer credential, kept out of reports
+ * by name: an unprotected share link's token IS the file access, a family
+ * invite token admits whoever holds it, and a licence redemption claim can be
+ * activated on another account. The query-and-fragment rule below never
+ * touches a path, so these lived on in request URLs, breadcrumbs and span
+ * names. Mirrors the analytics path sanitizer's ID_ROUTES
+ * (apps/web/src/lib/analytics-events.ts).
+ */
+const TOKEN_PATHS =
+  /((?:^|\/)(?:save|s|family\/join|api\/share|api\/family\/join|api\/licenses\/redemption-claims)\/)[^/?#\s"<>`]+/g;
+
+/**
  * `report` without the query and the fragment of any address in it. A copy
  * where something had to go, because the SDK still holds on to the parts of
  * the original; the same object when there was nothing.
@@ -92,6 +104,9 @@ export function scrubAddresses<T>(report: T, { hashRoutes = false, depth = 20 }:
 }
 
 function scrubText(text: string, isSentence: boolean, hashRoutes: boolean): string {
+  // Bearer tokens that live in the path, before the query/fragment rule: they
+  // appear with and without a query behind them.
+  text = text.replace(TOKEN_PATHS, "$1:token");
   if (!/[?#]/.test(text)) return text;
   if (!isSentence) {
     // One address and nothing else, maybe after a method ("GET /api/search?q=a b"):

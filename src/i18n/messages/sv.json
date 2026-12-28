@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} finns nu i dosya.",
   "native.message.filesUploaded": "{count, plural, one {# fil finns nu i dosya.} other {# filer finns nu i dosya.}}",
   "native.action.copyLink": "Kopiera länk",
-  "native.message.filesCount": "{count, plural, one {# fil} other {# filer}}"
+  "native.message.filesCount": "{count, plural, one {# fil} other {# filer}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya pausade den här mappen: # fil har tagits bort i molnet. Ta även bort den från den här datorn eller behåll din kopia?} other {dosya pausade den här mappen: # filer har tagits bort i molnet. Ta även bort dem från den här datorn eller behåll dina kopior?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Det betyder oftast att någon har tagit bort en mapp på en annan enhet eller på webben. Om du behåller dina kopior laddas de upp till molnet igen. Om du tar bort dem flyttas de till datorns papperskorg.",
+  "sync.action.keepMyCopies": "Behåll mina kopior",
+  "sync.action.deleteFromThisComputerToo": "Ta även bort från den här datorn",
+  "sync.label.yourCopiesKept": "Dina kopior finns kvar",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# fil borttagen från den här datorn} other {# filer borttagna från den här datorn}}"
 }

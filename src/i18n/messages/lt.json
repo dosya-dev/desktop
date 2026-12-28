@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Įkelta į dosya: {name}.",
   "native.message.filesUploaded": "{count, plural, one {Į dosya įkeltas # failas.} few {Į dosya įkelti # failai.} other {Į dosya įkelta # failų.}}",
   "native.action.copyLink": "Kopijuoti nuorodą",
-  "native.message.filesCount": "{count, plural, one {# failas} few {# failai} other {# failų}}"
+  "native.message.filesCount": "{count, plural, one {# failas} few {# failai} other {# failų}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya pristabdė šio aplanko sinchronizavimą: debesyje ištrintas # failas. Ištrinti jį ir iš šio kompiuterio ar palikti savo kopiją?} few {dosya pristabdė šio aplanko sinchronizavimą: debesyje ištrinti # failai. Ištrinti juos ir iš šio kompiuterio ar palikti savo kopijas?} other {dosya pristabdė šio aplanko sinchronizavimą: debesyje ištrinta # failų. Ištrinti juos ir iš šio kompiuterio ar palikti savo kopijas?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Paprastai taip nutinka, kai kas nors ištrina aplanką kitame įrenginyje arba naršyklėje. Jei paliksite savo kopijas, jos bus iš naujo įkeltos į debesį. Jei ištrinsite, jos bus perkeltos į šio kompiuterio šiukšlinę.",
+  "sync.action.keepMyCopies": "Palikti savo kopijas",
+  "sync.action.deleteFromThisComputerToo": "Ištrinti ir iš šio kompiuterio",
+  "sync.label.yourCopiesKept": "Jūsų kopijos paliktos",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Iš šio kompiuterio ištrintas # failas} few {Iš šio kompiuterio ištrinti # failai} other {Iš šio kompiuterio ištrinta # failų}}"
 }

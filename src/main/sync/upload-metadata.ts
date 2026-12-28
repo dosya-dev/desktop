@@ -244,6 +244,39 @@ export function isVersionConflict(err: unknown): err is VersionConflictError {
 }
 
 /**
+ * The server no longer has the file this update named: another device
+ * deleted or moved it (a two-way move is a delete and a new upload) since
+ * this one last synced it. The engine keeps the local edit and sends it as a
+ * new file instead of asking for a version of a file that is gone every cycle
+ * (audit F25).
+ */
+export class VersionTargetGoneError extends Error {
+  readonly fileId: string;
+  constructor(fileId: string) {
+    super("VERSION_TARGET_GONE");
+    this.name = "VersionTargetGoneError";
+    this.fileId = fileId;
+  }
+}
+
+/**
+ * A VersionTargetGoneError for the 404 both upload doors give a version
+ * target they cannot find ("File not found for versioning", lib/upload/
+ * init-gates.ts), else null. Read with the text: "Destination folder not
+ * found" is a 404 too.
+ */
+export function versionTargetGoneFrom(status: number, body: unknown, fileId: string | null | undefined): VersionTargetGoneError | null {
+  if (status !== 404 || !fileId) return null;
+  const b = body as { error?: unknown } | null;
+  if (typeof b?.error !== "string" || !/not found for versioning/i.test(b.error)) return null;
+  return new VersionTargetGoneError(fileId);
+}
+
+export function isVersionTargetGone(err: unknown): err is VersionTargetGoneError {
+  return err instanceof VersionTargetGoneError;
+}
+
+/**
  * Give a downloaded file the server's source mtime (unix seconds), then
  * return the fresh stat - the caller records THAT mtime in the base record,
  * or the next scan reads the utimes as a local edit and re-uploads.

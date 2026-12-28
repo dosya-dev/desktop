@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SyncEngine } from "./index";
 import { RemoteRefusedError } from "./remote-client";
+import { VersionTargetGoneError } from "./upload-metadata";
 import { closeSyncIndex } from "./config";
 import { NULL_ENV } from "./env-provider";
 import { EMPTY_PAIR_STATE, type SyncAction, type SyncFileRecord, type SyncPair } from "./types";
@@ -100,7 +101,10 @@ type EngineInternals = {
     deleteFilesBatch: (ws: string, ids: string[]) => Promise<{ deleted: number; deletedIds: string[] }>;
     moveFile: (id: string, folderId: string | null) => Promise<void>;
     renameFile: (id: string, name: string) => Promise<void>;
+    uploadFile: (...args: any[]) => Promise<any>;
   };
+  tryDeltaUpload: (...args: any[]) => Promise<any>;
+  uploadLocalFile: (rt: Rt, absPath: string, relPath: string) => Promise<void>;
   executeActions: (rt: Rt, actions: SyncAction[]) => Promise<void>;
   executeQueuedOps: (rt: Rt, batch: unknown[]) => Promise<void>;
   resumeAfterDecision: (rt: Rt) => void;
@@ -207,6 +211,51 @@ describe("SyncEngine keeps refused remote deletes and moves visible", () => {
     expect(engine.index.getError(pair.id, "a.txt")).toBeUndefined();
     expect(engine.logs.some((l) => /Deleted 2 files/.test(l.message))).toBe(false);
     expect(engine.logs.some((l) => /1 of 2/.test(l.message))).toBe(true);
+  });
+
+  // Audit F25 (fuzz seed 7): an edit here of a file another device deleted or
+  // moved (a two-way move is a delete and a new upload) used to ask the server
+  // for a version of a file it no longer has, every cycle, and sit on the Sync
+  // page as an error. The edit is kept and sent as a new file instead.
+  it("an update of a file the server no longer has is sent again as a new file, and the edit is kept", async () => {
+    const { engine, pair, rt } = withEngine();
+    writeFileSync(join(dataDir, "a.txt"), "edited here");
+    engine.index.upsertFile(pair.id, record("f1", "a.txt"));
+    const asked: unknown[] = [];
+    engine.client.uploadFile = async (_p, _ws, _folder, _region, fileId) => {
+      asked.push(fileId ?? null);
+      if (fileId) throw new VersionTargetGoneError(fileId);
+      return { fileId: "f_new", name: "a.txt", version: 1, updatedAt: 5 };
+    };
+    engine.tryDeltaUpload = async () => null;
+
+    await engine.uploadLocalFile(rt, join(dataDir, "a.txt"), "a.txt");
+
+    expect(asked).toEqual(["f1", null]);
+    expect(engine.index.getFileById(pair.id, "f1")).toBeUndefined();
+    expect(engine.index.getFileById(pair.id, "f_new")?.localPath).toBe("a.txt");
+    expect(engine.index.getError(pair.id, "a.txt")).toBeUndefined();
+    expect(engine.logs.some((l) => /deleted on the server while it was edited here/.test(l.message))).toBe(true);
+  });
+
+  // Audit F24 (fuzz seed 4): a file another device deleted first is in the
+  // server's trash already. It is gone all the same: its row goes, and the
+  // Sync page shows no refusal to retry.
+  it("a confirm whose file another device deleted first drops the row without a refusal", async () => {
+    const { engine, pair, rt } = withEngine();
+    engine.index.upsertFile(pair.id, record("f1", "a.txt"));
+    engine.index.upsertFile(pair.id, record("f2", "b.txt"));
+    heldAB(engine, rt);
+    engine.client.deleteFilesBatch = async () => ({ deleted: 1, deletedIds: ["f1"], alreadyGoneIds: ["f2"] });
+    engine.resumeAfterDecision = () => {};
+
+    await engine.confirmPendingDeletion(pair.id);
+
+    expect(engine.index.getFileById(pair.id, "f1")).toBeUndefined();
+    expect(engine.index.getFileById(pair.id, "f2")).toBeUndefined();
+    expect(engine.index.getError(pair.id, "a.txt")).toBeUndefined();
+    expect(engine.index.getError(pair.id, "b.txt")).toBeUndefined();
+    expect(engine.logs.some((l) => /Deleted 2 files/.test(l.message))).toBe(true);
   });
 
   it("a full confirm drops every row and claims the full count", async () => {

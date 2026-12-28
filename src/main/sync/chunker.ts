@@ -109,6 +109,20 @@ export function chunkBuffer(buf: Uint8Array, opts?: ChunkOptions): Chunk[] {
  * finalizes each chunk's hash as its boundary is reached.
  */
 export function chunkFile(path: string, opts?: ChunkOptions): Promise<Chunk[]> {
+  return chunkFileWith(path, opts);
+}
+
+/**
+ * The file's MD5 (the engine's content identity) and its chunk list from ONE
+ * read. After an upload the engine needs both; reading the file once for
+ * each was a third pass over every 8-64 MB file (sync-engine audit, F4).
+ */
+export function hashAndChunkFile(path: string, opts?: ChunkOptions): Promise<{ md5: string; chunks: Chunk[] }> {
+  const md5 = createHash("md5");
+  return chunkFileWith(path, opts, (buf) => md5.update(buf)).then((chunks) => ({ md5: md5.digest("hex"), chunks }));
+}
+
+function chunkFileWith(path: string, opts: ChunkOptions | undefined, tap?: (buf: Buffer) => void): Promise<Chunk[]> {
   const { min, avg, max, maskS, maskL } = resolveParams(opts);
   return new Promise((resolve, reject) => {
     const stream = sourceReadStream(path);
@@ -129,6 +143,7 @@ export function chunkFile(path: string, opts?: ChunkOptions): Promise<Chunk[]> {
 
     stream.on("data", (data: string | Buffer) => {
       const buf = typeof data === "string" ? Buffer.from(data) : data;
+      tap?.(buf);
       let sliceStart = 0; // start of the current chunk's bytes within this buffer
       for (let j = 0; j < buf.length; j++) {
         fp = ((fp << 1) + GEAR[buf[j]!]) >>> 0;

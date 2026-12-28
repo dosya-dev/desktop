@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} 已上传到 dosya。",
   "native.message.filesUploaded": "{count, plural, other {# 个文件已上传到 dosya。}}",
   "native.action.copyLink": "复制链接",
-  "native.message.filesCount": "{count, plural, other {# 个文件}}"
+  "native.message.filesCount": "{count, plural, other {# 个文件}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosya 已暂停此文件夹的同步：云端已删除 # 个文件。要同时删除这台电脑上的文件，还是保留本地副本？}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "这通常表示有人在另一台设备或网页上删除了某个文件夹。保留本地副本会把这些文件重新上传到云端，删除则会把它们移到这台电脑的回收站。",
+  "sync.action.keepMyCopies": "保留本地副本",
+  "sync.action.deleteFromThisComputerToo": "同时删除这台电脑上的文件",
+  "sync.label.yourCopiesKept": "已保留本地副本",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {已从这台电脑删除 # 个文件}}"
 }

@@ -9,11 +9,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { mkdtemp, open, rm, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { RateLimitError, RemoteClient } from "./remote-client";
+import { VersionTargetGoneError } from "./upload-metadata";
 import { NULL_ENV } from "./env-provider";
 import { setSyncDataDir } from "./config";
 
@@ -63,6 +64,10 @@ describe("a large file in parts", () => {
   /** What such a part had sent when the client hung up. */
   let sentUnread: Map<number, Promise<number>>;
   let completeAnswers: { status: number; body: unknown }[];
+  /** What the status route says about a session. */
+  let status: (path: string) => { status: number; body: unknown };
+  /** What init answers instead of a new session, when set. */
+  let initAnswer: { status: number; body: unknown } | null;
   /** The pauses between tries, and how many ran at the same time. */
   let waits: number[];
   let waiting: number;
@@ -95,6 +100,8 @@ describe("a large file in parts", () => {
     reads.length = 0;
     sentUnread = new Map();
     completeAnswers = [];
+    status = () => ({ status: 200, body: { ok: true, uploaded_parts: [], bytes_uploaded: 0 } });
+    initAnswer = null;
     waits = [];
     waiting = 0;
     mostWaiting = 0;
@@ -130,6 +137,7 @@ describe("a large file in parts", () => {
       });
       req.on("end", async () => {
         if (path === "/api/upload/init") {
+          if (initAnswer) return json(res, initAnswer.status, initAnswer.body);
           const id = `s${++sessions}`;
           return json(res, 201, {
             ok: true, session_id: id,
@@ -140,7 +148,7 @@ describe("a large file in parts", () => {
             },
           });
         }
-        if (path.endsWith("/status")) return json(res, 200, { ok: true, uploaded_parts: [], bytes_uploaded: 0 });
+        if (path.endsWith("/status")) { const said = status(path); return json(res, said.status, said.body); }
         if (path.endsWith("/complete")) {
           const next = completeAnswers.shift();
           if (next) return json(res, next.status, next.body);
@@ -247,9 +255,97 @@ describe("a large file in parts", () => {
     expect(paths.at(-1)).toBe("POST /api/upload/s1/complete");
   });
 
+  it("says the version target is gone when init has no such file any more, before a part goes (audit F25)", async () => {
+    initAnswer = { status: 404, body: { ok: false, error: "File not found for versioning" } };
+    const err = await client.uploadFile(await bigFile(), "ws", null, "auto", "f9").catch((e) => e);
+    expect(err).toBeInstanceOf(VersionTargetGoneError);
+    expect(err.fileId).toBe("f9");
+    expect(parts).toEqual([]);
+  });
+
   it("does not ask a fresh session for its status", async () => {
     await client.uploadFile(await bigFile(), "ws", null, "auto");
     expect(paths.filter((p) => p.includes("/status"))).toEqual([]);
+  });
+
+  // A try that died half-way (the app killed, the laptop closed) used to send
+  // every part again on the next try. The engine now keeps the session the
+  // try opened, and the next try of the same bytes asks the server which
+  // parts it holds (audit S5).
+  describe("the session an earlier try opened", () => {
+    const note = async (path: string, mtimeShift = 0) => ({ sessionId: "s9", size: SIZE, mtimeMs: (await stat(path)).mtimeMs + mtimeShift });
+    const holds = (stored: number[], extra: Record<string, unknown> = {}) => () => ({
+      status: 200,
+      body: { ok: true, session_id: "s9", status: "uploading", size_bytes: SIZE, part_size: PART, total_parts: PARTS, bytes_uploaded: stored.length * PART, uploaded_parts: stored, has_multipart: true, file_id: null, ...extra },
+    });
+    const inits = () => paths.filter((p) => p === "POST /api/upload/init");
+    const asked = () => paths.filter((p) => p.includes("/status"));
+    const partSha = (n: number) => createHash("sha256").update(Buffer.concat([Buffer.from([n]), Buffer.alloc(Math.min(PART, SIZE - (n - 1) * PART) - 1)])).digest("hex");
+
+    it("asks which parts the server holds and sends only the others, then completes", async () => {
+      status = holds([1, 2, 4]);
+      const path = await bigFile();
+      let shown = 0;
+      const r = await client.uploadFile(path, "ws", null, "auto", undefined, (b) => { shown = Math.max(shown, b); }, { resume: await note(path) });
+      expect(asked()).toEqual(["GET /api/upload/s9/status"]);
+      expect(inits()).toEqual([]);
+      expect(parts.map((p) => p.n).sort()).toEqual([3, 5, 6]);
+      expect(parts.every((p) => p.session === "s9")).toBe(true);
+      expect(parts.find((p) => p.n === 3)!.sha).toBe(partSha(3));
+      expect(parts.find((p) => p.n === 6)!.sha).toBe(partSha(6));
+      expect(completes()).toEqual(["POST /api/upload/s9/complete"]);
+      expect(shown).toBe(SIZE);
+      expect(r.fileId).toBe("f1");
+    });
+
+    it("only completes when every part is already there", async () => {
+      status = holds([1, 2, 3, 4, 5, 6]);
+      const path = await bigFile();
+      await client.uploadFile(path, "ws", null, "auto", undefined, undefined, { resume: await note(path) });
+      expect(parts).toEqual([]);
+      expect(inits()).toEqual([]);
+      expect(completes()).toEqual(["POST /api/upload/s9/complete"]);
+    });
+
+    it("starts afresh when the file is not the same bytes any more", async () => {
+      status = holds([1, 2, 3]);
+      const path = await bigFile();
+      await client.uploadFile(path, "ws", null, "auto", undefined, undefined, { resume: await note(path, 1000) });
+      expect(asked()).toEqual([]);
+      expect(inits()).toHaveLength(1);
+      expect(parts.map((p) => p.n).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(parts.every((p) => p.session === "s1")).toBe(true);
+    });
+
+    it("starts afresh when the server no longer has the session", async () => {
+      status = () => ({ status: 404, body: { ok: false, error: "Upload session not found" } });
+      const path = await bigFile();
+      await client.uploadFile(path, "ws", null, "auto", undefined, undefined, { resume: await note(path) });
+      expect(asked()).toEqual(["GET /api/upload/s9/status"]);
+      expect(inits()).toHaveLength(1);
+      expect(parts.map((p) => p.n).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+
+    it.each([
+      ["holds no part", holds([])],
+      ["is complete", holds([1], { status: "complete" })],
+      ["describes another size", holds([1], { size_bytes: SIZE - 1 })],
+      ["describes another part count", holds([1], { total_parts: PARTS + 1 })],
+    ])("starts afresh when the session %s", async (_name, says) => {
+      status = says;
+      const path = await bigFile();
+      await client.uploadFile(path, "ws", null, "auto", undefined, undefined, { resume: await note(path) });
+      expect(inits()).toHaveLength(1);
+      expect(parts).toHaveLength(PARTS);
+    });
+
+    it("tells the engine about the session it opens, before the first part goes", async () => {
+      const told: { note: unknown; partsByThen: number }[] = [];
+      const path = await bigFile();
+      const { mtimeMs } = await stat(path);
+      await client.uploadFile(path, "ws", null, "auto", undefined, undefined, { onMultipartSession: (note) => told.push({ note, partsByThen: parts.length }) });
+      expect(told).toEqual([{ note: { sessionId: "s1", size: SIZE, mtimeMs }, partsByThen: 0 }]);
+    });
   });
 
   it("keeps one limit over all files, and follows it when it moves", async () => {

@@ -438,19 +438,21 @@ describe("protected files that are already here", { timeout: 60_000 }, () => {
     poller.triggerNow = () => {};
     rt = {
       pair, state: EMPTY_PAIR_STATE(pair.id), status: "idle", syncing: false, errorMessage: null, notices: new Map(), queuedSync: false,
-      localDirty: true, lastFullLocalScanAt: 0, poller, watcher: { isWatching: () => true, isDegraded: () => false },
+      queuedEvents: new Set(), queuedOverflow: false,
+      localDirty: true, lastFullLocalScanAt: 0, poller, watcher: { isWatching: () => true, isDegraded: () => false, stop: async () => {}, start: () => {} },
     };
     engine.runtimes.set(pair.id, rt);
     started = false;
   }
   /** One pass. Answers the requests it sent. */
-  async function sync(opts: { walk?: boolean } = {}): Promise<string[]> {
+  async function sync(opts: { walk?: boolean; asks?: boolean } = {}): Promise<string[]> {
     const before = requests.length;
     if (opts.walk) rt.localDirty = true;
     if (started) await engine.runReconcile(pair.id, await rt.poller.fetchSnapshot());
     else await engine.runInitialReconcile(pair.id);
     started = true;
-    expect(rt.status, rt.errorMessage).toBe("idle");
+    // A mass deletion found by the walk parks the pair with a question (audit S3).
+    expect(rt.status, rt.errorMessage).toBe(opts.asks ? "needs-confirmation" : "idle");
     return requests.slice(before);
   }
   async function write(path: string, body: string, secondsAgo = 0): Promise<void> {
@@ -1015,12 +1017,19 @@ describe("protected files that are already here", { timeout: 60_000 }, () => {
       for (const name of vaults) uploadedAs(name, `My ${name}`);
       await sync();
       for (const name of vaults) deletedThere(name);
-      await sync();
-      expect((await here()).filter((path) => !path.startsWith("My "))).toEqual(before); // half of all files at once
-      save("My Notes/new.md", "new", 50);
-      await sync();
+      // Half of all files at once: a deletion that arrived from the server is
+      // asked about (audit S3b), and nothing here is removed meanwhile.
+      await sync({ asks: true });
+      expect(rt.pendingDeletion.direction).toBe("remote");
+      expect((await here()).filter((path) => !path.startsWith("My "))).toEqual(before);
+      expect(rt.notices.has("deletions-held")).toBe(false);
+      // "Delete them here too": the protected files follow their renamed
+      // folder instead of being removed, as the executor's deletion does.
+      await engine.confirmPendingDeletion(pair.id);
+      expect(rt.pendingDeletion).toBeNull();
       await sync();
       expect(await here()).toEqual(serverPaths());
+      for (const name of vaults) expect(await read(`My ${name}/${PLUGIN}`)).toBe(`${PLUGIN} v1`);
       expect(notSynced()).toEqual([]);
       expect(rt.notices.has("deletions-held")).toBe(false);
     });
@@ -1033,9 +1042,11 @@ describe("protected files that are already here", { timeout: 60_000 }, () => {
       expect(before).toHaveLength(45); // three were refused
       const notes = [...inFolder("Notes"), ...inFolder("Copy")].filter((f) => f.name.startsWith("note "));
       for (const f of notes.slice(0, 23)) { files.delete(f.id); gone.push(f.id); }
-      await sync();
+      // Over the threshold: asked about (audit S3b), nothing removed meanwhile.
+      await sync({ asks: true });
       expect(await here()).toEqual(before);
-      expect(rt.notices.has("deletions-held")).toBe(true);
+      expect(rt.pendingDeletion.count).toBe(23);
+      expect(rt.notices.has("deletions-held")).toBe(false);
     });
 
     it("other files that were refused do not count: when all that is here vanishes, nothing is deleted on the server", async () => {
@@ -1046,10 +1057,12 @@ describe("protected files that are already here", { timeout: 60_000 }, () => {
       expect(await here()).toHaveLength(12);
       expect(notSynced().length).toBeGreaterThanOrEqual(30);
       for (const path of await here()) await remove(path);
-      await sync();
-      await sync({ walk: true });
+      // Every file that is here vanished: the walk asks about the 12 synced
+      // ones (the 30 refused ones never counted) and deletes nothing meanwhile.
+      await sync({ asks: true });
       expect(requests.filter((r) => r.startsWith("delete"))).toEqual([]);
-      expect(rt.notices.has("deletions-held")).toBe(true);
+      expect(rt.pendingDeletion.count).toBe(12);
+      expect(rt.notices.has("deletions-held")).toBe(false);
     });
 
     it("a pass that deletes a file does not read the records of all others for this", async () => {

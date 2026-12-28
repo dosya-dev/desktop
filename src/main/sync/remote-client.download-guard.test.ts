@@ -73,6 +73,68 @@ describe("RemoteClient download refuses via beforeReplace", () => {
 });
 
 // A download is written under a longer name until it is complete.
+describe("RemoteClient lands a download-new without replacing a file that appeared", () => {
+  let dir: string;
+  let server: http.Server;
+  let base: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "dosya-rc-land-"));
+    server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Length": String(body.length), ETag: '"v2"' });
+      res.end(body);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise((r) => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function client() {
+    const c = new RemoteClient(base, NULL_ENV);
+    vi.spyOn(c as any, "getSessionCookie").mockResolvedValue("session=x");
+    return c;
+  }
+
+  // The engine's guard stats the path and finds nothing; the user's save lands
+  // in the gap before the client puts the temp file in place (fuzz seed 1).
+  // The hook here IS that gap: the guard passed, then the file appears.
+  it("create: a file written after the guard passed survives, the download is dropped", async () => {
+    const target = join(dir, "report.txt");
+    await expect(
+      client().downloadFile("f1", target, body.length, undefined, undefined, async () => { await writeFile(target, "my new file"); }, "create"),
+    ).rejects.toBeInstanceOf(LocalChangedDuringDownloadError);
+    expect(await readFile(target, "utf8")).toBe("my new file");
+    expect(await readdir(dir)).toEqual(["report.txt"]);
+  });
+
+  it("create via presigned URL: same refusal", async () => {
+    const target = join(dir, "report.txt");
+    await expect(
+      client().downloadFromPresignedUrl(`${base}/blob`, target, body.length, undefined, undefined, async () => { await writeFile(target, "my new file"); }, "create"),
+    ).rejects.toBeInstanceOf(LocalChangedDuringDownloadError);
+    expect(await readFile(target, "utf8")).toBe("my new file");
+    expect(await readdir(dir)).toEqual(["report.txt"]);
+  });
+
+  it("create with nothing at the path lands the bytes and leaves no temp file", async () => {
+    const target = join(dir, "report.txt");
+    expect(await client().downloadFile("f1", target, body.length, undefined, undefined, undefined, "create")).toBe(body.length);
+    expect(await readFile(target, "utf8")).toBe(body);
+    expect(await readdir(dir)).toEqual(["report.txt"]);
+  });
+
+  it("replace (the default) still renames over the planned file", async () => {
+    const target = join(dir, "report.txt");
+    await writeFile(target, "server version v1");
+    expect(await client().downloadFile("f1", target, body.length)).toBe(body.length);
+    expect(await readFile(target, "utf8")).toBe(body);
+    expect(await readdir(dir)).toEqual(["report.txt"]);
+  });
+});
+
 describe("RemoteClient downloads a file with a long name", () => {
   const bytes = Buffer.from("sent in one piece, or in two when the line drops. ".repeat(60));
   let dir: string;

@@ -451,7 +451,7 @@ describe("schema 5: remote_files_by_pair", () => {
     expect(plan(again)).toContain("remote_files_by_pair");
     expect(plan(again)).not.toContain("TEMP B-TREE");
     again.close();
-    expect(db.getMeta("schema_version")).toBe("10");
+    expect(db.getMeta("schema_version")).toBe("11");
   });
 });
 
@@ -489,7 +489,7 @@ describe("schema 4 migration", () => {
       INSERT INTO meta VALUES ('schema_version', '3');`);
     old.close();
     const upgraded = SyncIndex.open(path);
-    expect(upgraded.getMeta("schema_version")).toBe("10");
+    expect(upgraded.getMeta("schema_version")).toBe("11");
     upgraded.close();
     // Downgrade: the older build's own statements still run (it never names
     // the remote tables) and leave them untouched for the next upgrade.

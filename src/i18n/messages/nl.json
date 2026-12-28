@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} staat nu in dosya.",
   "native.message.filesUploaded": "{count, plural, one {# bestand staat nu in dosya.} other {# bestanden staan nu in dosya.}}",
   "native.action.copyLink": "Link kopiëren",
-  "native.message.filesCount": "{count, plural, one {# bestand} other {# bestanden}}"
+  "native.message.filesCount": "{count, plural, one {# bestand} other {# bestanden}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya heeft deze map gepauzeerd: # bestand is in de cloud verwijderd. Ook van deze computer verwijderen of je kopie behouden?} other {dosya heeft deze map gepauzeerd: # bestanden zijn in de cloud verwijderd. Ook van deze computer verwijderen of je kopieën behouden?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Dit betekent meestal dat iemand op een ander apparaat of in de browser een map heeft verwijderd. Als je je kopieën behoudt, worden ze opnieuw naar de cloud geüpload. Als je ze verwijdert, gaan ze naar de prullenbak van deze computer.",
+  "sync.action.keepMyCopies": "Mijn kopieën behouden",
+  "sync.action.deleteFromThisComputerToo": "Ook van deze computer verwijderen",
+  "sync.label.yourCopiesKept": "Je kopieën zijn behouden",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# bestand van deze computer verwijderd} other {# bestanden van deze computer verwijderd}}"
 }

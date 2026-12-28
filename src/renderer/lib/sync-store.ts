@@ -22,6 +22,9 @@ export interface SyncFileErrorStatus {
 /** Mirrors PendingDeletionStatus in src/main/sync/types.ts. */
 export interface PendingDeletionStatus {
   count: number;
+  /** "local": gone from this computer, delete in the cloud? "remote": deleted
+   *  in the cloud, delete here too? */
+  direction: "local" | "remote";
   sample: string[];
   heldAt: number;
 }

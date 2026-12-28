@@ -1,0 +1,13 @@
+Evidence 2026-12-27 14:30 UTC: after moving dir-0002..dir-0101 (10,000 files) into holder/ in two-way mode, these old-path folders came back on disk (and on the server, which also held 101,046 files):
+dir-0034 47 files
+dir-0035 100 files
+dir-0036 100 files
+dir-0037 100 files
+dir-0038 100 files
+dir-0039 100 files
+dir-0040 100 files
+dir-0041 100 files
+dir-0042 100 files
+dir-0043 100 files
+dir-0044 99 files
+total resurrected: 1046

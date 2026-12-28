@@ -25,6 +25,17 @@ import {
 
 // Review Focus 1: a name from a Space is untrusted. It may only ever suggest a
 // leaf name in the dialog; it must never steer the path.
+// A bidi override makes a program read as a document: "report\u202Efdp.exe"
+// shows as reportexe.pdf in the dialog and in Explorer while the OS runs the
+// .exe. The suggestion must carry the name the OS acts on (bounty report
+// 2026-12-28).
+test("safeVaultFileName strips bidi and invisible characters", () => {
+  assert.equal(safeVaultFileName("report\u202Efdp.exe"), "reportfdp.exe");
+  assert.equal(safeVaultFileName("inv\u200Bisible.txt"), "invisible.txt");
+  assert.equal(safeVaultFileName("x.exe. "), "x.exe");
+  assert.equal(safeVaultFileName("\u202E\u202D"), "vault-file");
+});
+
 test("safeVaultFileName reduces traversal and separators to a leaf name", () => {
   assert.equal(safeVaultFileName("../../.ssh/authorized_keys"), "authorized_keys");
   assert.equal(safeVaultFileName("C:\\Windows\\x.txt"), "C__Windows_x.txt");

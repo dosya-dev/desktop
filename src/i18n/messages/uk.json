@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Файл {name} вивантажено в dosya.",
   "native.message.filesUploaded": "{count, plural, one {# файл вивантажено в dosya.} few {# файли вивантажено в dosya.} many {# файлів вивантажено в dosya.} other {# файлу вивантажено в dosya.}}",
   "native.action.copyLink": "Копіювати посилання",
-  "native.message.filesCount": "{count, plural, one {# файл} few {# файли} many {# файлів} other {# файлу}}"
+  "native.message.filesCount": "{count, plural, one {# файл} few {# файли} many {# файлів} other {# файлу}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya призупинила синхронізацію папки: у хмарі видалено # файл. Видалити його також із цього комп’ютера чи зберегти свою копію?} few {dosya призупинила синхронізацію папки: у хмарі видалено # файли. Видалити їх також із цього комп’ютера чи зберегти свої копії?} many {dosya призупинила синхронізацію папки: у хмарі видалено # файлів. Видалити їх також із цього комп’ютера чи зберегти свої копії?} other {dosya призупинила синхронізацію папки: у хмарі видалено # файлу. Видалити їх також із цього комп’ютера чи зберегти свої копії?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Зазвичай це означає, що хтось видалив папку на іншому пристрої або у вебверсії. Якщо зберегти свої копії, їх знову буде вивантажено в хмару. Якщо видалити, їх буде переміщено до кошика на цьому комп’ютері.",
+  "sync.action.keepMyCopies": "Зберегти свої копії",
+  "sync.action.deleteFromThisComputerToo": "Видалити також із цього комп’ютера",
+  "sync.label.yourCopiesKept": "Ваші копії збережено",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Видалено # файл із цього комп’ютера} few {Видалено # файли з цього комп’ютера} many {Видалено # файлів із цього комп’ютера} other {Видалено # файлу з цього комп’ютера}}"
 }

@@ -58,6 +58,13 @@ export class RemotePoller extends EventEmitter {
   private backedOff = false;
   private pollRequestCount = 0;
   private lastPollTimestamp = 0;
+  /**
+   * Seconds the server's clock is ahead of this computer's (negative:
+   * behind), from the last listing's Date header; 0 until one was read. The
+   * engine hands it to the planner so last-write-wins compares two server
+   * times instead of a server time with a local mtime (audit S2).
+   */
+  clockSkewS = 0;
   private lastFullSnapshotAt = 0;
   private cachedSnapshot: RemoteSnapshot | null = null;
   /**
@@ -317,6 +324,22 @@ export class RemotePoller extends EventEmitter {
    * fetchSnapshot for a store-backed poller: the same full/delta schedule as
    * the in-memory path, with full listings streamed to disk page by page.
    */
+  /**
+   * A listing was taken: the next delta starts where the SERVER's clock
+   * stood, not this computer's. A client ahead of the server by more than
+   * the overlap used to miss every change made in the gap until the next
+   * full listing; one behind re-read the gap every poll.
+   */
+  private tookListing(answer: { serverNow?: number } | null | undefined, beforePoll: number): void {
+    const serverNow = answer?.serverNow;
+    if (serverNow !== undefined) {
+      this.clockSkewS = serverNow - beforePoll;
+      this.lastPollTimestamp = serverNow;
+    } else {
+      this.lastPollTimestamp = beforePoll;
+    }
+  }
+
   private async fetchIntoStore(store: SqliteRemoteStore, onProgress?: (filesSoFar: number) => void): Promise<SqliteRemoteStore> {
     const now = Date.now();
     const fullDue = now - this.lastFullSnapshotAt >= this.fullSnapshotIntervalMs(now);
@@ -369,7 +392,7 @@ export class RemotePoller extends EventEmitter {
         }
       }
       if (deltaOk) {
-        this.lastPollTimestamp = beforePoll;
+        this.tookListing(fast, beforePoll);
         if (!mayGate) return store;
         let summary: Awaited<ReturnType<RemoteClient["fetchSnapshotSummary"]>> = null;
         try {
@@ -423,7 +446,7 @@ export class RemotePoller extends EventEmitter {
     }
     store.endFull(fast.withheld);
     this.storeReady = true;
-    this.lastPollTimestamp = beforePoll;
+    this.tookListing(fast, beforePoll);
     this.lastFullSnapshotAt = now;
     this.lastRealFullAt = now;
     return store;
@@ -489,7 +512,7 @@ export class RemotePoller extends EventEmitter {
         if (!again) throw new SnapshotUnavailableError();
         if (!again.truncated && again.foldersComplete) {
           this.mergeDeltaInMemory(this.cachedSnapshot, again);
-          this.lastPollTimestamp = beforePoll;
+          this.tookListing(again, beforePoll);
           return this.cachedSnapshot;
         }
         // Truncated, or no full folder list after all: a full snapshot.
@@ -497,7 +520,7 @@ export class RemotePoller extends EventEmitter {
         useDeltaThisPoll = false;
         if (fast?.truncated) throw new TruncatedListingError();
       } else {
-        this.lastPollTimestamp = beforePoll;
+        this.tookListing(fast, beforePoll);
         return this.cachedSnapshot;
       }
     }
@@ -510,7 +533,7 @@ export class RemotePoller extends EventEmitter {
       for (const d of fast.folders) folders.set(d.id, d);
       this.cachedSnapshot = { files, folders };
       this.fingerprint = fingerprintOf(this.cachedSnapshot);
-      this.lastPollTimestamp = beforePoll;
+      this.tookListing(fast, beforePoll);
       this.lastFullSnapshotAt = now;
       return this.cachedSnapshot;
     }

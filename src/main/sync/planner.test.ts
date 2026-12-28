@@ -29,7 +29,7 @@ function makeBase(files: SyncFileRecord[] = [], folders: SyncFolderRecord[] = []
   };
 }
 
-function makeLocal(files: { relPath: string; sizeBytes: number; mtimeMs: number }[] = [], folders: string[] = []): LocalView {
+function makeLocal(files: { relPath: string; sizeBytes: number; mtimeMs: number; ctimeMs?: number }[] = [], folders: string[] = []): LocalView {
   return { files: new Map(files.map((f) => [f.relPath, f])), folders: new Set(folders) };
 }
 
@@ -177,6 +177,39 @@ test("changed on the server only downloads; changed locally only uploads", () =>
   assert.deepEqual(kinds(localEdit), ["upload-update"]);
 });
 
+test("updated_at alone is no change: the sync flag, a rename or a restore move it without a byte (audit S1)", () => {
+  const ops = run({
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 999, version: 1 }]),
+    base: makeBase([baseRecord()]),
+  });
+  assert.deepEqual(ops, []);
+});
+
+test("a new version with the same size and date is a change", () => {
+  const ops = run({
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 2 }]),
+    base: makeBase([baseRecord()]),
+  });
+  assert.deepEqual(kinds(ops), ["download-update"]);
+});
+
+test("without a version on either side, updated_at decides as before", () => {
+  const noRemoteVersion = run({
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 999, version: 0 }]),
+    base: makeBase([baseRecord()]),
+  });
+  assert.deepEqual(kinds(noRemoteVersion), ["download-update"]);
+  const noBaseVersion = run({
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 999, version: 3 }]),
+    base: makeBase([baseRecord({ remoteVersion: 0 })]),
+  });
+  assert.deepEqual(kinds(noBaseVersion), ["download-update"]);
+});
+
 test("changed on BOTH sides conflicts under keep-both (I4)", () => {
   const ops = run({
     local: makeLocal([{ relPath: "a.txt", sizeBytes: 33, mtimeMs: 7777 }]),
@@ -186,6 +219,19 @@ test("changed on BOTH sides conflicts under keep-both (I4)", () => {
   });
   assert.equal(ops.length, 1);
   assert.equal(ops[0].kind, "conflict");
+});
+
+test("last-write-wins compares in server time: a computer whose clock is behind still wins with a newer edit (audit S2)", () => {
+  // Local clock 90 s behind the server: the edit saved at local 1000 s happened at server 1090 s.
+  const inputs = {
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 33, mtimeMs: 1_000_000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 20, updatedAt: 1050, version: 2 }]),
+    base: makeBase([baseRecord()]),
+    conflictStrategy: "last-write-wins" as const,
+  };
+  assert.deepEqual(kinds(run(inputs)), ["download-update"]); // read with this computer's clock, the server's 1050 looks newer
+  assert.deepEqual(kinds(run({ ...inputs, clockSkewS: 90 })), ["upload-update"]); // in server time the local edit (1090) is the newer one
+  assert.deepEqual(kinds(run({ ...inputs, clockSkewS: -90 })), ["download-update"]); // a clock ahead of the server: the local edit was at 910
 });
 
 test("changed on BOTH sides picks the newer side under last-write-wins", () => {
@@ -452,4 +498,139 @@ test("push: an adopted row does not say that the file here is the same, whatever
     });
     assert.deepEqual(ops, [{ kind: "check-content", relPath: "a.txt", sizeBytes: 10, baseRemoteId: "f_1" }]);
   }
+});
+
+// ── Audit F21: a new date with the same size is checked, not uploaded ──
+
+test("two-way: same size, new mtime, known hash -> check-content (hash first, upload only if the bytes differ)", () => {
+  const base = makeBase([baseRecord({ contentHash: "h1" })]);
+  const ops = run({
+    base,
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 5000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+  });
+  assert.deepEqual(kinds(ops), ["check-content"]);
+});
+
+test("two-way: a size change is an edit -> upload-update, hash or not", () => {
+  const ops = run({
+    base: makeBase([baseRecord({ contentHash: "h1" })]),
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 11, mtimeMs: 5000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+  });
+  assert.deepEqual(kinds(ops), ["upload-update"]);
+});
+
+test("two-way: same size, new mtime, but no hash to compare with -> upload-update as before", () => {
+  const ops = run({
+    base: makeBase([baseRecord()]),
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 5000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+  });
+  assert.deepEqual(kinds(ops), ["upload-update"]);
+});
+
+// ── Audit F6: the change time catches an edit that put the old date back ──
+
+test("two-way: same size and date, moved ctime, known hash -> check-content", () => {
+  const ops = run({
+    base: makeBase([baseRecord({ contentHash: "h1", localCtimeMs: 1000 })]),
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 2000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]),
+  });
+  assert.deepEqual(ops, [{ kind: "check-content", relPath: "a.txt", sizeBytes: 10, baseRemoteId: "f_1" }]);
+});
+
+test("two-way: a moved ctime is nothing when either side has no ctime, or the row has no hash", () => {
+  const remote = makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 10, updatedAt: 100, version: 1 }]);
+  // The row was written before schema 11: no ctime to compare with.
+  assert.deepEqual(run({ remote, base: makeBase([baseRecord({ contentHash: "h1" })]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 2000 }]) }), []);
+  // The scan carried no ctime.
+  assert.deepEqual(run({ remote, base: makeBase([baseRecord({ contentHash: "h1", localCtimeMs: 1000 })]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000 }]) }), []);
+  // No hash to check against: unchanged, as before.
+  assert.deepEqual(run({ remote, base: makeBase([baseRecord({ localCtimeMs: 1000 })]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 2000 }]) }), []);
+  // The same ctime: unchanged.
+  assert.deepEqual(run({ remote, base: makeBase([baseRecord({ contentHash: "h1", localCtimeMs: 1000 })]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 1000 }]) }), []);
+});
+
+test("two-way: a moved ctime with a remote change still downloads, as before", () => {
+  const ops = run({
+    base: makeBase([baseRecord({ contentHash: "h1", localCtimeMs: 1000 })]),
+    local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 2000 }]),
+    remote: makeRemote([{ remoteId: "f_1", relPath: "a.txt", sizeBytes: 12, updatedAt: 200, version: 2 }]),
+  });
+  assert.deepEqual(kinds(ops), ["download-update"]);
+});
+
+test("push: same size and date, moved ctime -> check-content, hash or not", () => {
+  for (const base of [baseRecord({ contentHash: "h1", localCtimeMs: 1000 }), baseRecord({ localCtimeMs: 1000 })]) {
+    const ops = run({ remote: null, base: makeBase([base]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 2000 }]) });
+    assert.deepEqual(ops, [{ kind: "check-content", relPath: "a.txt", sizeBytes: 10, baseRemoteId: "f_1" }]);
+  }
+  assert.deepEqual(run({ remote: null, base: makeBase([baseRecord({ localCtimeMs: 1000 })]), local: makeLocal([{ relPath: "a.txt", sizeBytes: 10, mtimeMs: 1000, ctimeMs: 1000 }]) }), []);
+});
+
+// ── Audit F2/F20: two-way moves the server copy instead of delete + upload ──
+
+const movedBase = () => makeBase([baseRecord({ remoteId: "f_1", localPath: "old/a.txt", contentHash: "h1", localSizeBytes: 9000, remoteSizeBytes: 9000 })]);
+const atOld = makeRemote([{ remoteId: "f_1", relPath: "old/a.txt", sizeBytes: 9000, updatedAt: 100, version: 1 }]);
+const movedLocal = (extra: { relPath: string; sizeBytes: number; mtimeMs: number; contentHash?: string }[] = []) =>
+  makeLocal([{ relPath: "new/a.txt", sizeBytes: 9000, mtimeMs: 1000, contentHash: "h1" } as any, ...extra], ["new"]);
+
+test("two-way: a hashed new file matching a row whose path is gone -> move-remote, no upload, no delete", () => {
+  const ops = run({ base: movedBase(), remote: atOld, local: movedLocal() });
+  assert.deepEqual(ops.filter((o) => o.kind !== "create-remote-folder"), [
+    { kind: "move-remote", fromRelPath: "old/a.txt", toRelPath: "new/a.txt", remoteId: "f_1" },
+  ]);
+});
+
+test("two-way: the old path still here -> a copy: upload-new, the old row untouched", () => {
+  const ops = run({ base: movedBase(), remote: atOld, local: movedLocal([{ relPath: "old/a.txt", sizeBytes: 9000, mtimeMs: 1000 }]) });
+  assert.deepEqual(kinds(ops.filter((o) => o.kind !== "create-remote-folder")), ["upload-new"]);
+});
+
+test("two-way: the server copy changed, or moved itself -> the ordinary cases, no move", () => {
+  const changed = makeRemote([{ remoteId: "f_1", relPath: "old/a.txt", sizeBytes: 9100, updatedAt: 200, version: 2 }]);
+  assert.deepEqual(kinds(run({ base: movedBase(), remote: changed, local: movedLocal() }).filter((o) => o.kind !== "create-remote-folder")), ["download-new", "upload-new"]);
+  // Renamed on the server, same version: case 3 reads the local absence as a
+  // deletion of that unchanged copy, as it did before the pairing existed.
+  const elsewhere = makeRemote([{ remoteId: "f_1", relPath: "other/a.txt", sizeBytes: 9000, updatedAt: 100, version: 1 }]);
+  assert.deepEqual(kinds(run({ base: movedBase(), remote: elsewhere, local: movedLocal() }).filter((o) => o.kind !== "create-remote-folder")), ["delete-remote", "upload-new"]);
+});
+
+test("two-way: with confirmedMissing, only a row proven gone is paired; without a hash nothing is", () => {
+  assert.deepEqual(kinds(run({ base: movedBase(), remote: atOld, local: movedLocal(), confirmedMissing: new Set() }).filter((o) => o.kind !== "create-remote-folder")), ["delete-remote", "upload-new"]);
+  assert.deepEqual(kinds(run({ base: movedBase(), remote: atOld, local: movedLocal(), confirmedMissing: new Set(["f_1"]) }).filter((o) => o.kind !== "create-remote-folder")), ["move-remote"]);
+  const unhashed = makeLocal([{ relPath: "new/a.txt", sizeBytes: 9000, mtimeMs: 1000 }], ["new"]);
+  assert.deepEqual(kinds(run({ base: movedBase(), remote: atOld, local: unhashed }).filter((o) => o.kind !== "create-remote-folder")), ["delete-remote", "upload-new"]);
+});
+
+test("two-way: a windowed plan whose remote view lacks the old row asks remoteById", () => {
+  const whole = atOld;
+  const restricted = makeRemote([]); // the window holds only the new path
+  const seen: string[] = [];
+  const ops = run({
+    base: movedBase(), remote: restricted, local: movedLocal(),
+    remoteById: (id) => { seen.push(id); return whole.filesById.get(id); },
+  });
+  assert.deepEqual(seen, ["f_1"]);
+  assert.deepEqual(kinds(ops.filter((o) => o.kind !== "create-remote-folder")), ["move-remote"]);
+});
+
+test("two-way: two identical files moved pair deterministically, each row once", () => {
+  const base = makeBase([
+    baseRecord({ remoteId: "f_1", localPath: "old/a.txt", contentHash: "h1", localSizeBytes: 9000, remoteSizeBytes: 9000 }),
+    baseRecord({ remoteId: "f_2", localPath: "old/b.txt", contentHash: "h1", localSizeBytes: 9000, remoteSizeBytes: 9000 }),
+  ]);
+  const remote = makeRemote([
+    { remoteId: "f_1", relPath: "old/a.txt", sizeBytes: 9000, updatedAt: 100, version: 1 },
+    { remoteId: "f_2", relPath: "old/b.txt", sizeBytes: 9000, updatedAt: 100, version: 1 },
+  ]);
+  const local = makeLocal([
+    { relPath: "new/b.txt", sizeBytes: 9000, mtimeMs: 1000, contentHash: "h1" } as any,
+    { relPath: "new/a.txt", sizeBytes: 9000, mtimeMs: 1000, contentHash: "h1" } as any,
+  ], ["new"]);
+  const moves = run({ base, remote, local }).filter((o) => o.kind === "move-remote") as Extract<PlanOp, { kind: "move-remote" }>[];
+  assert.deepEqual(moves.map((m) => m.remoteId).sort(), ["f_1", "f_2"]);
+  assert.deepEqual(new Set(moves.map((m) => m.toRelPath)), new Set(["new/a.txt", "new/b.txt"]));
 });

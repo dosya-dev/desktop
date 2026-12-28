@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} jest w dosya.",
   "native.message.filesUploaded": "{count, plural, one {# plik jest w dosya.} few {# pliki są w dosya.} many {# plików jest w dosya.} other {# pliku jest w dosya.}}",
   "native.action.copyLink": "Kopiuj link",
-  "native.message.filesCount": "{count, plural, one {# pliku} few {# plików} many {# plików} other {# pliku}}"
+  "native.message.filesCount": "{count, plural, one {# pliku} few {# plików} many {# plików} other {# pliku}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya wstrzymała synchronizację tego folderu: w chmurze usunięto # plik. Usunąć go także z tego komputera czy zachować lokalną kopię?} few {dosya wstrzymała synchronizację tego folderu: w chmurze usunięto # pliki. Usunąć je także z tego komputera czy zachować lokalne kopie?} many {dosya wstrzymała synchronizację tego folderu: w chmurze usunięto # plików. Usunąć je także z tego komputera czy zachować lokalne kopie?} other {dosya wstrzymała synchronizację tego folderu: w chmurze usunięto # pliku. Usunąć go także z tego komputera czy zachować lokalną kopię?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Zwykle oznacza to, że ktoś usunął folder na innym urządzeniu lub w przeglądarce. Jeśli zachowasz lokalne kopie, zostaną ponownie przesłane do chmury. Jeśli je usuniesz, trafią do kosza na tym komputerze.",
+  "sync.action.keepMyCopies": "Zachowaj lokalne kopie",
+  "sync.action.deleteFromThisComputerToo": "Usuń także z tego komputera",
+  "sync.label.yourCopiesKept": "Zachowano lokalne kopie",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Usunięto # plik z tego komputera} few {Usunięto # pliki z tego komputera} many {Usunięto # plików z tego komputera} other {Usunięto # pliku z tego komputera}}"
 }

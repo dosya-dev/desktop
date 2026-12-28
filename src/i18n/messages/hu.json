@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "A(z) {name} a dosya tárhelyén van.",
   "native.message.filesUploaded": "{count, plural, one {# fájl a dosya tárhelyén van.} other {# fájl a dosya tárhelyén van.}}",
   "native.action.copyLink": "Link másolása",
-  "native.message.filesCount": "{count, plural, one {# fájl} other {# fájl}}"
+  "native.message.filesCount": "{count, plural, one {# fájl} other {# fájl}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {A dosya szüneteltette ezt a mappát: # fájlt töröltek a felhőből. Erről a számítógépről is törlöd, vagy megtartod a saját példányodat?} other {A dosya szüneteltette ezt a mappát: # fájlt töröltek a felhőből. Ezeket erről a számítógépről is törlöd, vagy megtartod a saját példányaidat?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Ez általában azt jelenti, hogy valaki egy másik eszközön vagy a weben törölt egy mappát. Ha megtartod a példányaidat, újra feltöltődnek a felhőbe. Ha törlöd őket, ennek a számítógépnek a lomtárába kerülnek.",
+  "sync.action.keepMyCopies": "Példányaim megtartása",
+  "sync.action.deleteFromThisComputerToo": "Törlés erről a számítógépről is",
+  "sync.label.yourCopiesKept": "Példányaid megőrizve",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# fájl törölve erről a számítógépről} other {# fájl törölve erről a számítógépről}}"
 }

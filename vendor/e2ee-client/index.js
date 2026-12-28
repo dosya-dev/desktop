@@ -953,7 +953,8 @@ async function rotateWithout(api, session, ws, removed) {
     }
     const selfMember = members.find((m) => m.ed25519Pub === selfEd25519Pub);
     const payload = await computeRotation(api, session, ws, { remaining, removed });
-    const res = await api.rotate({ workspaceId: ws.workspaceId, ...payload });
+    const { quarantined: _quarantined, ...wire } = payload;
+    const res = await api.rotate({ workspaceId: ws.workspaceId, ...wire });
     if ("conflict" in res) {
       await renewKey(api, session, ws, new Error(
         `e2ee: revokeAccess: lost this identity's own grant for workspace "${ws.workspaceId}" while retrying a rotation (a concurrent rotation may have removed the caller itself) -- re-open the workspace`
@@ -1010,51 +1011,56 @@ async function computeRotation(api, session, ws, args) {
   for (const m of args.remaining) await verifyMemberKeyPin(ws, m, trustedGranters);
   const changedFolderIndexes = [];
   const fileManifests = [];
+  const quarantined = [];
   const newFolderCiphertexts = [];
   for (const ref of head.folderIndexes) {
     const folderId = ref.folderId;
     const { state, name } = await folderIndexFromHead(head, folderId, ws.workspaceId, key);
     for (const entry of state.values()) {
       if (entry.kind !== "file") continue;
-      const rawRecord = entry.meta.record;
-      if (typeof rawRecord !== "string") {
-        throw new Error(`e2ee: computeRotation: file "${entry.id}" has no file record (entry.meta.record missing)`);
+      try {
+        const rawRecord = entry.meta.record;
+        if (typeof rawRecord !== "string") {
+          throw new Error(`e2ee: computeRotation: file "${entry.id}" has no file record (entry.meta.record missing)`);
+        }
+        const record = JSON.parse(rawRecord);
+        const manifest = await decryptFileManifest(
+          fromB646(record.manifestCiphertext),
+          key.wk,
+          FMT2,
+          ws.workspaceId,
+          record.fileId,
+          record.version,
+          folderId,
+          key.wkVersion
+        );
+        const dek = await unwrapDek(fromB646(record.wrappedDek), key.wk, FMT2, ws.workspaceId, key.wkVersion);
+        const newManifestCiphertext = await encryptFileManifest(
+          manifest,
+          wk2,
+          FMT2,
+          ws.workspaceId,
+          record.fileId,
+          record.version,
+          folderId,
+          newWkVersion
+        );
+        const newWrappedDek = await wrapDek(dek, wk2, FMT2, ws.workspaceId, newWkVersion);
+        const newRecord = {
+          manifestCiphertext: toB646(newManifestCiphertext),
+          wrappedDek: toB646(newWrappedDek),
+          version: record.version,
+          fileId: record.fileId
+        };
+        entry.meta = { ...entry.meta, record: JSON.stringify(newRecord) };
+        fileManifests.push({
+          fileId: record.fileId,
+          version: record.version,
+          ciphertext: toB646(newManifestCiphertext)
+        });
+      } catch (err) {
+        quarantined.push({ folderId, entryId: entry.id, reason: err instanceof Error ? err.message : String(err) });
       }
-      const record = JSON.parse(rawRecord);
-      const manifest = await decryptFileManifest(
-        fromB646(record.manifestCiphertext),
-        key.wk,
-        FMT2,
-        ws.workspaceId,
-        record.fileId,
-        record.version,
-        folderId,
-        key.wkVersion
-      );
-      const dek = await unwrapDek(fromB646(record.wrappedDek), key.wk, FMT2, ws.workspaceId, key.wkVersion);
-      const newManifestCiphertext = await encryptFileManifest(
-        manifest,
-        wk2,
-        FMT2,
-        ws.workspaceId,
-        record.fileId,
-        record.version,
-        folderId,
-        newWkVersion
-      );
-      const newWrappedDek = await wrapDek(dek, wk2, FMT2, ws.workspaceId, newWkVersion);
-      const newRecord = {
-        manifestCiphertext: toB646(newManifestCiphertext),
-        wrappedDek: toB646(newWrappedDek),
-        version: record.version,
-        fileId: record.fileId
-      };
-      entry.meta = { ...entry.meta, record: JSON.stringify(newRecord) };
-      fileManifests.push({
-        fileId: record.fileId,
-        version: record.version,
-        ciphertext: toB646(newManifestCiphertext)
-      });
     }
     const newIndexVersion = ref.indexVersion + 1;
     const newCiphertext = await encryptFolderIndex(
@@ -1122,6 +1128,7 @@ async function computeRotation(api, session, ws, args) {
     newWkVersion,
     signedRoot,
     rootHash,
+    quarantined,
     changedFolderIndexes,
     fileManifests,
     grants,
@@ -1602,18 +1609,22 @@ async function deleteEntry(deps, folderId, entryId) {
   if (!entry) throw new Error(`e2ee: deleteEntry: no such entry "${entryId}" in folder "${folderId}"`);
   let removed = [];
   if (entry.kind === "file") {
-    const record = decodeFileRecord(entry);
-    const manifest = await decryptFileManifest2(
-      fromB647(record.manifestCiphertext),
-      key.wk,
-      FMT3,
-      ws.workspaceId,
-      record.fileId,
-      record.version,
-      folderId,
-      key.wkVersion
-    );
-    removed = manifest.chunks.map((c) => toHex3(c.chunkId));
+    try {
+      const record = decodeFileRecord(entry);
+      const manifest = await decryptFileManifest2(
+        fromB647(record.manifestCiphertext),
+        key.wk,
+        FMT3,
+        ws.workspaceId,
+        record.fileId,
+        record.version,
+        folderId,
+        key.wkVersion
+      );
+      removed = manifest.chunks.map((c) => toHex3(c.chunkId));
+    } catch {
+      removed = [];
+    }
   }
   for (let attempt = 1; ; attempt++) {
     if (ws.wk !== base.key.wk) base = await readAgainUnderNewKey(deps, folderId, entry, base);

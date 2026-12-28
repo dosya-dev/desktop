@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} já está no dosya.",
   "native.message.filesUploaded": "{count, plural, one {# ficheiro já está no dosya.} other {# ficheiros já estão no dosya.}}",
   "native.action.copyLink": "Copiar ligação",
-  "native.message.filesCount": "{count, plural, one {# ficheiro} other {# ficheiros}}"
+  "native.message.filesCount": "{count, plural, one {# ficheiro} other {# ficheiros}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {O dosya colocou esta pasta em pausa: # ficheiro foi eliminado na nuvem. Quer eliminá-lo também deste computador ou manter a cópia local?} other {O dosya colocou esta pasta em pausa: # ficheiros foram eliminados na nuvem. Quer eliminá-los também deste computador ou manter as cópias locais?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Normalmente, isto acontece quando alguém elimina uma pasta noutro dispositivo ou na web. Se mantiver as cópias, voltam a ser carregadas para a nuvem. Se as eliminar, vão para o lixo deste computador.",
+  "sync.action.keepMyCopies": "Manter as cópias",
+  "sync.action.deleteFromThisComputerToo": "Eliminar também deste computador",
+  "sync.label.yourCopiesKept": "Cópias mantidas",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# ficheiro eliminado deste computador} other {# ficheiros eliminados deste computador}}"
 }

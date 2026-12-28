@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "«{name}» در dosya بارگذاری شد.",
   "native.message.filesUploaded": "{count, plural, one {# فایل در dosya بارگذاری شد.} other {# فایل در dosya بارگذاری شد.}}",
   "native.action.copyLink": "کپی پیوند",
-  "native.message.filesCount": "{count, plural, one {# فایل} other {# فایل}}"
+  "native.message.filesCount": "{count, plural, one {# فایل} other {# فایل}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya همگام‌سازی این پوشه را متوقف کرد: # فایل در فضای ابری حذف شد. از این رایانه هم حذف شود یا نسخهٔ شما حفظ شود؟} other {dosya همگام‌سازی این پوشه را متوقف کرد: # فایل در فضای ابری حذف شد. از این رایانه هم حذف شود یا نسخه‌های شما حفظ شود؟}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "معمولاً یعنی کسی پوشه‌ای را در دستگاهی دیگر یا در وب حذف کرده است. اگر نسخه‌های شما حفظ شود، دوباره در فضای ابری بارگذاری می‌شود. اگر حذف شود، به سطل زبالهٔ این رایانه منتقل می‌شود.",
+  "sync.action.keepMyCopies": "حفظ نسخه‌های شما",
+  "sync.action.deleteFromThisComputerToo": "حذف از این رایانه هم",
+  "sync.label.yourCopiesKept": "نسخه‌های شما حفظ شد",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# فایل از این رایانه حذف شد} other {# فایل از این رایانه حذف شد}}"
 }

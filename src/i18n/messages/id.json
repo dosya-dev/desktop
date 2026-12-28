@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} sudah ada di dosya.",
   "native.message.filesUploaded": "{count, plural, other {# file sudah ada di dosya.}}",
   "native.action.copyLink": "Salin link",
-  "native.message.filesCount": "{count, plural, other {# file}}"
+  "native.message.filesCount": "{count, plural, other {# file}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosya menjeda sinkronisasi folder ini: # file dihapus di cloud. Hapus juga dari komputer ini, atau simpan salinan Anda?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Biasanya ini terjadi karena seseorang menghapus folder di perangkat lain atau di web. Jika Anda menyimpan salinan, file akan diunggah lagi ke cloud. Jika Anda menghapusnya, salinan di komputer ini dipindahkan ke sampah.",
+  "sync.action.keepMyCopies": "Simpan salinan Anda",
+  "sync.action.deleteFromThisComputerToo": "Hapus juga dari komputer ini",
+  "sync.label.yourCopiesKept": "Salinan Anda disimpan",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {# file dihapus dari komputer ini}}"
 }

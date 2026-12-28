@@ -11,14 +11,16 @@
  * Both halves are fed from the engine's own status - the renderer supplies a
  * pair id and nothing else - and are pure so node --test can pin them.
  */
-import type { SyncStatus } from "./types";
+import type { DeletionDirection, SyncStatus } from "./types";
 
 /** The hold as the dialog describes it. */
 export interface HeldDeletionQuestion {
   /** The pair's local folder, named in the dialog. */
   localPath: string;
-  /** How many files would be deleted from the cloud. */
+  /** How many files would be deleted on the other side. */
   count: number;
+  /** Which side they vanished from, so the dialog asks the right question. */
+  direction: DeletionDirection;
   /** When the engine opened this hold; identifies it across the dialog. */
   heldAt: number;
 }
@@ -29,16 +31,17 @@ export function heldDeletionQuestion(status: Pick<SyncStatus, "pairs">, pairId: 
   const pair = status.pairs.find((p) => p.pairId === pairId);
   const held = pair?.pendingDeletion;
   if (!pair || !held || !(held.count > 0)) return null;
-  return { localPath: pair.localPath, count: held.count, heldAt: held.heldAt };
+  return { localPath: pair.localPath, count: held.count, direction: held.direction, heldAt: held.heldAt };
 }
 
 /**
  * True when the hold open now is the one the user was asked about. A native
  * dialog can sit open for minutes; meanwhile the hold may have been dismissed
  * and a different one opened, or the pair moved. A "yes" is only ever applied
- * to the same hold (same heldAt), on the same folder, for no more files than
- * the dialog said. Anything else is left for a fresh question.
+ * to the same hold (same heldAt), on the same folder, in the same direction,
+ * for no more files than the dialog said. Anything else is left for a fresh
+ * question.
  */
 export function stillTheHoldAsked(asked: HeldDeletionQuestion, now: HeldDeletionQuestion | null): boolean {
-  return !!now && now.heldAt === asked.heldAt && now.localPath === asked.localPath && now.count <= asked.count;
+  return !!now && now.heldAt === asked.heldAt && now.localPath === asked.localPath && now.direction === asked.direction && now.count <= asked.count;
 }

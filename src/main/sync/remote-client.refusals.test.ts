@@ -75,6 +75,17 @@ describe("RemoteClient refusals carry the server's status and message", () => {
     expect(result.deletedIds).toEqual(["a"]);
   });
 
+  it("deleteFilesBatch passes on the ids the server says were in its trash already", async () => {
+    const { client } = clientAnswering([
+      { status: 200, body: { ok: true, deleted: 1, deleted_ids: ["a"], folders_deleted: 0, already_trashed: 1, already_trashed_ids: ["b"] } },
+    ]);
+
+    const result = await client.deleteFilesBatch("ws1", ["a", "b", "c"]);
+
+    expect(result.deletedIds).toEqual(["a"]);
+    expect(result.alreadyGoneIds).toEqual(["b"]);
+  });
+
   it("deleteFilesBatch still reports a dead session as SESSION_EXPIRED", async () => {
     const { client } = clientAnswering([{ status: 401, body: { ok: false, error: "Not authenticated" } }]);
     await expect(client.deleteFilesBatch("ws1", ["a"])).rejects.toThrow("SESSION_EXPIRED");

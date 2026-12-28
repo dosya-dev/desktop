@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} 파일을 dosya에 업로드했습니다.",
   "native.message.filesUploaded": "{count, plural, other {파일 #개를 dosya에 업로드했습니다.}}",
   "native.action.copyLink": "링크 복사",
-  "native.message.filesCount": "{count, plural, other {파일 #개}}"
+  "native.message.filesCount": "{count, plural, other {파일 #개}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "dosya: {count, plural, other {클라우드에서 파일 #개가 삭제되어 이 폴더의 동기화를 일시 중지했습니다. 이 컴퓨터에서도 삭제할까요, 아니면 내 사본을 유지할까요?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "보통 다른 기기나 웹에서 누군가 폴더를 삭제했을 때 나타나는 상황입니다. 내 사본을 유지하면 파일이 클라우드에 다시 업로드되고, 삭제하면 이 컴퓨터의 휴지통으로 이동합니다.",
+  "sync.action.keepMyCopies": "내 사본 유지",
+  "sync.action.deleteFromThisComputerToo": "이 컴퓨터에서도 삭제",
+  "sync.label.yourCopiesKept": "내 사본을 유지했습니다.",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {이 컴퓨터에서 파일 #개를 삭제했습니다.}}"
 }

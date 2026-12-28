@@ -1,0 +1,2381 @@
+{
+  "startedAt": "2026-12-28T04-48-09",
+  "scale": "small",
+  "scaleLabel": "small (1/10 of the asked sizes)",
+  "sizes": {
+    "small": 10000,
+    "bigTree": 10000,
+    "midTree": 2000,
+    "rawCount": 10,
+    "rawBytes": 52428800,
+    "video": 268435456,
+    "changed": 500,
+    "renameFolderFiles": 1000,
+    "label": "small (1/10 of the asked sizes)"
+  },
+  "runs": 3,
+  "pollIntervalMs": 30000,
+  "machine": {
+    "platform": "darwin",
+    "release": "24.6.0",
+    "arch": "arm64",
+    "cpus": 8,
+    "cpuModel": "Apple M2",
+    "memGb": 16,
+    "node": "v22.20.0"
+  },
+  "build": "NOT the packaged build: real SyncEngine + RemoteClient under vite-node in a 1 GiB-heap child (packaged build cannot be pointed at a local API, see src/main/dev-env.ts)",
+  "server": "scripts/sync-bench/fake-api.ts on 127.0.0.1 (loopback; no real network, no D1/R2 — D1 writes and R2 ops are modelled counts)",
+  "scenarios": {
+    "s1-first-sync-video": {
+      "runs": [
+        {
+          "scenario": "s1-first-sync-video",
+          "run": 1,
+          "wallMs": 28200,
+          "worker": {
+            "wallMs": 21680,
+            "cpuUserMs": 2110,
+            "cpuSystemMs": 663,
+            "peakRssMb": 143,
+            "peakHeapMb": 49,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.725183,
+              "p99Ms": 87.425023,
+              "maxMs": 244.056063
+            },
+            "readBytes": 536872324,
+            "readCalls": 8195,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 17971,
+                "busyMs": 17971,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 132,
+                "busyMs": 132,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 128,
+                "busyMs": 128,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 17827,
+                "busyMs": 17827,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 17816,
+                "busyMs": 17816,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 13852,
+                "busyMs": 13852,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 88,
+                "busyMs": 88,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:48:18.327Z Starting initial sync...",
+              "2026-12-28T04:48:18.456Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:48:18.465Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:48:36.298Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 268435680,
+            "bytesOut": 1865,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sizeMb": 256,
+            "mbPerSec": 9,
+            "sentOverChangedRatio": 1.0000008344650269,
+            "hashedOverChangedRatio": 1,
+            "readOverChangedRatio": 2.0000052601099014,
+            "parts": 26
+          }
+        },
+        {
+          "scenario": "s1-first-sync-video",
+          "run": 2,
+          "wallMs": 39795,
+          "worker": {
+            "wallMs": 31941,
+            "cpuUserMs": 2461,
+            "cpuSystemMs": 902,
+            "peakRssMb": 148,
+            "peakHeapMb": 36,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.692415,
+              "p99Ms": 106.037247,
+              "maxMs": 351.535103
+            },
+            "readBytes": 536872324,
+            "readCalls": 8195,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 28240,
+                "busyMs": 28240,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 360,
+                "busyMs": 360,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 349,
+                "busyMs": 349,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 27857,
+                "busyMs": 27857,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 27848,
+                "busyMs": 27848,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 21268,
+                "busyMs": 21268,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 10,
+                "busyMs": 10,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:50:49.847Z Starting initial sync...",
+              "2026-12-28T04:50:50.217Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:50:50.224Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:51:18.087Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 268435681,
+            "bytesOut": 1872,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sizeMb": 256,
+            "mbPerSec": 6,
+            "sentOverChangedRatio": 1.0000008381903172,
+            "hashedOverChangedRatio": 1,
+            "readOverChangedRatio": 2.0000052601099014,
+            "parts": 26
+          }
+        },
+        {
+          "scenario": "s1-first-sync-video",
+          "run": 3,
+          "wallMs": 18248,
+          "worker": {
+            "wallMs": 15686,
+            "cpuUserMs": 1697,
+            "cpuSystemMs": 411,
+            "peakRssMb": 191,
+            "peakHeapMb": 48,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.561343,
+              "p99Ms": 84.410367,
+              "maxMs": 199.884799
+            },
+            "readBytes": 536872324,
+            "readCalls": 8195,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 12411,
+                "busyMs": 12411,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 87,
+                "busyMs": 87,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 82,
+                "busyMs": 82,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 12264,
+                "busyMs": 12264,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 12220,
+                "busyMs": 12220,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 9705,
+                "busyMs": 9705,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 15,
+                "busyMs": 15,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:52:58.739Z Starting initial sync...",
+              "2026-12-28T04:52:58.823Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:52:58.876Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:53:11.149Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 268435681,
+            "bytesOut": 1872,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sizeMb": 256,
+            "mbPerSec": 14,
+            "sentOverChangedRatio": 1.0000008381903172,
+            "hashedOverChangedRatio": 1,
+            "readOverChangedRatio": 2.0000052601099014,
+            "parts": 26
+          }
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "n": 3,
+          "median": 28200,
+          "min": 18248,
+          "max": 39795,
+          "spread": 21547,
+          "stdev": 8805.04614159151,
+          "mean": 28747.666666666668
+        },
+        "cpuMs": {
+          "n": 3,
+          "median": 2773,
+          "min": 2108,
+          "max": 3363,
+          "spread": 1255,
+          "stdev": 512.6564801762157,
+          "mean": 2748
+        },
+        "peakRssMb": {
+          "n": 3,
+          "median": 148,
+          "min": 143,
+          "max": 191,
+          "spread": 48,
+          "stdev": 21.545816814923082,
+          "mean": 160.66666666666666
+        },
+        "eventLoopP99Ms": {
+          "n": 3,
+          "median": 87.425023,
+          "min": 84.410367,
+          "max": 106.037247,
+          "spread": 21.62688,
+          "stdev": 9.563965771808446,
+          "mean": 92.62421233333333
+        },
+        "eventLoopMaxMs": {
+          "n": 3,
+          "median": 244.056063,
+          "min": 199.884799,
+          "max": 351.535103,
+          "spread": 151.650304,
+          "stdev": 63.68381907340855,
+          "mean": 265.158655
+        },
+        "readMb": {
+          "n": 3,
+          "median": 512,
+          "min": 512,
+          "max": 512,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 512
+        },
+        "hashedMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "sentMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "receivedMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "requests": {
+          "n": 3,
+          "median": 35,
+          "min": 35,
+          "max": 35,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 35
+        },
+        "r2Ops": {
+          "n": 3,
+          "median": 27,
+          "min": 27,
+          "max": 27,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 27
+        },
+        "d1Writes": {
+          "n": 3,
+          "median": 4,
+          "min": 4,
+          "max": 4,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 4
+        },
+        "verifyOk": true,
+        "failedRuns": 0,
+        "extra.sizeMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "extra.mbPerSec": {
+          "n": 3,
+          "median": 9,
+          "min": 6,
+          "max": 14,
+          "spread": 8,
+          "stdev": 3.2998316455372216,
+          "mean": 9.666666666666666
+        },
+        "extra.sentOverChangedRatio": {
+          "n": 3,
+          "median": 1.0000008381903172,
+          "min": 1.0000008344650269,
+          "max": 1.0000008381903172,
+          "spread": 3.725290298461914e-9,
+          "stdev": 1.7561186879539196e-9,
+          "mean": 1.0000008369485538
+        },
+        "extra.hashedOverChangedRatio": {
+          "n": 3,
+          "median": 1,
+          "min": 1,
+          "max": 1,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 1
+        },
+        "extra.readOverChangedRatio": {
+          "n": 3,
+          "median": 2.0000052601099014,
+          "min": 2.0000052601099014,
+          "max": 2.0000052601099014,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 2.0000052601099014
+        },
+        "extra.parts": {
+          "n": 3,
+          "median": 26,
+          "min": 26,
+          "max": 26,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 26
+        }
+      }
+    },
+    "s6-metadata-only-touch-video": {
+      "runs": [
+        {
+          "scenario": "s6-metadata-only-touch-video",
+          "run": 1,
+          "wallMs": 14731,
+          "worker": {
+            "wallMs": 31924,
+            "cpuUserMs": 1959,
+            "cpuSystemMs": 548,
+            "peakRssMb": 116,
+            "peakHeapMb": 31,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.774335,
+              "p99Ms": 77.725695,
+              "maxMs": 271.319039
+            },
+            "readBytes": 536870912,
+            "readCalls": 8193,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 43,
+                "busyMs": 43,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 33,
+                "busyMs": 33,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 19687,
+                "busyMs": 19687,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 19684,
+                "busyMs": 19684,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 12115,
+                "busyMs": 12115,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 2,
+                "sumMs": 19741,
+                "busyMs": 19741,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Uploading 1 files...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:48:18.327Z Starting initial sync...",
+              "2026-12-28T04:48:18.456Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:48:18.465Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:48:36.298Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 2,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1
+            },
+            "bytesIn": 268435646,
+            "bytesOut": 2015,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 3
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "reuploaded": 0,
+            "sentMb": 256,
+            "readMb": 512,
+            "hashedMb": 256
+          }
+        },
+        {
+          "scenario": "s6-metadata-only-touch-video",
+          "run": 2,
+          "wallMs": 14819,
+          "worker": {
+            "wallMs": 31929,
+            "cpuUserMs": 1782,
+            "cpuSystemMs": 537,
+            "peakRssMb": 109,
+            "peakHeapMb": 31,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.708799,
+              "p99Ms": 57.343999,
+              "maxMs": 279.969791
+            },
+            "readBytes": 536870912,
+            "readCalls": 8193,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 11,
+                "busyMs": 11,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 9,
+                "busyMs": 9,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 20565,
+                "busyMs": 20565,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 20561,
+                "busyMs": 20561,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 16650,
+                "busyMs": 16650,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 17,
+                "busyMs": 17,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 17,
+                "busyMs": 17,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 2,
+                "sumMs": 20607,
+                "busyMs": 20607,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Uploading 1 files...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:50:49.847Z Starting initial sync...",
+              "2026-12-28T04:50:50.217Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:50:50.224Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:51:18.087Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 2,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1
+            },
+            "bytesIn": 268435648,
+            "bytesOut": 2024,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 3
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "reuploaded": 0,
+            "sentMb": 256,
+            "readMb": 512,
+            "hashedMb": 256
+          }
+        },
+        {
+          "scenario": "s6-metadata-only-touch-video",
+          "run": 3,
+          "wallMs": 1209,
+          "worker": {
+            "wallMs": 18292,
+            "cpuUserMs": 1445,
+            "cpuSystemMs": 393,
+            "peakRssMb": 121,
+            "peakHeapMb": 31,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.561343,
+              "p99Ms": 53.379071,
+              "maxMs": 143.392767
+            },
+            "readBytes": 536870912,
+            "readCalls": 8193,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 1,
+                "sumMs": 10825,
+                "busyMs": 10825,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 10824,
+                "busyMs": 10824,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 8713,
+                "busyMs": 8713,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 10836,
+                "busyMs": 10836,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Uploading 1 files...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:52:58.739Z Starting initial sync...",
+              "2026-12-28T04:52:58.823Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:52:58.876Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:53:11.149Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 1,
+              "upload.init": 1,
+              "upload.part": 26,
+              "upload.complete": 1,
+              "files.sync-flag": 1
+            },
+            "bytesIn": 268435648,
+            "bytesOut": 1606,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 26,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 3
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "reuploaded": 0,
+            "sentMb": 256,
+            "readMb": 512,
+            "hashedMb": 256
+          }
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "n": 3,
+          "median": 14731,
+          "min": 1209,
+          "max": 14819,
+          "spread": 13610,
+          "stdev": 6395.174639262533,
+          "mean": 10253
+        },
+        "cpuMs": {
+          "n": 3,
+          "median": 2319,
+          "min": 1838,
+          "max": 2507,
+          "spread": 669,
+          "stdev": 281.71419717310823,
+          "mean": 2221.3333333333335
+        },
+        "peakRssMb": {
+          "n": 3,
+          "median": 116,
+          "min": 109,
+          "max": 121,
+          "spread": 12,
+          "stdev": 4.9216076867444665,
+          "mean": 115.33333333333333
+        },
+        "eventLoopP99Ms": {
+          "n": 3,
+          "median": 57.343999,
+          "min": 53.379071,
+          "max": 77.725695,
+          "spread": 24.346624,
+          "stdev": 10.666105641907484,
+          "mean": 62.816255000000005
+        },
+        "eventLoopMaxMs": {
+          "n": 3,
+          "median": 271.319039,
+          "min": 143.392767,
+          "max": 279.969791,
+          "spread": 136.577024,
+          "stdev": 62.44397494526154,
+          "mean": 231.56053233333333
+        },
+        "readMb": {
+          "n": 3,
+          "median": 512,
+          "min": 512,
+          "max": 512,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 512
+        },
+        "hashedMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "sentMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "receivedMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "requests": {
+          "n": 3,
+          "median": 31,
+          "min": 30,
+          "max": 31,
+          "spread": 1,
+          "stdev": 0.4714045207910317,
+          "mean": 30.666666666666668
+        },
+        "r2Ops": {
+          "n": 3,
+          "median": 27,
+          "min": 27,
+          "max": 27,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 27
+        },
+        "d1Writes": {
+          "n": 3,
+          "median": 3,
+          "min": 3,
+          "max": 3,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 3
+        },
+        "verifyOk": true,
+        "failedRuns": 0,
+        "extra.reuploaded": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.sentMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "extra.readMb": {
+          "n": 3,
+          "median": 512,
+          "min": 512,
+          "max": 512,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 512
+        },
+        "extra.hashedMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        }
+      }
+    },
+    "s8-network-loss-at-50pct": {
+      "runs": [
+        {
+          "scenario": "s8-network-loss-at-50pct",
+          "run": 1,
+          "wallMs": 36537,
+          "worker": {
+            "wallMs": 28516,
+            "cpuUserMs": 2323,
+            "cpuSystemMs": 758,
+            "peakRssMb": 164,
+            "peakHeapMb": 49,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 22.052863,
+              "p99Ms": 91.422719,
+              "maxMs": 202.768383
+            },
+            "readBytes": 542901636,
+            "readCalls": 8287,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 25024,
+                "busyMs": 25024,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 173,
+                "busyMs": 173,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 169,
+                "busyMs": 169,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 24805,
+                "busyMs": 24805,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 24690,
+                "busyMs": 24690,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 21435,
+                "busyMs": 21435,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 7,
+                "busyMs": 7,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 6,
+                "busyMs": 6,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 7,
+                "busyMs": 7,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:49:24.760Z Starting initial sync...",
+              "2026-12-28T04:49:24.931Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:49:24.970Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:49:49.783Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 27,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 273678560,
+            "bytesOut": 1867,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 27,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sentOverSizeRatio": 1.0195320844650269,
+            "uploadErrors": 0,
+            "faultsFired": 1
+          }
+        },
+        {
+          "scenario": "s8-network-loss-at-50pct",
+          "run": 2,
+          "wallMs": 26896,
+          "worker": {
+            "wallMs": 23550,
+            "cpuUserMs": 2104,
+            "cpuSystemMs": 523,
+            "peakRssMb": 199,
+            "peakHeapMb": 49,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.807103,
+              "p99Ms": 60.522495,
+              "maxMs": 135.790591
+            },
+            "readBytes": 543360388,
+            "readCalls": 8294,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 20085,
+                "busyMs": 20085,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 144,
+                "busyMs": 144,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 91,
+                "busyMs": 91,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 19914,
+                "busyMs": 19914,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 19908,
+                "busyMs": 19908,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 14517,
+                "busyMs": 14517,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 30,
+                "busyMs": 30,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:52:01.100Z Starting initial sync...",
+              "2026-12-28T04:52:01.258Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:52:01.265Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:52:21.184Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 27,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 273691149,
+            "bytesOut": 1872,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 27,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sentOverSizeRatio": 1.0195789821445942,
+            "uploadErrors": 0,
+            "faultsFired": 2
+          }
+        },
+        {
+          "scenario": "s8-network-loss-at-50pct",
+          "run": 3,
+          "wallMs": 16476,
+          "worker": {
+            "wallMs": 14024,
+            "cpuUserMs": 1595,
+            "cpuSystemMs": 386,
+            "peakRssMb": 193,
+            "peakHeapMb": 47,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.479423,
+              "p99Ms": 70.385663,
+              "maxMs": 173.277183
+            },
+            "readBytes": 543556996,
+            "readCalls": 8297,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 10686,
+                "busyMs": 10686,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 175,
+                "busyMs": 175,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 172,
+                "busyMs": 172,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 10507,
+                "busyMs": 10507,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 10501,
+                "busyMs": 10501,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 8588,
+                "busyMs": 8588,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 2,
+                "busyMs": 2,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 2,
+                "busyMs": 2,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 7,
+                "busyMs": 7,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:53:38.376Z Starting initial sync...",
+              "2026-12-28T04:53:38.543Z Found 0 files and 0 folders on server",
+              "2026-12-28T04:53:38.551Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:53:49.062Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 1,
+              "workspace": 1,
+              "snapshot.full": 1,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 27,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 273678561,
+            "bytesOut": 1872,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 27,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "sentOverSizeRatio": 1.0195320881903172,
+            "uploadErrors": 0,
+            "faultsFired": 3
+          }
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "n": 3,
+          "median": 26896,
+          "min": 16476,
+          "max": 36537,
+          "spread": 20061,
+          "stdev": 8191.926933810439,
+          "mean": 26636.333333333332
+        },
+        "cpuMs": {
+          "n": 3,
+          "median": 2627,
+          "min": 1981,
+          "max": 3081,
+          "spread": 1100,
+          "stdev": 451.34761178792854,
+          "mean": 2563
+        },
+        "peakRssMb": {
+          "n": 3,
+          "median": 193,
+          "min": 164,
+          "max": 199,
+          "spread": 35,
+          "stdev": 15.2825245151302,
+          "mean": 185.33333333333334
+        },
+        "eventLoopP99Ms": {
+          "n": 3,
+          "median": 70.385663,
+          "min": 60.522495,
+          "max": 91.422719,
+          "spread": 30.900224,
+          "stdev": 12.886960038881407,
+          "mean": 74.11029233333333
+        },
+        "eventLoopMaxMs": {
+          "n": 3,
+          "median": 173.277183,
+          "min": 135.790591,
+          "max": 202.768383,
+          "spread": 66.977792,
+          "stdev": 27.408433573161634,
+          "mean": 170.6120523333333
+        },
+        "readMb": {
+          "n": 3,
+          "median": 518.2,
+          "min": 517.8,
+          "max": 518.4,
+          "spread": 0.6000000000000227,
+          "stdev": 0.24944382578494562,
+          "mean": 518.1333333333333
+        },
+        "hashedMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "sentMb": {
+          "n": 3,
+          "median": 261,
+          "min": 261,
+          "max": 261,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 261
+        },
+        "receivedMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "requests": {
+          "n": 3,
+          "median": 36,
+          "min": 36,
+          "max": 36,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 36
+        },
+        "r2Ops": {
+          "n": 3,
+          "median": 28,
+          "min": 28,
+          "max": 28,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 28
+        },
+        "d1Writes": {
+          "n": 3,
+          "median": 4,
+          "min": 4,
+          "max": 4,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 4
+        },
+        "verifyOk": true,
+        "failedRuns": 0,
+        "extra.sentOverSizeRatio": {
+          "n": 3,
+          "median": 1.0195320881903172,
+          "min": 1.0195320844650269,
+          "max": 1.0195789821445942,
+          "spread": 0.000046897679567337036,
+          "stdev": 0.00002210690015562108,
+          "mean": 1.0195477182666461
+        },
+        "extra.uploadErrors": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.faultsFired": {
+          "n": 3,
+          "median": 2,
+          "min": 1,
+          "max": 3,
+          "spread": 2,
+          "stdev": 0.816496580927726,
+          "mean": 2
+        }
+      }
+    },
+    "s8-app-kill-at-50pct": {
+      "runs": [
+        {
+          "scenario": "s8-app-kill-at-50pct",
+          "run": 1,
+          "wallMs": 35754,
+          "worker": {
+            "wallMs": 21170,
+            "cpuUserMs": 1680,
+            "cpuSystemMs": 425,
+            "peakRssMb": 154,
+            "peakHeapMb": 49,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 22.052863,
+              "p99Ms": 92.536831,
+              "maxMs": 252.968959
+            },
+            "readBytes": 411043990,
+            "readCalls": 6277,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 17525,
+                "busyMs": 17525,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 259,
+                "busyMs": 259,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 253,
+                "busyMs": 253,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 17244,
+                "busyMs": 17244,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 17243,
+                "busyMs": 17243,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 11893,
+                "busyMs": 11893,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 8,
+                "busyMs": 8,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 8,
+                "busyMs": 8,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 22,
+                "busyMs": 22,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:50:17.685Z Starting initial sync...",
+              "2026-12-28T04:50:17.948Z Found 0 files and 1 folders on server",
+              "2026-12-28T04:50:17.954Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:50:35.208Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 2,
+              "workspace": 2,
+              "snapshot.full": 2,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 30,
+              "upload.status": 1,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 284679273,
+            "bytesOut": 2343,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 30,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "bytesAtKillMb": 129,
+            "totalSentMb": 271.5,
+            "sentOverSizeRatio": 1.0605129338800907,
+            "resumedFromKilledSession": 1
+          }
+        },
+        {
+          "scenario": "s8-app-kill-at-50pct",
+          "run": 2,
+          "wallMs": 22519,
+          "worker": {
+            "wallMs": 13349,
+            "cpuUserMs": 1383,
+            "cpuSystemMs": 301,
+            "peakRssMb": 178,
+            "peakHeapMb": 41,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.774335,
+              "p99Ms": 81.395711,
+              "maxMs": 498.073599
+            },
+            "readBytes": 411043990,
+            "readCalls": 6277,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 9964,
+                "busyMs": 9964,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 99,
+                "busyMs": 99,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 95,
+                "busyMs": 95,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 9800,
+                "busyMs": 9800,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 9799,
+                "busyMs": 9799,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 7332,
+                "busyMs": 7332,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 4,
+                "busyMs": 4,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 8,
+                "busyMs": 8,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:52:40.000Z Starting initial sync...",
+              "2026-12-28T04:52:40.150Z Found 0 files and 1 folders on server",
+              "2026-12-28T04:52:40.160Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:52:49.964Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 2,
+              "workspace": 2,
+              "snapshot.full": 2,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 30,
+              "upload.status": 1,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 284727021,
+            "bytesOut": 2343,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 30,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "bytesAtKillMb": 128.3,
+            "totalSentMb": 271.5,
+            "sentOverSizeRatio": 1.0606908090412617,
+            "resumedFromKilledSession": 1
+          }
+        },
+        {
+          "scenario": "s8-app-kill-at-50pct",
+          "run": 3,
+          "wallMs": 18756,
+          "worker": {
+            "wallMs": 11907,
+            "cpuUserMs": 1361,
+            "cpuSystemMs": 280,
+            "peakRssMb": 200,
+            "peakHeapMb": 50,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.643263,
+              "p99Ms": 87.031807,
+              "maxMs": 180.355071
+            },
+            "readBytes": 411043990,
+            "readCalls": 6277,
+            "hashedBytes": {
+              "md5": 268435456
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 1,
+                "sumMs": 8505,
+                "busyMs": 8505,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 2,
+                "sumMs": 130,
+                "busyMs": 130,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 2,
+                "sumMs": 125,
+                "busyMs": 125,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 2,
+                "sumMs": 8328,
+                "busyMs": 8328,
+                "errors": 0
+              },
+              "engine.uploadLocalFile": {
+                "count": 1,
+                "sumMs": 8327,
+                "busyMs": 8327,
+                "errors": 0
+              },
+              "client.uploadFile": {
+                "count": 1,
+                "sumMs": 6259,
+                "busyMs": 6259,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 2,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "client.setFileSyncFlag": {
+                "count": 1,
+                "sumMs": 5,
+                "busyMs": 5,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 11,
+                "busyMs": 11,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "Scanning for changes...",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": false,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T04:54:04.813Z Starting initial sync...",
+              "2026-12-28T04:54:04.977Z Found 0 files and 1 folders on server",
+              "2026-12-28T04:54:04.983Z Reconcile: 0 downloads, 1 uploads, 0 deletes",
+              "2026-12-28T04:54:13.318Z Initial sync complete"
+            ]
+          },
+          "server": {
+            "requests": {
+              "me": 2,
+              "workspace": 2,
+              "snapshot.full": 2,
+              "folders.create": 1,
+              "folders.sync-flag": 1,
+              "upload.init": 1,
+              "upload.part": 30,
+              "upload.status": 1,
+              "upload.complete": 1,
+              "files.sync-flag": 1,
+              "snapshot.delta": 1
+            },
+            "bytesIn": 288257825,
+            "bytesOut": 2343,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 30,
+              "complete": 1,
+              "delete": 0
+            },
+            "d1Writes": 4
+          },
+          "verify": {
+            "ok": true,
+            "local": 1,
+            "remote": 1,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "bytesAtKillMb": 131.7,
+            "totalSentMb": 274.9,
+            "sentOverSizeRatio": 1.0738440789282322,
+            "resumedFromKilledSession": 1
+          }
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "n": 3,
+          "median": 22519,
+          "min": 18756,
+          "max": 35754,
+          "spread": 16998,
+          "stdev": 7289.698957356805,
+          "mean": 25676.333333333332
+        },
+        "cpuMs": {
+          "n": 3,
+          "median": 1684,
+          "min": 1641,
+          "max": 2105,
+          "spread": 464,
+          "stdev": 209.33386411822303,
+          "mean": 1810
+        },
+        "peakRssMb": {
+          "n": 3,
+          "median": 178,
+          "min": 154,
+          "max": 200,
+          "spread": 46,
+          "stdev": 18.78533707147383,
+          "mean": 177.33333333333334
+        },
+        "eventLoopP99Ms": {
+          "n": 3,
+          "median": 87.031807,
+          "min": 81.395711,
+          "max": 92.536831,
+          "spread": 11.14112,
+          "stdev": 4.5484481140542385,
+          "mean": 86.98811633333334
+        },
+        "eventLoopMaxMs": {
+          "n": 3,
+          "median": 252.968959,
+          "min": 180.355071,
+          "max": 498.073599,
+          "spread": 317.718528,
+          "stdev": 135.9305886246085,
+          "mean": 310.46587633333337
+        },
+        "readMb": {
+          "n": 3,
+          "median": 392,
+          "min": 392,
+          "max": 392,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 392
+        },
+        "hashedMb": {
+          "n": 3,
+          "median": 256,
+          "min": 256,
+          "max": 256,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 256
+        },
+        "sentMb": {
+          "n": 3,
+          "median": 271.5,
+          "min": 271.5,
+          "max": 274.9,
+          "spread": 3.3999999999999773,
+          "stdev": 1.602775370689497,
+          "mean": 272.6333333333333
+        },
+        "receivedMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "requests": {
+          "n": 3,
+          "median": 43,
+          "min": 43,
+          "max": 43,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 43
+        },
+        "r2Ops": {
+          "n": 3,
+          "median": 31,
+          "min": 31,
+          "max": 31,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 31
+        },
+        "d1Writes": {
+          "n": 3,
+          "median": 4,
+          "min": 4,
+          "max": 4,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 4
+        },
+        "verifyOk": true,
+        "failedRuns": 0,
+        "extra.bytesAtKillMb": {
+          "n": 3,
+          "median": 129,
+          "min": 128.3,
+          "max": 131.7,
+          "spread": 3.3999999999999773,
+          "stdev": 1.4659088951530594,
+          "mean": 129.66666666666666
+        },
+        "extra.totalSentMb": {
+          "n": 3,
+          "median": 271.5,
+          "min": 271.5,
+          "max": 274.9,
+          "spread": 3.3999999999999773,
+          "stdev": 1.602775370689497,
+          "mean": 272.6333333333333
+        },
+        "extra.sentOverSizeRatio": {
+          "n": 3,
+          "median": 1.0606908090412617,
+          "min": 1.0605129338800907,
+          "max": 1.0738440789282322,
+          "spread": 0.01333114504814148,
+          "stdev": 0.006242858823283467,
+          "mean": 1.0650159406165283
+        },
+        "extra.resumedFromKilledSession": {
+          "n": 3,
+          "median": 1,
+          "min": 1,
+          "max": 1,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 1
+        }
+      }
+    }
+  },
+  "log": [
+    "04:48:09 sync bench scale=small runs=3 out=/private/tmp/claude-501/s/617863507560/scratchpad/fuzz/bench-after/2026-12-28T04-48-09-small api=http://127.0.0.1:62915 work=/private/tmp/claude-501/s/617863507560/scratchpad/fuzz/bench-work",
+    "04:48:09 small (1/10 of the asked sizes)",
+    "04:48:09 ━━ video-chain run 1",
+    "04:48:09 ▶ s1-first-sync-video run 1/3",
+    "04:48:40 ✓ s1-first-sync-video run 1: 28 s",
+    "04:48:40 ▶ s6-metadata-only-touch-video run 1/3",
+    "04:49:13 ✓ s6-metadata-only-touch-video run 1: 15 s",
+    "04:49:14 ▶ s8-network-loss-at-50pct run 1/3",
+    "04:49:53 ✓ s8-network-loss-at-50pct run 1: 37 s",
+    "04:49:54 ▶ s8-app-kill-at-50pct run 1/3",
+    "04:50:39 ✓ s8-app-kill-at-50pct run 1: 36 s",
+    "04:50:39 ━━ video-chain run 2",
+    "04:50:39 ▶ s1-first-sync-video run 2/3",
+    "04:51:19   …A video first sync 30s status=idle phase=transferring q=0 xfers=0 server=1 settled=true notices=[] Scanning for changes...",
+    "04:51:22 ✓ s1-first-sync-video run 2: 40 s",
+    "04:51:22 ▶ s6-metadata-only-touch-video run 2/3",
+    "04:51:55 ✓ s6-metadata-only-touch-video run 2: 15 s",
+    "04:51:55 ▶ s8-network-loss-at-50pct run 2/3",
+    "04:52:25 ✓ s8-network-loss-at-50pct run 2: 27 s",
+    "04:52:25 ▶ s8-app-kill-at-50pct run 2/3",
+    "04:52:53 ✓ s8-app-kill-at-50pct run 2: 23 s",
+    "04:52:53 ━━ video-chain run 3",
+    "04:52:53 ▶ s1-first-sync-video run 3/3",
+    "04:53:14 ✓ s1-first-sync-video run 3: 18 s",
+    "04:53:14 ▶ s6-metadata-only-touch-video run 3/3",
+    "04:53:33 ✓ s6-metadata-only-touch-video run 3: 1 s",
+    "04:53:33 ▶ s8-network-loss-at-50pct run 3/3",
+    "04:53:52 ✓ s8-network-loss-at-50pct run 3: 16 s",
+    "04:53:53 ▶ s8-app-kill-at-50pct run 3/3",
+    "04:54:17 ✓ s8-app-kill-at-50pct run 3: 19 s"
+  ]
+}

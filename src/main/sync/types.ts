@@ -85,6 +85,17 @@ export interface SyncFileRecord {
   localPath: string; // relative to sync pair root
   localSizeBytes: number;
   localMtimeMs: number;
+  /**
+   * The file's change time (ctime) when its size and date were last read on
+   * this computer, when known. A tool that writes a file and puts its old
+   * date back (cp -p, rsync -t, a restore, some editors) leaves size and
+   * mtime as recorded; the ctime moves all the same, because only the kernel
+   * sets it. A row whose ctime differs from the disk's is hashed before it is
+   * called unchanged (audit F6). Absent on rows older than schema 11 and on
+   * rows written without a fresh stat: then only size and mtime are compared.
+   * Persisted as files.local_ctime_ms.
+   */
+  localCtimeMs?: number;
   syncedAt: number;
   /** MD5 hash of file content. Used to detect actual changes vs mtime-only changes. */
   contentHash?: string;
@@ -270,9 +281,15 @@ export interface SyncFileErrorStatus {
  * user says so. Held in the runtime and surfaced on the pair's status; the
  * Sync page renders the question and calls confirm/dismiss.
  */
+/** Which side the deletion came from: "local" = files disappeared from this
+ *  computer and would be deleted from the cloud; "remote" = files were deleted
+ *  on the server and would be removed from this computer (audit S3b). */
+export type DeletionDirection = "local" | "remote";
+
 export interface PendingDeletionStatus {
-  /** Files that disappeared locally and would be deleted from the cloud. */
+  /** Files that would be deleted on the other side. */
   count: number;
+  direction: DeletionDirection;
   /** A few of their relative paths, for the banner. */
   sample: string[];
   /** Epoch ms when the deletion was held. */
@@ -368,6 +385,8 @@ export interface RemoteFolderInfo {
 export interface LocalFileStat {
   sizeBytes: number;
   mtimeMs: number;
+  /** Change time, when the stat carried one (see SyncFileRecord.localCtimeMs). */
+  ctimeMs?: number;
   isDirectory: boolean;
 }
 
@@ -400,6 +419,8 @@ export type SyncAction =
       localPath: string;
       existingRecord: SyncFileRecord;
       stat: LocalFileStat;
+      /** Same size, new date (audit F21): hash first, upload only when the bytes differ. */
+      checkContent?: boolean;
     }
   | { type: "delete-local"; localPath: string; record: SyncFileRecord }
   | { type: "delete-remote"; remoteId: string; record: SyncFileRecord }

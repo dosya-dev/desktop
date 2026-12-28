@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} ya está en dosya.",
   "native.message.filesUploaded": "{count, plural, one {# archivo ya está en dosya.} other {# archivos ya están en dosya.}}",
   "native.action.copyLink": "Copiar enlace",
-  "native.message.filesCount": "{count, plural, one {# archivo} other {# archivos}}"
+  "native.message.filesCount": "{count, plural, one {# archivo} other {# archivos}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya ha pausado esta carpeta: se ha eliminado # archivo en la nube. Elimínalo también de este ordenador o conserva tu copia.} other {dosya ha pausado esta carpeta: se han eliminado # archivos en la nube. Elimínalos también de este ordenador o conserva tus copias.}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Esto suele ocurrir cuando alguien elimina una carpeta en otro dispositivo o en la web. Si conservas tus copias, se vuelven a subir a la nube; si las eliminas, van a la papelera de este ordenador.",
+  "sync.action.keepMyCopies": "Conservar mis copias",
+  "sync.action.deleteFromThisComputerToo": "Eliminar también de este ordenador",
+  "sync.label.yourCopiesKept": "Tus copias se conservan",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Se ha eliminado # archivo de este ordenador} other {Se han eliminado # archivos de este ordenador}}"
 }

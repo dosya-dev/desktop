@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Fails {name} ir augšupielādēts pakalpojumā dosya.",
   "native.message.filesUploaded": "{count, plural, zero {# faili ir augšupielādēti pakalpojumā dosya.} one {# fails ir augšupielādēts pakalpojumā dosya.} other {# faili ir augšupielādēti pakalpojumā dosya.}}",
   "native.action.copyLink": "Kopēt saiti",
-  "native.message.filesCount": "{count, plural, zero {# faili} one {# fails} other {# faili}}"
+  "native.message.filesCount": "{count, plural, zero {# faili} one {# fails} other {# faili}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, zero {dosya apturēja šīs mapes sinhronizāciju. Mākonī izdzēsti # failu. Dzēst tos arī no šī datora vai paturēt savas kopijas?} one {dosya apturēja šīs mapes sinhronizāciju. Mākonī izdzēsts # fails. Dzēst to arī no šī datora vai paturēt savu kopiju?} other {dosya apturēja šīs mapes sinhronizāciju. Mākonī izdzēsti # faili. Dzēst tos arī no šī datora vai paturēt savas kopijas?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Parasti tas nozīmē, ka kāds ir izdzēsis mapi citā ierīcē vai tīmekļa lietotnē. Ja paturēsiet savas kopijas, tās tiks atkal augšupielādētas mākonī. Ja dzēsīsiet, tās nonāks šī datora atkritnē.",
+  "sync.action.keepMyCopies": "Paturēt savas kopijas",
+  "sync.action.deleteFromThisComputerToo": "Dzēst arī no šī datora",
+  "sync.label.yourCopiesKept": "Jūsu kopijas paturētas",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, zero {Izdzēsti # failu no šī datora} one {Izdzēsts # fails no šī datora} other {Izdzēsti # faili no šī datora}}"
 }

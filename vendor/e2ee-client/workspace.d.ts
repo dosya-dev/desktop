@@ -473,6 +473,21 @@ export type RotationPayload = {
     removedUserId: string;
     /** CAS guard for the atomic apply: the head version this rotation was computed against. */
     expectedPrev: number;
+    /**
+     * File entries whose record could not be decoded or decrypted, carried into
+     * the re-encrypted index UNCHANGED instead of aborting the rotation. One
+     * malformed entry - planted by the member being removed, or written by a
+     * client this one cannot parse - used to make that member unremovable
+     * forever, because the whole walk threw on it (bounty report 2026-12-27).
+     * A quarantined entry's record stays sealed under the OLD key, which is no
+     * weaker than before the rotation ran: whoever held the old key could read
+     * it already, and the new key never touches it.
+     */
+    quarantined: {
+        folderId: string;
+        entryId: string;
+        reason: string;
+    }[];
 };
 /**
  * Re-key the ENTIRE workspace to a fresh WK (`ws.wkVersion + 1`), re-sealing

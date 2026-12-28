@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { MaintenanceError, RateLimitError, RemoteClient, UploadNotCleanError } from "./remote-client";
-import { VersionConflictError } from "./upload-metadata";
+import { VersionConflictError, VersionTargetGoneError } from "./upload-metadata";
 import { NULL_ENV } from "./env-provider";
 import { setSyncDataDir } from "./config";
 
@@ -549,6 +549,26 @@ describe("a small file in one request", () => {
     const r = await new RemoteClient(base, env).uploadFile(file, "ws", null, "auto", "f9", undefined, { expectedVersion: 3 });
     expect(r).toMatchObject({ fileId: "f9", version: 4, updatedAt: 1_700_000_500, md5: md5("hello") });
     expect(paths()).toEqual(["PUT /api/upload/file", "PUT /api/upload/file", "GET /api/files/f9"]);
+  });
+
+  // Audit F25: the file this update names was deleted (or moved, which in a
+  // two-way pair is a delete and a new upload) by another device. The engine
+  // keeps the edit and sends it as a new file; the client only has to say so.
+  it("says the version target is gone when the server has no such file any more", async () => {
+    const file = await fileOf("hello");
+    script = [refuse(404, { ok: false, error: "File not found for versioning" })];
+    const err = await new RemoteClient(base, env).uploadFile(file, "ws", null, "auto", "f9", undefined, { expectedVersion: 3 }).catch((e) => e);
+    expect(err).toBeInstanceOf(VersionTargetGoneError);
+    expect(err.fileId).toBe("f9");
+    expect(paths()).toEqual(["PUT /api/upload/file"]);
+  });
+
+  it("keeps another 404 of the route a plain refusal", async () => {
+    const file = await fileOf("hello");
+    script = [refuse(404, { ok: false, error: "Destination folder not found" })];
+    const err = await new RemoteClient(base, env).uploadFile(file, "ws", "fold", "auto", "f9", undefined, { expectedVersion: 3 }).catch((e) => e);
+    expect(err).not.toBeInstanceOf(VersionTargetGoneError);
+    expect(err.message).toBe("Destination folder not found");
   });
 
   it.each([

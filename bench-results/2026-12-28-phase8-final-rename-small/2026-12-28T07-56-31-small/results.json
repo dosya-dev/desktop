@@ -1,0 +1,844 @@
+{
+  "startedAt": "2026-12-28T07-56-31",
+  "scale": "small",
+  "scaleLabel": "small (1/10 of the asked sizes)",
+  "sizes": {
+    "small": 10000,
+    "bigTree": 10000,
+    "midTree": 2000,
+    "rawCount": 10,
+    "rawBytes": 52428800,
+    "video": 268435456,
+    "changed": 500,
+    "renameFolderFiles": 1000,
+    "label": "small (1/10 of the asked sizes)"
+  },
+  "runs": 3,
+  "pollIntervalMs": 30000,
+  "machine": {
+    "platform": "darwin",
+    "release": "24.6.0",
+    "arch": "arm64",
+    "cpus": 8,
+    "cpuModel": "Apple M2",
+    "memGb": 16,
+    "node": "v22.20.0"
+  },
+  "build": "NOT the packaged build: real SyncEngine + RemoteClient under vite-node in a 1 GiB-heap child (packaged build cannot be pointed at a local API, see src/main/dev-env.ts)",
+  "server": "scripts/sync-bench/fake-api.ts on 127.0.0.1 (loopback; no real network, no D1/R2 — D1 writes and R2 ops are modelled counts)",
+  "scenarios": {
+    "s4b-rename-folder-8k": {
+      "runs": [
+        {
+          "scenario": "s4b-rename-folder-8k",
+          "run": 1,
+          "wallMs": 10215,
+          "worker": {
+            "wallMs": 12320,
+            "cpuUserMs": 2056,
+            "cpuSystemMs": 569,
+            "peakRssMb": 129,
+            "peakHeapMb": 51,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.676031,
+              "p99Ms": 82.706431,
+              "maxMs": 389.545983
+            },
+            "readBytes": 8192000,
+            "readCalls": 2000,
+            "hashedBytes": {
+              "md5": 8192000
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 1,
+                "sumMs": 36,
+                "busyMs": 36,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 1,
+                "sumMs": 16,
+                "busyMs": 16,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 1,
+                "sumMs": 5559,
+                "busyMs": 5559,
+                "errors": 0
+              },
+              "engine.uploadSmallFilesPinned": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.requestManifest": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.uploadToPresignedUrl": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.commitUploads": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 7603,
+                "busyMs": 7603,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 31,
+                "busyMs": 31,
+                "errors": 0
+              },
+              "client.getFileIntegrity": {
+                "count": 1000,
+                "sumMs": 2475,
+                "busyMs": 2475,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": null,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T07:56:56.547Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000950.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000950.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.549Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000951.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000951.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.554Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000952.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000952.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.558Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000953.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000953.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.560Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000954.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000954.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.562Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000955.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000955.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.564Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000956.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000956.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.565Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000957.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000957.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.567Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000958.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000958.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.570Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000959.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000959.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.579Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000960.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000960.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.580Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000961.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000961.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.602Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000962.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000962.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.606Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000963.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000963.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.611Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000964.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000964.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.613Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000965.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000965.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.618Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000966.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000966.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.622Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000967.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000967.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.624Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000968.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000968.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.638Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000969.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000969.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.641Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000970.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000970.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.647Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000971.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000971.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.655Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000972.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000972.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.657Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000973.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000973.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.669Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000974.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000974.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.693Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000975.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000975.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.703Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000976.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000976.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.712Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000977.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000977.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.718Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000978.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000978.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.762Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000979.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000979.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.856Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000980.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000980.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.894Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000981.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000981.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.898Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000982.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000982.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.904Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000983.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000983.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.908Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000984.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000984.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.917Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000985.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000985.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.930Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000986.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000986.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.945Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000987.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000987.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.958Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000988.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000988.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.961Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000989.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000989.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.973Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000990.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000990.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.976Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000991.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000991.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.978Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000992.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000992.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.979Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000993.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000993.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.981Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000994.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000994.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.983Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000995.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000995.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.985Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000996.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000996.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.988Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000997.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000997.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.991Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000998.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000998.txt\" on the server - no re-upload",
+              "2026-12-28T07:56:56.993Z Moved \"holder-renamed-3-1798444451388/dir-0009/f-000999.txt\" to \"holder-renamed-1-1798444608157/dir-0009/f-000999.txt\" on the server - no re-upload"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 1,
+              "folders.create": 11,
+              "folders.sync-flag": 11,
+              "files.move": 1000,
+              "files.get": 1000
+            },
+            "bytesIn": 22856,
+            "bytesOut": 455946,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 0,
+              "complete": 0,
+              "delete": 0
+            },
+            "d1Writes": 1011
+          },
+          "verify": {
+            "ok": true,
+            "local": 1000,
+            "remote": 1000,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "filesInFolder": 1000,
+            "fileBytes": 8192,
+            "questionsAnswered": 0,
+            "reuploadedMb": 0,
+            "r2Puts": 0,
+            "fileMoves": 1000,
+            "fileDeletes": 0,
+            "hashedMb": 7.8
+          }
+        },
+        {
+          "scenario": "s4b-rename-folder-8k",
+          "run": 2,
+          "wallMs": 5975,
+          "worker": {
+            "wallMs": 8954,
+            "cpuUserMs": 1927,
+            "cpuSystemMs": 569,
+            "peakRssMb": 134,
+            "peakHeapMb": 50,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.446655,
+              "p99Ms": 52.035583,
+              "maxMs": 115.212287
+            },
+            "readBytes": 8192000,
+            "readCalls": 2000,
+            "hashedBytes": {
+              "md5": 8192000
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 1,
+                "sumMs": 19,
+                "busyMs": 19,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 1,
+                "sumMs": 8,
+                "busyMs": 8,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 1,
+                "sumMs": 2222,
+                "busyMs": 2222,
+                "errors": 0
+              },
+              "engine.uploadSmallFilesPinned": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.requestManifest": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.uploadToPresignedUrl": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.commitUploads": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 3170,
+                "busyMs": 3170,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 21,
+                "busyMs": 21,
+                "errors": 0
+              },
+              "client.getFileIntegrity": {
+                "count": 1000,
+                "sumMs": 673,
+                "busyMs": 673,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": null,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T07:57:24.815Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000950.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000950.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.817Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000951.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000951.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.818Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000952.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000952.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.820Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000953.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000953.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.824Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000954.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000954.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.826Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000955.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000955.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.827Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000956.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000956.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.829Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000957.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000957.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.836Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000958.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000958.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.841Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000959.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000959.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.844Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000960.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000960.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.847Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000961.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000961.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.848Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000962.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000962.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.850Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000963.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000963.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.851Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000964.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000964.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.852Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000965.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000965.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.855Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000966.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000966.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.857Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000967.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000967.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.859Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000968.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000968.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.860Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000969.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000969.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.861Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000970.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000970.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.862Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000971.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000971.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.864Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000972.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000972.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.866Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000973.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000973.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.870Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000974.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000974.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.873Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000975.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000975.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.875Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000976.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000976.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.877Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000977.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000977.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.878Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000978.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000978.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.879Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000979.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000979.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.884Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000980.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000980.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.889Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000981.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000981.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.891Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000982.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000982.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.893Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000983.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000983.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.894Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000984.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000984.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.898Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000985.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000985.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.903Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000986.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000986.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.905Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000987.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000987.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.909Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000988.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000988.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.911Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000989.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000989.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.918Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000990.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000990.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.919Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000991.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000991.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.922Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000992.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000992.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.924Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000993.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000993.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.927Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000994.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000994.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.929Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000995.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000995.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.932Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000996.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000996.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.934Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000997.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000997.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.936Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000998.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000998.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:24.937Z Moved \"holder-renamed-1-1798444608157/dir-0009/f-000999.txt\" to \"holder-renamed-2-1798444640577/dir-0009/f-000999.txt\" on the server - no re-upload"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 1,
+              "folders.create": 11,
+              "folders.sync-flag": 11,
+              "files.move": 1000,
+              "files.get": 1000
+            },
+            "bytesIn": 22856,
+            "bytesOut": 459883,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 0,
+              "complete": 0,
+              "delete": 0
+            },
+            "d1Writes": 1011
+          },
+          "verify": {
+            "ok": true,
+            "local": 1000,
+            "remote": 1000,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "filesInFolder": 1000,
+            "fileBytes": 8192,
+            "questionsAnswered": 0,
+            "reuploadedMb": 0,
+            "r2Puts": 0,
+            "fileMoves": 1000,
+            "fileDeletes": 0,
+            "hashedMb": 7.8
+          }
+        },
+        {
+          "scenario": "s4b-rename-folder-8k",
+          "run": 3,
+          "wallMs": 10894,
+          "worker": {
+            "wallMs": 13170,
+            "cpuUserMs": 2048,
+            "cpuSystemMs": 560,
+            "peakRssMb": 216,
+            "peakHeapMb": 57,
+            "maxRssProcessMb": 0,
+            "eventLoop": {
+              "p50Ms": 21.381119,
+              "p99Ms": 148.766719,
+              "maxMs": 307.232767
+            },
+            "readBytes": 8192000,
+            "readCalls": 2000,
+            "hashedBytes": {
+              "md5": 8192000
+            },
+            "stages": {
+              "engine.runInitialReconcile": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "poller.fetchSnapshot": {
+                "count": 1,
+                "sumMs": 41,
+                "busyMs": 41,
+                "errors": 0
+              },
+              "client.fetchSnapshotFast": {
+                "count": 1,
+                "sumMs": 6,
+                "busyMs": 6,
+                "errors": 0
+              },
+              "engine.executeActions": {
+                "count": 1,
+                "sumMs": 6555,
+                "busyMs": 6555,
+                "errors": 0
+              },
+              "engine.uploadSmallFilesPinned": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.requestManifest": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.uploadToPresignedUrl": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "client.commitUploads": {
+                "count": 0,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.flushSyncFlags": {
+                "count": 1,
+                "sumMs": 0,
+                "busyMs": 0,
+                "errors": 0
+              },
+              "engine.runReconcile": {
+                "count": 1,
+                "sumMs": 8303,
+                "busyMs": 8303,
+                "errors": 0
+              },
+              "engine.notePendingPaths": {
+                "count": 1,
+                "sumMs": 21,
+                "busyMs": 21,
+                "errors": 0
+              },
+              "client.getFileIntegrity": {
+                "count": 1000,
+                "sumMs": 2095,
+                "busyMs": 2095,
+                "errors": 0
+              }
+            },
+            "status": {
+              "status": "idle",
+              "syncing": false,
+              "phase": "transferring",
+              "statusText": "",
+              "error": null,
+              "queuedEvents": 0,
+              "activeTransfers": 0,
+              "pendingDeletion": null,
+              "conflicts": 0,
+              "errors": [],
+              "opsPending": 0,
+              "running": true,
+              "notices": []
+            },
+            "logs": [
+              "2026-12-28T07:57:49.243Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000950.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000950.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.243Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000951.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000951.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.245Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000952.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000952.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.246Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000953.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000953.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.247Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000954.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000954.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.248Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000955.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000955.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.249Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000956.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000956.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.250Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000957.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000957.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.251Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000958.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000958.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.252Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000959.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000959.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.258Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000960.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000960.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.259Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000961.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000961.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.260Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000962.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000962.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.261Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000963.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000963.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.262Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000964.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000964.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.263Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000965.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000965.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.264Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000966.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000966.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.264Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000967.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000967.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.266Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000968.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000968.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.269Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000969.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000969.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.270Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000970.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000970.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.271Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000971.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000971.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.272Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000972.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000972.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.274Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000973.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000973.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.275Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000974.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000974.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.276Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000975.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000975.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.277Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000976.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000976.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.278Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000977.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000977.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.279Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000978.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000978.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.282Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000979.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000979.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.285Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000980.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000980.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.289Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000981.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000981.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.291Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000982.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000982.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.296Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000983.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000983.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.299Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000984.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000984.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.305Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000985.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000985.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.306Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000986.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000986.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.307Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000987.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000987.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.312Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000988.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000988.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.320Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000989.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000989.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.325Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000990.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000990.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.328Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000991.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000991.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.330Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000992.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000992.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.332Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000993.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000993.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.333Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000994.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000994.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.335Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000995.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000995.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.336Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000996.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000996.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.337Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000997.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000997.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.338Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000998.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000998.txt\" on the server - no re-upload",
+              "2026-12-28T07:57:49.339Z Moved \"holder-renamed-2-1798444640577/dir-0009/f-000999.txt\" to \"holder-renamed-3-1798444659801/dir-0009/f-000999.txt\" on the server - no re-upload"
+            ]
+          },
+          "server": {
+            "requests": {
+              "snapshot.delta": 1,
+              "folders.create": 11,
+              "folders.sync-flag": 11,
+              "files.move": 1000,
+              "files.get": 1000
+            },
+            "bytesIn": 22856,
+            "bytesOut": 459883,
+            "r2": {
+              "put": 0,
+              "get": 0,
+              "part": 0,
+              "complete": 0,
+              "delete": 0
+            },
+            "d1Writes": 1011
+          },
+          "verify": {
+            "ok": true,
+            "local": 1000,
+            "remote": 1000,
+            "onlyLocal": [],
+            "onlyRemote": [],
+            "differ": [],
+            "onlyLocalCount": 0,
+            "onlyRemoteCount": 0,
+            "differCount": 0
+          },
+          "extra": {
+            "filesInFolder": 1000,
+            "fileBytes": 8192,
+            "questionsAnswered": 0,
+            "reuploadedMb": 0,
+            "r2Puts": 0,
+            "fileMoves": 1000,
+            "fileDeletes": 0,
+            "hashedMb": 7.8
+          }
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "n": 3,
+          "median": 10215,
+          "min": 5975,
+          "max": 10894,
+          "spread": 4919,
+          "stdev": 2176.521230465411,
+          "mean": 9028
+        },
+        "cpuMs": {
+          "n": 3,
+          "median": 2608,
+          "min": 2496,
+          "max": 2625,
+          "spread": 129,
+          "stdev": 57.226644920778725,
+          "mean": 2576.3333333333335
+        },
+        "peakRssMb": {
+          "n": 3,
+          "median": 134,
+          "min": 129,
+          "max": 216,
+          "spread": 87,
+          "stdev": 39.88594851434386,
+          "mean": 159.66666666666666
+        },
+        "eventLoopP99Ms": {
+          "n": 3,
+          "median": 82.706431,
+          "min": 52.035583,
+          "max": 148.766719,
+          "spread": 96.73113599999999,
+          "stdev": 40.36166393378271,
+          "mean": 94.502911
+        },
+        "eventLoopMaxMs": {
+          "n": 3,
+          "median": 307.232767,
+          "min": 115.212287,
+          "max": 389.545983,
+          "spread": 274.333696,
+          "stdev": 114.94264609830101,
+          "mean": 270.663679
+        },
+        "readMb": {
+          "n": 3,
+          "median": 7.8,
+          "min": 7.8,
+          "max": 7.8,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 7.8
+        },
+        "hashedMb": {
+          "n": 3,
+          "median": 7.8,
+          "min": 7.8,
+          "max": 7.8,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 7.8
+        },
+        "sentMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "receivedMb": {
+          "n": 3,
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "spread": 0,
+          "stdev": 5.551115123125783e-17,
+          "mean": 0.4000000000000001
+        },
+        "requests": {
+          "n": 3,
+          "median": 2023,
+          "min": 2023,
+          "max": 2023,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 2023
+        },
+        "r2Ops": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "d1Writes": {
+          "n": 3,
+          "median": 1011,
+          "min": 1011,
+          "max": 1011,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 1011
+        },
+        "verifyOk": true,
+        "failedRuns": 0,
+        "extra.filesInFolder": {
+          "n": 3,
+          "median": 1000,
+          "min": 1000,
+          "max": 1000,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 1000
+        },
+        "extra.fileBytes": {
+          "n": 3,
+          "median": 8192,
+          "min": 8192,
+          "max": 8192,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 8192
+        },
+        "extra.questionsAnswered": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.reuploadedMb": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.r2Puts": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.fileMoves": {
+          "n": 3,
+          "median": 1000,
+          "min": 1000,
+          "max": 1000,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 1000
+        },
+        "extra.fileDeletes": {
+          "n": 3,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 0
+        },
+        "extra.hashedMb": {
+          "n": 3,
+          "median": 7.8,
+          "min": 7.8,
+          "max": 7.8,
+          "spread": 0,
+          "stdev": 0,
+          "mean": 7.8
+        }
+      }
+    }
+  },
+  "log": [
+    "07:56:31 sync bench scale=small runs=3 out=/Users/firatkaya/Desktop/Projects/dosya-sync-phase8/apps/desktop/bench-results/2026-12-28-phase8-final-rename-small/2026-12-28T07-56-31-small api=http://127.0.0.1:62864 work=/private/tmp/claude-501/s/617863507560/scratchpad/sync-bench-rename-after",
+    "07:56:31 small (1/10 of the asked sizes)",
+    "07:56:31 ━━ rename-chain run 1",
+    "07:56:48 ▶ s4b-rename-folder-8k run 1/3",
+    "07:57:02 ✓ s4b-rename-folder-8k run 1: 10 s",
+    "07:57:02 ━━ rename-chain run 2",
+    "07:57:20 ▶ s4b-rename-folder-8k run 2/3",
+    "07:57:30 ✓ s4b-rename-folder-8k run 2: 6 s",
+    "07:57:30 ━━ rename-chain run 3",
+    "07:57:39 ▶ s4b-rename-folder-8k run 3/3",
+    "07:57:54 ✓ s4b-rename-folder-8k run 3: 11 s"
+  ]
+}

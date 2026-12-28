@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Το αρχείο {name} μεταφορτώθηκε στο dosya.",
   "native.message.filesUploaded": "{count, plural, one {# αρχείο μεταφορτώθηκε στο dosya.} other {# αρχεία μεταφορτώθηκαν στο dosya.}}",
   "native.action.copyLink": "Αντιγραφή συνδέσμου",
-  "native.message.filesCount": "{count, plural, one {# αρχείο} other {# αρχεία}}"
+  "native.message.filesCount": "{count, plural, one {# αρχείο} other {# αρχεία}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {Το dosya ανέστειλε τον συγχρονισμό αυτού του φακέλου: # αρχείο διαγράφηκε στο cloud. Να διαγραφεί και από αυτόν τον υπολογιστή ή να διατηρηθεί το αντίγραφό σας;} other {Το dosya ανέστειλε τον συγχρονισμό αυτού του φακέλου: # αρχεία διαγράφηκαν στο cloud. Να διαγραφούν και από αυτόν τον υπολογιστή ή να διατηρηθούν τα αντίγραφά σας;}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Συνήθως αυτό σημαίνει ότι κάποιος διέγραψε έναν φάκελο σε άλλη συσκευή ή στον ιστό. Αν διατηρήσετε τα αντίγραφά σας, θα μεταφορτωθούν ξανά στο cloud. Αν τα διαγράψετε, θα μεταφερθούν στον κάδο απορριμμάτων αυτού του υπολογιστή.",
+  "sync.action.keepMyCopies": "Διατήρηση αντιγράφων",
+  "sync.action.deleteFromThisComputerToo": "Διαγραφή και από αυτόν τον υπολογιστή",
+  "sync.label.yourCopiesKept": "Τα αντίγραφα κρατήθηκαν",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Διαγράφηκε # αρχείο από αυτόν τον υπολογιστή} other {Διαγράφηκαν # αρχεία από αυτόν τον υπολογιστή}}"
 }

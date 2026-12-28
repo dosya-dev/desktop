@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "Fail {name} on üles laaditud teenusesse dosya.",
   "native.message.filesUploaded": "{count, plural, one {# fail on üles laaditud teenusesse dosya.} other {# faili on üles laaditud teenusesse dosya.}}",
   "native.action.copyLink": "Kopeeri link",
-  "native.message.filesCount": "{count, plural, one {# fail} other {# faili}}"
+  "native.message.filesCount": "{count, plural, one {# fail} other {# faili}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya peatas selle kausta sünkroonimise, sest pilvest kustutati # fail. Kas kustutada see ka sellest arvutist või säilitada sinu koopia?} other {dosya peatas selle kausta sünkroonimise, sest pilvest kustutati # faili. Kas kustutada need ka sellest arvutist või säilitada sinu koopiad?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Tavaliselt tähendab see, et keegi kustutas kausta teises seadmes või veebis. Kui säilitad oma koopiad, laaditakse need uuesti pilve üles. Kustutamisel liiguvad need selle arvuti prügikasti.",
+  "sync.action.keepMyCopies": "Säilita minu koopiad",
+  "sync.action.deleteFromThisComputerToo": "Kustuta ka sellest arvutist",
+  "sync.label.yourCopiesKept": "Sinu koopiad jäid alles",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Sellest arvutist kustutati # fail} other {Sellest arvutist kustutati # faili}}"
 }

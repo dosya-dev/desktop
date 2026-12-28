@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} dosya.dev'e yüklendi.",
   "native.message.filesUploaded": "{count, plural, other {dosya.dev'e # dosya yüklendi.}}",
   "native.action.copyLink": "Bağlantıyı kopyala",
-  "native.message.filesCount": "{count, plural, other {# dosya}}"
+  "native.message.filesCount": "{count, plural, other {# dosya}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, other {dosya.dev bu klasörün senkronizasyonunu duraklattı. # dosya bulutta silindi. Bu bilgisayardan da silinsin mi, yoksa kopyalarınız saklansın mı?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Bu durum genellikle başka bir cihazda veya tarayıcıda bir klasör silindiğinde görülür. Kopyalarınızı saklarsanız dosyalar yeniden buluta yüklenir. Silerseniz bu bilgisayarın çöp kutusuna taşınır.",
+  "sync.action.keepMyCopies": "Kopyalarımı sakla",
+  "sync.action.deleteFromThisComputerToo": "Bu bilgisayardan da sil",
+  "sync.label.yourCopiesKept": "Kopyalarınız saklandı",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, other {Bu bilgisayardan # dosya silindi}}"
 }

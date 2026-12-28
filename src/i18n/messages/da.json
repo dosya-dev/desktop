@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} ligger nu i dosya.",
   "native.message.filesUploaded": "{count, plural, one {# fil ligger nu i dosya.} other {# filer ligger nu i dosya.}}",
   "native.action.copyLink": "Kopiér link",
-  "native.message.filesCount": "{count, plural, one {# fil} other {# filer}}"
+  "native.message.filesCount": "{count, plural, one {# fil} other {# filer}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya satte denne mappe på pause: # fil blev slettet i skyen. Vil du også slette den fra denne computer eller beholde din kopi?} other {dosya satte denne mappe på pause: # filer blev slettet i skyen. Vil du også slette dem fra denne computer eller beholde dine kopier?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Det betyder som regel, at nogen har slettet en mappe på en anden enhed eller på nettet. Hvis du beholder dine kopier, uploades de til skyen igen. Hvis du sletter dem, flyttes de til papirkurven på denne computer.",
+  "sync.action.keepMyCopies": "Behold mine kopier",
+  "sync.action.deleteFromThisComputerToo": "Slet også fra denne computer",
+  "sync.label.yourCopiesKept": "Dine kopier er bevaret",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# fil slettet fra denne computer} other {# filer slettet fra denne computer}}"
 }

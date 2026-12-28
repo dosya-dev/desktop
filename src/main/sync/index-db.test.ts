@@ -423,7 +423,7 @@ test("findHashedFilesBySize returns only hashed rows of that size, capped, throu
     // Reopening an existing database re-runs the migration idempotently.
     db.close();
     db = SyncIndex.open(join(dir, "index.db"));
-    assert.equal(db.getMeta("schema_version"), "10");
+    assert.equal(db.getMeta("schema_version"), "11");
     assert.deepEqual(db.findFilesByContentHash("p", "h3", 501).map((r) => r.remoteId), ["d"]);
   } finally {
     db.close();
@@ -443,6 +443,77 @@ test("listFilesUnder / listFoldersUnder are prefix range scans that stop at the 
       db.upsertFolder("p", { remoteId: f, remoteName: f, remoteParentId: null, localPath: f, syncedAt: 1 });
     }
     assert.deepEqual(db.listFoldersUnder("p", "docs"), ["docs/sub"]);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Audit S5 (2026-12-28): the multipart session an unfinished upload try opened
+// is kept beside the file, so the next try sends only the parts the server
+// lacks. One note per path; a fresh session replaces it; old notes are pruned.
+test("upload_sessions: one note per path, replaced by a newer session, dropped when done, pruned when old", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-index-s5-"));
+  const db = SyncIndex.open(join(dir, "index.db"));
+  try {
+    assert.equal(db.getUploadSession("p1", "Dir/big.bin"), undefined);
+    db.putUploadSession("p1", "Dir/big.bin", { sessionId: "s1", size: 10, mtimeMs: 5.5 }, 1_000);
+    assert.deepEqual(db.getUploadSession("p1", "Dir/big.bin"), { sessionId: "s1", size: 10, mtimeMs: 5.5 });
+    assert.equal(db.getUploadSession("p2", "Dir/big.bin"), undefined, "another pair's note");
+    db.putUploadSession("p1", "Dir/big.bin", { sessionId: "s2", size: 11, mtimeMs: 6 }, 2_000);
+    assert.deepEqual(db.getUploadSession("p1", "Dir/big.bin"), { sessionId: "s2", size: 11, mtimeMs: 6 });
+    db.putUploadSession("p1", "old.bin", { sessionId: "s3", size: 1, mtimeMs: 1 }, 100);
+    assert.equal(db.pruneUploadSessions("p1", 1_500), 1);
+    assert.equal(db.getUploadSession("p1", "old.bin"), undefined);
+    assert.deepEqual(db.getUploadSession("p1", "Dir/big.bin"), { sessionId: "s2", size: 11, mtimeMs: 6 }, "a newer note stays");
+    db.dropUploadSession("p1", "Dir/big.bin");
+    assert.equal(db.getUploadSession("p1", "Dir/big.bin"), undefined);
+    db.putUploadSession("p1", "Dir/big.bin", { sessionId: "s4", size: 1, mtimeMs: 1 }, 3_000);
+    db.deletePair("p1");
+    assert.equal(db.getUploadSession("p1", "Dir/big.bin"), undefined, "deletePair clears the pair's notes");
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a redoable transaction commits without an fsync and leaves the connection at FULL", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-"));
+  const db = SyncIndex.open(join(dir, "idx.db"));
+  try {
+    assert.equal(db.synchronousLevel(), 2);
+    const seen: number[] = [];
+    db.redoableTransaction(() => {
+      db.upsertFile("p1", rec({ remoteId: "f_r", localPath: "Dir/r.txt" }));
+      seen.push(db.synchronousLevel());
+    });
+    assert.deepEqual(seen, [1]);
+    assert.equal(db.synchronousLevel(), 2);
+    assert.equal(db.getFileByPath("p1", "Dir/r.txt")?.remoteId, "f_r");
+    // Inside an outer (durable) transaction it joins it and keeps FULL.
+    db.transaction(() => db.redoableTransaction(() => { seen.push(db.synchronousLevel()); }));
+    assert.deepEqual(seen, [1, 2]);
+    // A throw inside leaves FULL behind and nothing written.
+    assert.throws(() => db.redoableTransaction(() => { db.upsertFile("p1", rec({ remoteId: "f_x", localPath: "Dir/x.txt" })); throw new Error("no"); }), /no/);
+    assert.equal(db.synchronousLevel(), 2);
+    assert.equal(db.getFileByPath("p1", "Dir/x.txt"), undefined);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file record's change time round-trips, and is absent when it was never read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dosya-idx-"));
+  const db = SyncIndex.open(join(dir, "idx.db"));
+  try {
+    db.upsertFile("p1", rec({ remoteId: "f_c", localPath: "Dir/c.txt", localCtimeMs: 1234567.25 }));
+    db.upsertFile("p1", rec({ remoteId: "f_n", localPath: "Dir/n.txt" }));
+    assert.equal(db.getFileById("p1", "f_c")?.localCtimeMs, 1234567.25);
+    assert.equal("localCtimeMs" in db.getFileById("p1", "f_n")!, false);
+    // Rewritten without one (an older code path): unknown again, not stale.
+    db.upsertFile("p1", rec({ remoteId: "f_c", localPath: "Dir/c.txt" }));
+    assert.equal(db.getFileById("p1", "f_c")?.localCtimeMs, undefined);
   } finally {
     db.close();
     await rm(dir, { recursive: true, force: true });

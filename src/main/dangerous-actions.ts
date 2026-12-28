@@ -39,7 +39,7 @@ export type DangerousAction =
    * could answer for them. `localPath` and `count` come from the engine's own
    * status, never from the renderer.
    */
-  | { kind: "confirm-pending-deletion"; localPath: string; count: number }
+  | { kind: "confirm-pending-deletion"; localPath: string; count: number; direction: "local" | "remote" }
   /**
    * sync:set-allow-sensitive turning ON (bounty report 2026-12-13): the pair
    * starts writing files from the server that can run code or change
@@ -103,6 +103,15 @@ export function promptFor(action: DangerousAction, t: Translate): ConfirmPrompt 
       // The Sync page's own banner strings: the count and the question, then
       // the folder on a line of its own (data, not a sentence to translate),
       // then what each answer does. Cancel decides nothing - the hold stays.
+      // A deletion that arrived from the server asks the other way round
+      // (audit S3b): delete from this computer too?
+      if (action.direction === "remote") {
+        return {
+          message: t("sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud", { count: action.count }),
+          detail: `${action.localPath}\n\n${t("sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother")}`,
+          buttons: [cancel, t("sync.action.deleteFromThisComputerToo")],
+        };
+      }
       return {
         message: t("sync.description.dosyaPausedThisFolderFileDisappearedLocallyDeleteIt", { count: action.count }),
         detail: `${action.localPath}\n\n${t("sync.description.thisUsuallyMeansADriveWasUnpluggedOrA")}`,

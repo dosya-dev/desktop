@@ -22,8 +22,16 @@ import {
   exceedsDeletionThreshold, isUnderWithheld, localDeletionLedger, withheldFolders, withheldPaths,
   type SuppressionReason,
 } from "./deletion-guard";
+
+/**
+ * Told when a plan's deletions are withheld: how many, why, and (from the
+ * threshold valve) which actions were taken out, so the engine can ask the
+ * user about the cloud-side ones instead of only saying that it held them.
+ */
+export type OnDeletionsSuppressed = (count: number, reason: SuppressionReason, removed?: SyncAction[]) => void;
 import {
   plan,
+  remoteContentChanged,
   type BaseView as PlannerBaseView,
   type LocalFile,
   type LocalView as PlannerLocalView,
@@ -200,6 +208,7 @@ async function scanLocal(
           relPath: batch[j].relPath,
           sizeBytes: s.size,
           mtimeMs: s.mtimeMs,
+          ctimeMs: s.ctimeMs,
         });
       }
       if (++yieldCounter % YIELD_INTERVAL === 0) {
@@ -245,7 +254,7 @@ export async function reconcile(
   onUnknownParent?: (files: RemoteFileInfo[]) => void,
   /** Deletions withheld this cycle by the safety valve. Reported so the user
    *  can be told; this used to be a console.warn and nothing else. */
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
   /** Records proven absent on both sides by a complete scan. The engine
    *  removes these through its durable index before paths can be reused. */
   onStaleRecords?: (remoteIds: string[]) => void,
@@ -255,14 +264,16 @@ export async function reconcile(
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void,
   /** Whether the walk read everything (two-way remembers it between walks). */
   onScanned?: (scan: { incomplete: boolean }) => void,
+  renameCandidates?: RenameCandidates,
 ): Promise<SyncAction[]> {
   const scan = await scanLocal(pair.localPath, pair.excludedPatterns, onScanProgress);
   onScanned?.({ incomplete: scan.incomplete });
   const remote = toListing(remoteInput, pair.remoteFolderId);
   const side = buildRemoteSide(pair, remote, base);
+  const confirmedMissing = renameCandidates ? await renameCandidates(scan.files) : undefined;
   return planFromScan(pair, remote, side, base, scan, null, {
     onSkippedTooLarge, onUnknownParent, onDeletionsSuppressed, onStaleRecords, onCaseCollisions,
-  });
+  }, undefined, confirmedMissing);
 }
 
 /** What a local walk (whole tree, or the paths an incremental plan probes) found. */
@@ -318,7 +329,7 @@ interface WindowAcc {
 interface PlanCallbacks {
   onSkippedTooLarge?: (relPaths: string[]) => void;
   onUnknownParent?: (files: RemoteFileInfo[]) => void;
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void;
+  onDeletionsSuppressed?: OnDeletionsSuppressed;
   onStaleRecords?: (remoteIds: string[]) => void;
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void;
 }
@@ -337,7 +348,7 @@ function dropWithheld(
   base: PlannerBaseView,
   remote: RemoteListing,
   actions: SyncAction[],
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
 ): SyncAction[] {
   const ids = remote.withheldIds?.() ?? withheldFolders(pair.workspaceId, pair.remoteFolderId);
   const w = withheldPaths(ids, pair.remoteFolderId, base.folders(), pathKey);
@@ -389,6 +400,8 @@ function planFromScan(
    * valve runs (the caller runs it once over every window's deletions).
    */
   acc?: WindowAcc,
+  /** Base rows proven gone from disk (rename pairing, see RenameCandidates). */
+  confirmedMissing?: Set<string>,
 ): SyncAction[] {
   const { onSkippedTooLarge, onUnknownParent, onDeletionsSuppressed, onStaleRecords, onCaseCollisions } = cb;
   const actions: SyncAction[] = [];
@@ -517,8 +530,12 @@ function planFromScan(
     base: planBase,
     // Same default as every other reader (config.ts backfills old pairs).
     conflictStrategy: pair.conflictStrategy || "keep-both",
+    clockSkewS: planBase.clockSkewS?.() ?? 0,
     localScanIncomplete,
     keyOf: pathKey,
+    confirmedMissing,
+    // The whole listing, for a rename whose old row is outside this window.
+    remoteById: (id) => side.lookup.fileById(id),
   });
   // A tracked file the walk saw but left out (over the size limit, now a
   // symlink or other special file, or under one) is not deleted here: it
@@ -567,9 +584,17 @@ function planFromScan(
       case "create-local-folder":
         break;
 
-      // Only the push path (no remote snapshot) defers content checks.
-      case "check-content":
+      // Two-way (audit F21): same size, new date. An upload-update that
+      // hashes first and goes up only when the bytes differ. (The push path
+      // has an executor of its own for this op and never reaches here.)
+      case "check-content": {
+        const stat = localStatFor(op.relPath);
+        if (!stat) break;
+        const record = base.fileById(op.baseRemoteId);
+        if (!record) break;
+        actions.push({ type: "upload-update", localPath: abs(op.relPath), existingRecord: record, stat, checkContent: true });
         break;
+      }
 
       case "download-new": {
         const info = remote.getFile(op.remoteId);
@@ -687,7 +712,8 @@ function planFromScan(
       }
 
       case "move-remote": {
-        // Only the three-way planner's case-only rename reaches here.
+        // A case-only rename (planner case 5), or a file the rename pairing
+        // found at a new path (audit F2/F20).
         const record = base.fileById(op.remoteId);
         if (!record) break;
         actions.push({ type: "move-remote", oldLocalPath: abs(op.fromRelPath), newLocalPath: abs(op.toRelPath), record });
@@ -719,7 +745,7 @@ function guardPlannedDeletions(
   base: PlannerBaseView,
   actions: SyncAction[],
   localScanIncomplete: boolean,
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
 ): SyncAction[] {
   // ── Deletion safety valve ──────────────────────────────────────────
   // Deleting user data (local files or cloud files) is the one irreversible
@@ -743,7 +769,8 @@ function guardPlannedDeletions(
         ? "local scan was incomplete (a directory could not be read)"
         : `${deleteCount}/${storedCount} deletions exceeds the safety threshold`;
       console.warn(`[sync] Suppressing ${deleteCount} deletion(s) this cycle - ${reason}. Will retry when healthy.`);
-      onDeletionsSuppressed?.(deleteCount, localScanIncomplete ? "scan-incomplete" : "over-threshold");
+      const removed = actions.filter((a) => a.type === "delete-local" || a.type === "delete-remote");
+      onDeletionsSuppressed?.(deleteCount, localScanIncomplete ? "scan-incomplete" : "over-threshold", removed);
       return actions.filter((a) => a.type !== "delete-local" && a.type !== "delete-remote");
     }
   }
@@ -759,6 +786,14 @@ function guardPlannedDeletions(
  * lookup goes by pathKey and the disk is asked for the real spelling.
  */
 export interface IncrementalScope {
+  /**
+   * Two-way rename detection (audit F2/F20): given the scan's files, attach a
+   * content hash to the untracked ones that may be a tracked file at a new
+   * path, and return the base rows proven gone from disk, by remote id (the
+   * planner's confirmedMissing). Absent: no pairing, a move is a delete and
+   * an upload, as before.
+   */
+  renameCandidates?: RenameCandidates;
   /** Paths the watcher reported (files, or folders without a subtree walk). */
   paths: Iterable<string>;
   /** Folders whose whole subtree is in scope (addDir / unlinkDir). */
@@ -1015,7 +1050,7 @@ function lowerBoundKey(sorted: readonly { key: string }[], key: string): number 
 }
 
 type Probe =
-  | { kind: "file"; relPath: string; sizeBytes: number; mtimeMs: number }
+  | { kind: "file"; relPath: string; sizeBytes: number; mtimeMs: number; ctimeMs?: number }
   | { kind: "dir"; relPath: string; abs: string; depth: number }
   | { kind: "too-large"; relPath: string }
   /** On disk, but not a regular file or folder (a symlink, socket, device). */
@@ -1089,7 +1124,7 @@ class LocalProbe {
       if (!s) return { kind: "unreadable" };
       if (!s.isFile()) return { kind: "not-regular", relPath: display };
       if (s.size > MAX_SYNCABLE_BYTES) return { kind: "too-large", relPath: display };
-      return { kind: "file", relPath: display, sizeBytes: s.size, mtimeMs: s.mtimeMs };
+      return { kind: "file", relPath: display, sizeBytes: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs };
     }
     return { kind: "absent" };
   }
@@ -1131,16 +1166,17 @@ export async function reconcileIncremental(
   scope: IncrementalScope,
   onSkippedTooLarge?: (relPaths: string[]) => void,
   onUnknownParent?: (files: RemoteFileInfo[]) => void,
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
   onStaleRecords?: (remoteIds: string[]) => void,
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void,
 ): Promise<SyncAction[]> {
   const remote = toListing(remoteInput, pair.remoteFolderId);
   const side = buildRemoteSide(pair, remote, base);
   const { scan, restriction } = await scopeScan(pair, remote, side, base, scope);
+  const confirmedMissing = scope.renameCandidates ? await scope.renameCandidates(scan.files) : undefined;
   return planFromScan(pair, remote, side, base, scan, restriction, {
     onSkippedTooLarge, onUnknownParent, onDeletionsSuppressed, onStaleRecords, onCaseCollisions,
-  });
+  }, undefined, confirmedMissing);
 }
 
 /**
@@ -1265,7 +1301,7 @@ async function scopeScan(
     const found = await probe.probe(relPath);
     switch (found.kind) {
       case "file":
-        scan.files.set(key, { relPath: found.relPath, sizeBytes: found.sizeBytes, mtimeMs: found.mtimeMs });
+        scan.files.set(key, { relPath: found.relPath, sizeBytes: found.sizeBytes, mtimeMs: found.mtimeMs, ctimeMs: found.ctimeMs });
         break;
       case "dir":
         addFolder(found.relPath);
@@ -1359,7 +1395,7 @@ export async function reconcileRemoteOnly(
   /** Durable base tree; see reconcile(). */
   base: PlannerBaseView,
   onUnknownParent?: (files: RemoteFileInfo[]) => void,
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
   /** See reconcile(): case-colliding remote files are left out and reported. */
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void,
 ): Promise<SyncAction[]> {
@@ -1426,11 +1462,7 @@ export async function reconcileRemoteOnly(
         newLocalPath: join(pair.localPath, relPath),
         remoteFile, record: stored,
       });
-    } else if (
-      remoteFile.updated_at !== stored.remoteUpdatedAt ||
-      remoteFile.size_bytes !== stored.remoteSizeBytes ||
-      remoteFile.current_version !== stored.remoteVersion
-    ) {
+    } else if (remoteContentChanged({ version: remoteFile.current_version, sizeBytes: remoteFile.size_bytes, updatedAt: remoteFile.updated_at }, stored)) {
       // Remote file changed → download update. No `expectedLocal`: this
       // path never scanned the local file, so it assumed the record still
       // describes it, and the record is the executor's baseline. Statting
@@ -1519,7 +1551,7 @@ export async function reconcileRemoteOnly(
         continue;
       }
 
-      const localStat: LocalFileStat = { sizeBytes: s.size, mtimeMs: s.mtimeMs, isDirectory: false };
+      const localStat: LocalFileStat = { sizeBytes: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, isDirectory: false };
       if (isLocallyChanged(stored, localStat)) {
         const conflict: SyncConflict = {
           id: genId(),
@@ -1555,7 +1587,9 @@ export async function reconcileRemoteOnly(
     // Cumulative (F21): this pair's recent local deletions count too.
     if (exceedsDeletionThreshold(deleteCandidates.length, storedCount, localDeletionLedger.recent(pair.id))) {
       console.warn(`[sync] Suppressing ${deleteCount} local deletion(s) and ${guardConflictIds.size} withheld-file conflict(s) - ${deleteCandidates.length}/${storedCount} tracked files are missing from the snapshot, which exceeds the safety threshold (snapshot likely incomplete).`);
-      onDeletionsSuppressed?.(deleteCandidates.length, "over-threshold");
+      // The removed deletions ride along so the engine can ask about them
+      // (audit S3b), as the full walk's valve has always done.
+      onDeletionsSuppressed?.(deleteCandidates.length, "over-threshold", actions.filter((a) => a.type === "delete-local"));
       return actions.filter(
         (a) => a.type !== "delete-local" && !(a.type === "conflict" && guardConflictIds.has(a.conflict.id)),
       );
@@ -1568,7 +1602,12 @@ export async function reconcileRemoteOnly(
 // ── Windowed full plan (two-way) ────────────────────────────────────
 
 /** Base access a windowed full plan needs beyond the planner's view. */
+/** See IncrementalScope.renameCandidates. */
+export type RenameCandidates = (files: Map<string, LocalFile>) => Promise<Set<string>>;
+
 export interface WindowedIo {
+  /** See IncrementalScope.renameCandidates; one memo for the whole walk. */
+  renameCandidates?: RenameCandidates;
   baseAtKey(key: string): SyncFileRecord[];
   baseUnder(dirRelPath: string): SyncFileRecord[];
   baseFoldersUnder(dirRelPath: string): string[];
@@ -1848,7 +1887,7 @@ export async function reconcileWindowed(
   onScanProgress?: ScanProgress,
   onSkippedTooLarge?: (relPaths: string[]) => void,
   onUnknownParent?: (files: RemoteFileInfo[]) => void,
-  onDeletionsSuppressed?: (count: number, reason: SuppressionReason) => void,
+  onDeletionsSuppressed?: OnDeletionsSuppressed,
   onStaleRecords?: (remoteIds: string[]) => void,
   onCaseCollisions?: (groups: { remoteId: string; relPath: string }[][]) => void,
   onScanned?: (scan: { incomplete: boolean }) => void,
@@ -1856,7 +1895,7 @@ export async function reconcileWindowed(
   const remote = toListing(remoteInput, pair.remoteFolderId);
   if (countBase(base) + remote.fileCount() <= budget) {
     return reconcile(pair, remote, base, onScanProgress, onSkippedTooLarge, onUnknownParent,
-      onDeletionsSuppressed, onStaleRecords, onCaseCollisions, onScanned);
+      onDeletionsSuppressed, onStaleRecords, onCaseCollisions, onScanned, io.renameCandidates);
   }
   // The walk must start where reconcile's does: an unreadable or missing
   // root is an incomplete scan, never an empty tree.
@@ -1888,7 +1927,8 @@ export async function reconcileWindowed(
     scannedFiles += scan.files.size;
     scannedFolders += scan.dirs.size;
     onScanProgress?.(scannedFiles, scannedFolders);
-    for (const a of planFromScan(pair, remote, side, base, scan, restriction, {}, acc)) {
+    const confirmedMissing = io.renameCandidates ? await io.renameCandidates(scan.files) : undefined;
+    for (const a of planFromScan(pair, remote, side, base, scan, restriction, {}, acc, confirmedMissing)) {
       const isFolder = a.type === "create-local-folder" || a.type === "create-remote-folder";
       const owner = isFolder ? undefined : ownerOf(pathKey(toRelPath(pair.localPath, actionAnchor(a))));
       if (owner === undefined) {
@@ -1905,6 +1945,17 @@ export async function reconcileWindowed(
   // Folder actions first, as before; appended in place, no third array.
   for (const a of fileActions) actions.push(a);
   fileActions.length = 0;
+  // A row whose file moved into another window was planned twice: as the
+  // move (from the window that holds the new path) and, from the window that
+  // holds its old path and found nothing there, as a deletion. The move is
+  // the whole plan for that id.
+  const moved = new Set<string>();
+  for (const a of actions) if (a.type === "move-remote") moved.add(a.record.remoteId);
+  if (moved.size > 0) {
+    let w = 0;
+    for (const a of actions) if (!(a.type === "delete-remote" && moved.has(a.remoteId))) actions[w++] = a;
+    actions.length = w;
+  }
   onScanned?.({ incomplete: acc.incomplete });
   if (acc.skipped.length > 0) onSkippedTooLarge?.([...new Set(acc.skipped)]);
   if (side.unresolved.length > 0) onUnknownParent?.(side.unresolved);

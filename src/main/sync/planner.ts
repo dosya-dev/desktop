@@ -39,6 +39,8 @@ export interface LocalFile {
   relPath: string;
   sizeBytes: number;
   mtimeMs: number;
+  /** Change time, when the scan carried one (see SyncFileRecord.localCtimeMs). */
+  ctimeMs?: number;
   /**
    * Whole-file content hash, supplied ONLY for rename candidates - local
    * files with no base record whose size matches a base row that has gone
@@ -111,6 +113,8 @@ function isRemoteView(v: RemoteView | RemoteLookup): v is RemoteView {
 
 /** Read-only window over the index (or a plain Map in tests). */
 export interface BaseView {
+  /** Seconds the server's clock is ahead of this computer's, when known (see PlanInputs.clockSkewS). */
+  clockSkewS?: () => number;
   fileByPath(key: string): SyncFileRecord | undefined;
   fileById(remoteId: string): SyncFileRecord | undefined;
   files(): Iterable<SyncFileRecord>;
@@ -128,6 +132,13 @@ export interface BaseView {
 
 export interface PlanInputs {
   local: LocalView;
+  /**
+   * Seconds the server's clock is ahead of this computer's (RemotePoller
+   * clockSkewS). Last-write-wins compares the server's updated_at with the
+   * local mtime moved into server time; without this a computer whose clock
+   * was behind lost every conflict, however new its edit (audit S2).
+   */
+  clockSkewS?: number;
   /**
    * Null in push modes, which deliberately run without a snapshot fetch: the
    * planner then compares local against base only, which can only produce
@@ -159,6 +170,14 @@ export interface PlanInputs {
    * window" says nothing about whether a path still exists.
    */
   confirmedMissing?: ReadonlySet<string>;
+  /**
+   * Two-way plans: the whole listing's file by id, for rename pairing when
+   * `remote` is one window's restricted view. The base row a new local file
+   * pairs with is most often outside the window, and its server copy must be
+   * seen to be there, at its path and unchanged, before it is moved rather
+   * than deleted. Without it the pairing asks `remote`.
+   */
+  remoteById?: (remoteId: string) => RemoteFile | undefined;
 }
 
 // ── Operations ──────────────────────────────────────────────────────
@@ -207,6 +226,16 @@ function isLocallyChanged(base: SyncFileRecord, local: LocalFile): boolean {
 }
 
 /**
+ * Size and date as recorded, but the file's change time moved: an edit that
+ * put the old date back, or only a permission, tag or attribute change. The
+ * bytes tell which (check-content), at the cost of one read. Only when both
+ * sides know a ctime (audit F6).
+ */
+function ctimeMoved(base: SyncFileRecord, local: LocalFile): boolean {
+  return base.localCtimeMs != null && local.ctimeMs != null && local.ctimeMs !== base.localCtimeMs;
+}
+
+/**
  * True for a base row that was adopted from a remote snapshot and has never
  * been confirmed on disk. `localMtimeMs === 0` is the sentinel the adoption
  * writes, unless `onDisk` says a real stat read 0 (a file dated 1970). Such
@@ -218,12 +247,33 @@ function isAdoptedNeverSeen(base: SyncFileRecord): boolean {
   return base.localMtimeMs === 0 && base.onDisk !== true;
 }
 
+/**
+ * Whether the server's copy differs from the one this row last synced: the
+ * single definition, shared by the two-way planner, the reconcile path and
+ * the pull plan.
+ *
+ * The server bumps `current_version` on every write that changes bytes
+ * (every UPDATE in apps/api that sets r2_key also sets current_version), and
+ * on nothing else. `updated_at` also moves on writes that change no byte: the
+ * sync flag this very device sets after each upload (repo-d1/files.ts
+ * setSyncFlag), a rename, a move, a restore from the trash. Compared on
+ * updated_at, a device fetched its own uploads straight back (audit S1: a
+ * 2 GB upload echoed as a 2 GB download, 100,000 files fetched again after
+ * being sent, and files recreated at their old paths when the echo landed
+ * during a folder rename). So: the size first, then the version, and
+ * updated_at only when either side has no version to compare.
+ */
+export function remoteContentChanged(
+  remote: { version?: number | null; sizeBytes: number; updatedAt: number },
+  base: { remoteVersion: number; remoteSizeBytes: number; remoteUpdatedAt: number },
+): boolean {
+  if (remote.sizeBytes !== base.remoteSizeBytes) return true;
+  if (remote.version != null && remote.version > 0 && base.remoteVersion > 0) return remote.version !== base.remoteVersion;
+  return remote.updatedAt !== base.remoteUpdatedAt;
+}
+
 function isRemotelyChanged(base: SyncFileRecord, remote: RemoteFile): boolean {
-  return (
-    remote.updatedAt !== base.remoteUpdatedAt ||
-    remote.sizeBytes !== base.remoteSizeBytes ||
-    remote.version !== base.remoteVersion
-  );
+  return remoteContentChanged(remote, base);
 }
 
 function parentOf(relPath: string): string {
@@ -316,11 +366,12 @@ function planPushOnly(inputs: PlanInputs): PlanOp[] {
       ops.push({ kind: "upload-update", relPath: file.relPath, sizeBytes: file.sizeBytes, baseRemoteId: stored.remoteId });
       continue;
     }
-    if (isAdoptedNeverSeen(stored) || isLocallyChanged(stored, file)) {
+    if (isAdoptedNeverSeen(stored) || isLocallyChanged(stored, file) || ctimeMoved(stored, file)) {
       // Same size, different mtime - could be a real edit or just a touched
-      // timestamp. Or the row came from the server's list, and nobody has
-      // compared this file with it yet. Only the content can tell, and that
-      // is I/O.
+      // timestamp. Or the same date too but another change time (an edit that
+      // put the date back, or a changed attribute). Or the row came from the
+      // server's list, and nobody has compared this file with it yet. Only
+      // the content can tell, and that is I/O.
       ops.push({ kind: "check-content", relPath: file.relPath, sizeBytes: file.sizeBytes, baseRemoteId: stored.remoteId });
     }
   }
@@ -384,6 +435,38 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
   // holding every id of both trees in memory at once.
   const handledKeys = new Set<string>();
 
+  // ── Renames: the same bytes at a new local path (audit F2/F20/F23) ──
+  // A local file with no row and no server file at its key, carrying a hash
+  // that matches a row whose own path is gone from disk, is a tracked file
+  // that moved. The server copy is moved too, instead of being deleted and
+  // the bytes sent again. Only when the server copy is still where the row
+  // says and unchanged: a copy that moved on, or was moved there as well,
+  // goes through the ordinary cases. Same pairing rule as planPushOnly:
+  // deterministic within a group of identical (size, hash), and a "wrong"
+  // pairing costs transfer, never data.
+  const movedFrom = new Set<string>();
+  const remoteOf = inputs.remoteById ?? ((id: string): RemoteFile | undefined => remote.fileById(id));
+  for (const [key, file] of local.files) {
+    if (!file.contentHash || base.fileByPath(key) || remote.fileByPath(key)) continue;
+    const candidates: SyncFileRecord[] = [];
+    const pool = base.filesByContent ? base.filesByContent(file.contentHash, file.sizeBytes) : base.files();
+    for (const stored of pool) {
+      if (stored.contentHash !== file.contentHash || stored.localSizeBytes !== file.sizeBytes) continue;
+      if (movedFrom.has(stored.remoteId) || isAdoptedNeverSeen(stored)) continue;
+      if (local.files.has(baseKey(stored))) continue; // its old path still exists - a copy, not a move
+      if (inputs.confirmedMissing && !inputs.confirmedMissing.has(stored.remoteId)) continue; // not proven gone
+      const there = remoteOf(stored.remoteId);
+      if (!there || viewKey(there.relPath) !== baseKey(stored) || isRemotelyChanged(stored, there)) continue;
+      candidates.push(stored);
+    }
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => (a.localPath < b.localPath ? -1 : a.localPath > b.localPath ? 1 : 0));
+    const match = candidates[0];
+    movedFrom.add(match.remoteId);
+    handledKeys.add(key);
+    ops.push({ kind: "move-remote", fromRelPath: match.localPath, toRelPath: file.relPath, remoteId: match.remoteId });
+  }
+
   function* allIds(): Iterable<[string, RemoteFile | undefined]> {
     for (const f of remote.files()) yield [f.remoteId, f];
     for (const stored of base.files()) {
@@ -394,6 +477,10 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
 
   for (const [remoteId, remoteFile] of allIds()) {
     const stored = base.fileById(remoteId);
+    if (movedFrom.has(remoteId)) {
+      if (stored) handledKeys.add(baseKey(stored)); // the move above is this id's whole plan
+      continue;
+    }
     const key = remoteFile ? viewKey(remoteFile.relPath) : stored ? baseKey(stored) : undefined;
     if (!key) continue;
     const localFile = local.files.get(key) ?? (stored ? local.files.get(baseKey(stored)) : undefined);
@@ -498,6 +585,13 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
       const remoteChanged = isRemotelyChanged(stored, remoteFile);
       const localChanged = isLocallyChanged(stored, localFile);
       if (!remoteChanged && !localChanged) {
+        // Size and date as recorded, but the change time moved: an edit that
+        // put the date back is caught by the bytes (audit F6). A row without
+        // a hash is left as unchanged, as before.
+        if (ctimeMoved(stored, localFile) && stored.contentHash) {
+          ops.push({ kind: "check-content", relPath: localFile.relPath, sizeBytes: localFile.sizeBytes, baseRemoteId: stored.remoteId });
+          continue;
+        }
         // Same key, same bytes, different spelling: a case-only rename made
         // on this (case-folding) disk. Mirror it on the server, which keeps
         // names as typed. Only when the server still has the old spelling;
@@ -511,10 +605,19 @@ function planThreeWay(inputs: PlanInputs): PlanOp[] {
       if (remoteChanged && !localChanged) {
         ops.push({ kind: "download-update", relPath: remoteFile.relPath, remoteId, sizeBytes: remoteFile.sizeBytes });
       } else if (!remoteChanged && localChanged) {
-        ops.push({ kind: "upload-update", relPath: localFile.relPath, sizeBytes: localFile.sizeBytes, baseRemoteId: stored.remoteId });
+        // A new date with the same size is often no edit at all: a photo
+        // manager touching the parent, `cp -p`, an archive extraction, a
+        // restore. When the base row knows the bytes, the executor hashes
+        // first and uploads only when they differ (audit F21; the push
+        // planner has done this all along, above). A size change is an edit.
+        if (localFile.sizeBytes === stored.localSizeBytes && stored.contentHash) {
+          ops.push({ kind: "check-content", relPath: localFile.relPath, sizeBytes: localFile.sizeBytes, baseRemoteId: stored.remoteId });
+        } else {
+          ops.push({ kind: "upload-update", relPath: localFile.relPath, sizeBytes: localFile.sizeBytes, baseRemoteId: stored.remoteId });
+        }
       } else if (conflictStrategy === "last-write-wins") {
-        // updatedAt is seconds, mtimeMs is milliseconds.
-        if (remoteFile.updatedAt > localFile.mtimeMs / 1000) {
+        // updatedAt is seconds, mtimeMs is milliseconds; both in server time.
+        if (remoteFile.updatedAt > localFile.mtimeMs / 1000 + (inputs.clockSkewS ?? 0)) {
           ops.push({ kind: "download-update", relPath: remoteFile.relPath, remoteId, sizeBytes: remoteFile.sizeBytes });
         } else {
           ops.push({ kind: "upload-update", relPath: localFile.relPath, sizeBytes: localFile.sizeBytes, baseRemoteId: stored.remoteId });

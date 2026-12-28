@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} este în dosya.",
   "native.message.filesUploaded": "{count, plural, one {# fișier este în dosya.} few {# fișiere sunt în dosya.} other {# de fișiere sunt în dosya.}}",
   "native.action.copyLink": "Copiați linkul",
-  "native.message.filesCount": "{count, plural, one {# fișier} few {# fișiere} other {# de fișiere}}"
+  "native.message.filesCount": "{count, plural, one {# fișier} few {# fișiere} other {# de fișiere}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya a întrerupt sincronizarea acestui dosar: # fișier a fost șters din cloud. Îl ștergeți și de pe acest computer sau păstrați copia dumneavoastră?} few {dosya a întrerupt sincronizarea acestui dosar: # fișiere au fost șterse din cloud. Le ștergeți și de pe acest computer sau păstrați copiile dumneavoastră?} other {dosya a întrerupt sincronizarea acestui dosar: # de fișiere au fost șterse din cloud. Le ștergeți și de pe acest computer sau păstrați copiile dumneavoastră?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "De obicei, aceasta se întâmplă când cineva șterge un dosar de pe alt dispozitiv sau de pe web. Dacă păstrați copiile, acestea vor fi încărcate din nou în cloud. Dacă le ștergeți, vor fi mutate în coșul de gunoi al acestui computer.",
+  "sync.action.keepMyCopies": "Păstrați copiile mele",
+  "sync.action.deleteFromThisComputerToo": "Ștergeți și de pe acest computer",
+  "sync.label.yourCopiesKept": "Copiile au fost păstrate",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {A fost șters # fișier de pe acest computer} few {Au fost șterse # fișiere de pe acest computer} other {Au fost șterse # de fișiere de pe acest computer}}"
 }

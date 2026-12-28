@@ -1,6 +1,10 @@
 import { constants, createReadStream, readFileSync } from "fs";
 import { createHash, randomUUID } from "crypto";
-import { lstat, open, stat, readFile, rename as fsRename, unlink as fsUnlink } from "fs/promises";
+import { lstat, open, stat, readFile, rename as fsRename, unlink as fsUnlink, link as fsLink } from "fs/promises";
+import { LocalChangedDuringDownloadError } from "./download-guard";
+
+/** How a finished download takes its place: over the file the plan expected ("replace") or at a path that must still be empty ("create"). */
+export type DownloadLanding = "replace" | "create";
 import { basename, extname } from "path";
 import { Transform, type Readable } from "stream";
 import { longPath } from "./paths";
@@ -22,6 +26,7 @@ import {
   sourceMtimeHeaders,
   sourceMtimeSeconds,
   versionConflictFrom,
+  versionTargetGoneFrom,
   type UploadInitInput,
 } from "./upload-metadata";
 import { IDEMPOTENCY_HEADER, ONE_SHOT_MARKER_HEADER, ONE_SHOT_MAX_BYTES, sendOneShot, type OneShotAnswer } from "./one-shot-upload";
@@ -265,6 +270,13 @@ function maintenanceFrom(body: any): MaintenanceError | null {
  * indistinguishable from a transient failure. Every call that raised a plain
  * Error before raises this instead, so `err.message` readers are unaffected.
  */
+/**
+ * A multipart upload a try of a file opened and did not finish (audit S5). The
+ * engine keeps it beside the file, and the next try of the SAME bytes (size
+ * and mtime equal) asks the server which parts it holds and sends the rest.
+ */
+export interface MultipartSessionNote { sessionId: string; size: number; mtimeMs: number }
+
 export class RemoteRefusedError extends Error {
   readonly status: number;
 
@@ -302,6 +314,15 @@ export class UploadNotCleanError extends Error {
  * both undefined, so the engine guessed them, and a guessed updated_at reads
  * as a server-side change on the next two-way cycle.
  */
+/** The server's clock from a response's Date header, whole seconds; undefined when absent or unreadable. */
+export function serverTimeOf(headers: Record<string, string | string[] | undefined>): number | undefined {
+  const raw = headers.date ?? headers.Date;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : undefined;
+}
+
 function serverFileVersion(file: any): { version?: number; updatedAt?: number } {
   const version = Number(file?.version ?? file?.current_version);
   const updatedAt = Number(file?.updated_at ?? file?.created_at);
@@ -740,6 +761,7 @@ export class RemoteClient {
     /** Awaited right before the finished temp file replaces `localPath`.
      *  Throw to abort: the temp file is removed and nothing is replaced. */
     beforeReplace?: () => Promise<void>,
+    landing: DownloadLanding = "replace",
   ): Promise<number> {
     localPath = longPath(localPath);
     const tmpPath = await downloadTempPath(localPath);
@@ -759,6 +781,7 @@ export class RemoteClient {
           onProgress,
           assertPathSafe,
           beforeReplace,
+          landing,
         );
         return total;
       } catch (err: any) {
@@ -852,6 +875,28 @@ export class RemoteClient {
    * Memory: bytes flow response → disk via pipe (~64KB buffer); the file is
    * never held in memory regardless of size.
    */
+  /**
+   * Puts a finished download at a path that must still be empty. link() is
+   * the one call that fails (EEXIST) instead of replacing a file that appeared
+   * in the meantime; a rename would silently win. Returns false on EEXIST. A
+   * file system without hard links (FAT, exFAT, some network shares) answers
+   * EPERM, ENOTSUP or EXDEV: those fall back to the rename and keep the
+   * guard-to-rename window they always had.
+   */
+  private async linkNewFile(tmpPath: string, localPath: string): Promise<boolean> {
+    try {
+      await fsLink(tmpPath, localPath);
+    } catch (err: any) {
+      const code = err?.code;
+      if (code === "EEXIST") return false;
+      if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV" && code !== "EMLINK" && code !== "ENOSYS") throw err;
+      await fsRename(tmpPath, localPath);
+      return true;
+    }
+    await fsUnlink(tmpPath).catch(() => {});
+    return true;
+  }
+
   private downloadToFile(
     startUrl: string,
     localPath: string,
@@ -862,6 +907,7 @@ export class RemoteClient {
     onProgress?: (bytes: number) => void,
     assertPathSafe?: () => Promise<void>,
     beforeReplace?: () => Promise<void>,
+    landing: DownloadLanding = "replace",
   ): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       const begin = async () => {
@@ -1089,7 +1135,22 @@ export class RemoteClient {
                   // A refusal leaves the temp file where it is: unlinking it
                   // by path would go through the same link.
                   await assertSafe();
-                  await fsRename(tmpPath, localPath);
+                  if (landing === "create") {
+                    // A path that must still be empty: link() refuses atomically
+                    // when a file appeared there since the guard looked (fuzz
+                    // seed 1, 2026-12-28: a file the user created in that gap
+                    // was renamed over and its bytes were nowhere). The guard
+                    // above still catches the common case with the better
+                    // message; this closes the gap between the two calls.
+                    if (!(await this.linkNewFile(tmpPath, localPath))) {
+                      await unlinkSidecar(tmpPath);
+                      await unlinkSidecar(metaPath);
+                      reject(new LocalChangedDuringDownloadError(basename(localPath)));
+                      return;
+                    }
+                  } else {
+                    await fsRename(tmpPath, localPath);
+                  }
                   // The parent directory is fsynced by the sync engine once
                   // per directory per batch (dir-sync.ts), not here per file.
                   await unlinkSidecar(metaPath);
@@ -1134,6 +1195,10 @@ export class RemoteClient {
       /** Contract 1: the base record's remote version this update replaces.
        *  A 409 version_conflict surfaces as VersionConflictError. */
       expectedVersion?: number | null;
+      /** The multipart session an earlier try of this upload opened. */
+      resume?: MultipartSessionNote | null;
+      /** Told once when a multipart session is opened, before a part goes. */
+      onMultipartSession?: (note: MultipartSessionNote) => void;
     } = {},
   ): Promise<{
     fileId: string; name: string; version?: number; updatedAt?: number;
@@ -1167,28 +1232,51 @@ export class RemoteClient {
       if (sent) return { name: fileName, ...(await this.checkCommitted(localPath, fileStat, sent.file.id, sent.file, sent.digests)) };
     }
 
-    const initBody = buildUploadInitBody(target);
+    // A part that landed in an earlier try of this upload is not sent again
+    // (audit S5): the engine keeps the session that try opened, the server's
+    // status route says which parts it holds, and only the others go. Only
+    // for the same bytes, and only while the server still has the session.
+    // Anything doubtful opens a fresh one: a resume may cost time, never data.
+    const resumed = await this.partsAlreadyStored(opts.resume, fileStat);
+    let sessionId: string;
+    let resumable: { part_size: number; total_parts: number; parallel_parts?: boolean } | undefined;
+    if (resumed) {
+      sessionId = resumed.sessionId;
+      resumable = resumed.resumable;
+    } else {
+      const initBody = buildUploadInitBody(target);
 
-    const initRes = await this.fetch("/api/upload/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(initBody),
-    });
+      const initRes = await this.fetch("/api/upload/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(initBody),
+      });
 
-    if (initRes.status === 401) throw new Error("SESSION_EXPIRED");
-    const initData = await initRes.json();
-    // Someone else wrote a newer version since we last synced this file. Not
-    // an error to retry - the planner has to decide (conflict / keep-both).
-    const conflict = versionConflictFrom(initRes.status, initData);
-    if (conflict) throw conflict;
-    if (!initData.ok) throw new Error(initData.error || "Upload init failed");
+      if (initRes.status === 401) throw new Error("SESSION_EXPIRED");
+      const initData = await initRes.json();
+      // Someone else wrote a newer version since we last synced this file. Not
+      // an error to retry - the planner has to decide (conflict / keep-both).
+      const conflict = versionConflictFrom(initRes.status, initData);
+      if (conflict) throw conflict;
+      // The file this update names is gone: the engine sends it as a new one.
+      const gone = versionTargetGoneFrom(initRes.status, initData, target.fileId);
+      if (gone) throw gone;
+      if (!initData.ok) throw new Error(initData.error || "Upload init failed");
 
-    const sessionId = initData.session_id;
+      sessionId = initData.session_id;
+      resumable = initData.resumable;
+      // Written before the first part goes, so a try that dies mid-way (the
+      // app killed, the laptop closed) leaves the note behind.
+      if (fileStat.size > RemoteClient.MULTIPART_THRESHOLD && resumable) {
+        opts.onMultipartSession?.({ sessionId, size: fileStat.size, mtimeMs: fileStat.mtimeMs });
+      }
+    }
+    const stored = resumed?.stored ?? new Set<number>();
 
-    if (fileStat.size > RemoteClient.MULTIPART_THRESHOLD && initData.resumable) {
+    if (fileStat.size > RemoteClient.MULTIPART_THRESHOLD && resumable) {
       // ── Resumable multipart: per-part retry, survives network drops ──
-      const partSize = initData.resumable.part_size as number;
-      const totalParts = initData.resumable.total_parts as number;
+      const partSize = resumable.part_size as number;
+      const totalParts = resumable.total_parts as number;
 
       // Fail here with a real number rather than somewhere around part 10,001
       // with an opaque R2 error.
@@ -1267,11 +1355,13 @@ export class RemoteClient {
         }
       };
 
-      const waiting = Array.from({ length: totalParts }, (_, i) => i + 1);
+      // The parts an earlier try stored count as sent, and are not sent again.
+      for (const n of stored) partProgress(n, Math.min(partSize, fileStat.size - (n - 1) * partSize));
+      const waiting = Array.from({ length: totalParts }, (_, i) => i + 1).filter((n) => !stored.has(n));
       // A server that does not say `parallel_parts` opens the stored upload
       // with the first part that reaches it. Two at once would each open one,
       // so part 1 goes alone and the rest follow together.
-      if (initData.resumable.parallel_parts !== true) await sendPart(waiting.shift()!);
+      if (resumable.parallel_parts !== true && waiting[0] === 1) await sendPart(waiting.shift()!);
       // Under a bandwidth limit more streams only share the same bytes, and a
       // line that drops costs every part it carried: one part at a time then.
       await runPool(waiting, () => (this.uploadBucket.unlimited ? PARTS_PER_FILE : 1), sendPart);
@@ -1358,6 +1448,38 @@ export class RemoteClient {
   }
 
   /**
+   * The parts the server already holds for the session an earlier try of this
+   * file opened, or null when the upload starts afresh: no note, the file is
+   * not the same bytes, the server no longer has the session (it sweeps one
+   * idle for a day), or it holds no part yet. The note is the engine's
+   * (index-db.ts upload_sessions); the answer is the status route's
+   * (apps/api/src/pages/api/upload/[sessionId]/status.ts).
+   */
+  private async partsAlreadyStored(
+    note: MultipartSessionNote | null | undefined,
+    fileStat: { size: number; mtimeMs: number },
+  ): Promise<{ sessionId: string; resumable: { part_size: number; total_parts: number; parallel_parts: boolean }; stored: Set<number> } | null> {
+    if (!note || note.size !== fileStat.size || note.mtimeMs !== fileStat.mtimeMs) return null;
+    if (fileStat.size <= RemoteClient.MULTIPART_THRESHOLD) return null;
+    const res = await this.fetch(`/api/upload/${encodeURIComponent(note.sessionId)}/status`);
+    if (res.status === 401) throw new Error("SESSION_EXPIRED");
+    if (res.status < 200 || res.status >= 300) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok || (data.status !== "pending" && data.status !== "uploading")) return null;
+    const partSize = Number(data.part_size);
+    const totalParts = Number(data.total_parts);
+    if (data.size_bytes !== fileStat.size || !(partSize > 0) || !(totalParts > 0)) return null;
+    if (Math.ceil(fileStat.size / partSize) !== totalParts) return null;
+    const stored = new Set<number>();
+    if (Array.isArray(data.uploaded_parts)) {
+      for (const n of data.uploaded_parts) if (Number.isInteger(n) && n >= 1 && n <= totalParts) stored.add(n);
+    }
+    if (stored.size === 0) return null;
+    // A part has landed, so the stored upload exists: the rest may go together.
+    return { sessionId: note.sessionId, resumable: { part_size: partSize, total_parts: totalParts, parallel_parts: true }, stored };
+  }
+
+  /**
    * The checks after a PUT that WAS the commit. Nothing can be checked before
    * the bytes land, so this runs first thing after, and a failure is an
    * UploadNotCleanError carrying what the server now holds, so the caller
@@ -1436,7 +1558,7 @@ export class RemoteClient {
     const { status, data, digests } = sent.answer;
     if (sent.stored) return { file: data.file, digests };
     const conflict = versionConflictFrom(status, data);
-    if (!conflict) throw new Error(data?.error || "Upload failed");
+    if (!conflict) throw versionTargetGoneFrom(status, data, target.fileId) ?? new Error(data?.error || "Upload failed");
     // After a try that got no answer, the newer version can be our own. When
     // it holds exactly these bytes the file is up: raising the conflict would
     // only leave a second copy of it in the folder.
@@ -1807,10 +1929,18 @@ export class RemoteClient {
     foldersComplete?: boolean;
     /** The topmost locked folders this very answer left out. */
     withheld?: ReadonlySet<string>;
+    /**
+     * The server's clock when it answered the first page (its Date header),
+     * whole seconds; absent when the header was missing or unreadable. The
+     * poller's delta cursor and last-write-wins read time from this, not
+     * from this computer's clock (audit S2).
+     */
+    serverNow?: number;
   } | null> {
     let sinkError: unknown = null;
     try {
       const files: RemoteFileInfo[] = [];
+      let serverNow: number | undefined;
       let folders: RemoteFolderInfo[] = [];
       const deletedFiles: string[] = [];
       const deletedFolders: string[] = [];
@@ -1841,6 +1971,7 @@ export class RemoteClient {
 
         const data = await res.json();
         if (!data.ok) return null;
+        if (page === 0) serverNow = serverTimeOf(res.headers);
 
         // Locked folders the server left out of this listing (F07): their
         // files are not deleted, and the reconciler must not treat them as
@@ -1951,6 +2082,7 @@ export class RemoteClient {
       return { files, folders, deleted: { files: deletedFiles, folders: deletedFolders }, truncated, withheld,
         ...(foldersDelta ? { foldersDelta, foldersFingerprint } : {}),
         ...(foldersComplete ? { foldersComplete } : {}),
+        ...(serverNow !== undefined ? { serverNow } : {}),
       };
     } catch (err: any) {
       if (err.message === "SESSION_EXPIRED") throw err;
@@ -2003,12 +2135,13 @@ export class RemoteClient {
     onProgress?: (bytes: number) => void,
     assertPathSafe?: () => Promise<void>,
     beforeReplace?: () => Promise<void>,
+    landing: DownloadLanding = "replace",
   ): Promise<number> {
     localPath = longPath(localPath);
     const tmpPath = await downloadTempPath(localPath);
     const metaPath = `${tmpPath}.meta`;
     // No cookie for presigned R2 URLs - they carry their own signed auth.
-    return this.downloadToFile(presignedUrl, localPath, tmpPath, metaPath, expectedSize, {}, onProgress, assertPathSafe, beforeReplace);
+    return this.downloadToFile(presignedUrl, localPath, tmpPath, metaPath, expectedSize, {}, onProgress, assertPathSafe, beforeReplace, landing);
   }
 
   /** Fetch the current user's ID from /api/me. Returns null if not authenticated. */
@@ -2521,10 +2654,16 @@ export class RemoteClient {
    * exactly those rows and keep the rest. A server predating `deleted_ids`
    * gets the whole chunk credited, which is what the callers assumed before.
    */
-  async deleteFilesBatch(workspaceId: string, fileIds: string[]): Promise<{ deleted: number; deletedIds: string[] }> {
+  /**
+   * `alreadyGoneIds`: the ids the server says were in its trash before this
+   * request (another device deleted them first). Gone is gone: the engine
+   * drops their rows like the deleted ones instead of ledgering a refusal.
+   */
+  async deleteFilesBatch(workspaceId: string, fileIds: string[]): Promise<{ deleted: number; deletedIds: string[]; alreadyGoneIds?: string[] }> {
     const CHUNK = 500;
     let deleted = 0;
     const deletedIds: string[] = [];
+    const alreadyGoneIds: string[] = [];
     for (let i = 0; i < fileIds.length; i += CHUNK) {
       const chunk = fileIds.slice(i, i + CHUNK);
       const res = await this.fetch("/api/files/batch-delete", {
@@ -2542,8 +2681,11 @@ export class RemoteClient {
         : chunk;
       deletedIds.push(...ids);
       deleted += typeof data.deleted === "number" ? data.deleted : ids.length;
+      if (Array.isArray(data.already_trashed_ids)) {
+        alreadyGoneIds.push(...data.already_trashed_ids.filter((id: unknown): id is string => typeof id === "string"));
+      }
     }
-    return { deleted, deletedIds };
+    return { deleted, deletedIds, alreadyGoneIds };
   }
 
   async getFolderSyncFlag(folderId: string): Promise<boolean> {

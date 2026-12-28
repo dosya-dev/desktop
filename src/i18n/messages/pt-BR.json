@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} já está no dosya.",
   "native.message.filesUploaded": "{count, plural, one {# arquivo já está no dosya.} other {# arquivos já estão no dosya.}}",
   "native.action.copyLink": "Copiar link",
-  "native.message.filesCount": "{count, plural, one {# arquivo} other {# arquivos}}"
+  "native.message.filesCount": "{count, plural, one {# arquivo} other {# arquivos}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {dosya pausou esta pasta: # arquivo foi excluído na nuvem. Excluir também deste computador ou manter sua cópia?} other {dosya pausou esta pasta: # arquivos foram excluídos na nuvem. Excluir também deste computador ou manter suas cópias?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Isso geralmente significa que alguém excluiu uma pasta em outro dispositivo ou na web. Se você mantiver suas cópias, elas voltam para a nuvem. Se excluir, elas vão para a lixeira deste computador.",
+  "sync.action.keepMyCopies": "Manter minhas cópias",
+  "sync.action.deleteFromThisComputerToo": "Excluir também deste computador",
+  "sync.label.yourCopiesKept": "Cópias mantidas",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {# arquivo excluído deste computador} other {# arquivos excluídos deste computador}}"
 }

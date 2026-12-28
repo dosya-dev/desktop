@@ -164,6 +164,18 @@ describe("download-update refuses to overwrite a local edit", () => {
     expect(files.get("file").remoteVersion).toBe(2);
   });
 
+  // The guard above runs before the client lands the file; a save in between
+  // is only caught when the client refuses to replace (link, not rename). The
+  // engine must ask for that landing for a download-new, and not for an update.
+  it("download-new asks the client for a create landing, download-update for replace", async () => {
+    const fresh = await fixture(false, "two-way", "new");
+    await fresh.engine.executeActions(fresh.rt, [fresh.action]);
+    expect(fresh.client.downloadFromPresignedUrl.mock.calls[0][6]).toBe("create");
+    const update = await fixture(false);
+    await update.engine.executeActions(update.rt, [update.action]);
+    expect(update.client.downloadFromPresignedUrl.mock.calls[0][6]).toBe("replace");
+  });
+
   it("handleRemoteChanges (watcher path) also keeps a local edit and raises a conflict", async () => {
     const { engine, abs, files, errors, remoteFile } = await fixture(true, "pull");
     await engine.handleRemoteChanges("pair", { files: new Map([["file", remoteFile]]), folders: new Map() });

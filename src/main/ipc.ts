@@ -642,7 +642,12 @@ export function registerIpcHandlers(apiBase: string): void {
         throw new Error(t("native.error.invalidArchiveEntryIndex"));
       }
 
-      const safeName = basename(fileName).replace(/[/\\]/g, "_");
+      // safeOpenName, not a bare basename: a shared file's name is another
+      // member's text, and a bidi override in it makes the save dialog and
+      // Explorer read "report\u202Efdp.exe" as reportexe.pdf while the OS
+      // runs the .exe (bounty report 2026-12-28). The same strip file:open
+      // already applies, so every save dialog shows the name the OS acts on.
+      const safeName = safeOpenName(basename(fileName).replace(/[/\\]/g, "_"));
       if (!safeName || safeName === "." || safeName === "..") {
         throw new Error(t("common.error.invalidFileName"));
       }

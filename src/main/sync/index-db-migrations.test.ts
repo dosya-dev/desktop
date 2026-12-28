@@ -197,7 +197,7 @@ for (const v of [2, 3, 4, 5, 6, 7, 8]) {
       raw.close();
 
       const idx = SyncIndex.open(path);
-      assert.equal(idx.getMeta("schema_version"), "10");
+      assert.equal(idx.getMeta("schema_version"), "11");
       // Rows read back as the current code expects: the legacy mtime-0 row
       // is adopted (no onDisk), the legacy error has no kind.
       assert.equal(idx.getFileById("p", "real")?.localMtimeMs, 1234.5);
@@ -238,6 +238,8 @@ const CRASHES: [string, number, string][] = [
     "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT; ALTER TABLE file_errors ADD COLUMN kind_at INTEGER;"],
   ["after schema 10 added listed_mtime_s, before listed_sha256", 8,
     "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT; ALTER TABLE file_errors ADD COLUMN kind_at INTEGER; ALTER TABLE files ADD COLUMN listed_mtime_s INTEGER;"],
+  ["after schema 11 added local_ctime_ms, before the version bump", 8,
+    "ALTER TABLE files ADD COLUMN disk_mtime_ms REAL; ALTER TABLE file_errors ADD COLUMN kind TEXT; ALTER TABLE file_errors ADD COLUMN kind_at INTEGER; ALTER TABLE files ADD COLUMN listed_mtime_s INTEGER; ALTER TABLE files ADD COLUMN listed_sha256 TEXT; ALTER TABLE files ADD COLUMN local_ctime_ms REAL; UPDATE meta SET value = '10' WHERE key = 'schema_version';"],
 ];
 
 for (const [name, v, partial] of CRASHES) {
@@ -250,7 +252,7 @@ for (const [name, v, partial] of CRASHES) {
       const before = counts(raw);
       raw.close();
       const idx = SyncIndex.open(path);
-      assert.equal(idx.getMeta("schema_version"), "10");
+      assert.equal(idx.getMeta("schema_version"), "11");
       assert.equal(idx.getFileById("p", "real")?.remoteId, "real");
       idx.close();
       assert.deepEqual(shape(path), want);
@@ -326,7 +328,7 @@ test("a current index still works under the older builds, and their writes read 
 
     const back = SyncIndex.open(path);
     try {
-      assert.equal(back.getMeta("schema_version"), "10");
+      assert.equal(back.getMeta("schema_version"), "11");
       // Downloaded by the old build: a real mtime, on disk.
       assert.equal(back.getFileById("p", "adopted")?.localMtimeMs, 7000);
       assert.equal(back.getFileById("p", "adopted")?.listed, undefined);

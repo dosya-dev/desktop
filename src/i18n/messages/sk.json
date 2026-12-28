@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "{name} je v dosya.",
   "native.message.filesUploaded": "{count, plural, one {# súbor je v dosya.} few {# súbory sú v dosya.} many {# súboru je v dosya.} other {# súborov je v dosya.}}",
   "native.action.copyLink": "Kopírovať odkaz",
-  "native.message.filesCount": "{count, plural, one {# súbor} few {# súbory} many {# súboru} other {# súborov}}"
+  "native.message.filesCount": "{count, plural, one {# súbor} few {# súbory} many {# súboru} other {# súborov}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, one {Aplikácia dosya pozastavila synchronizáciu tohto priečinka, pretože v cloude bol odstránený # súbor. Chcete ho odstrániť aj z tohto počítača, alebo ponechať miestnu kópiu?} few {Aplikácia dosya pozastavila synchronizáciu tohto priečinka, pretože v cloude boli odstránené # súbory. Chcete ich odstrániť aj z tohto počítača, alebo ponechať miestne kópie?} other {Aplikácia dosya pozastavila synchronizáciu tohto priečinka, pretože v cloude bolo odstránených # súborov. Chcete ich odstrániť aj z tohto počítača, alebo ponechať miestne kópie?}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "Zvyčajne to znamená, že niekto odstránil priečinok na inom zariadení alebo na webe. Ak miestne kópie ponecháte, znova sa nahrajú do cloudu. Ak ich odstránite, presunú sa do koša v tomto počítači.",
+  "sync.action.keepMyCopies": "Ponechať miestne kópie",
+  "sync.action.deleteFromThisComputerToo": "Odstrániť aj z tohto počítača",
+  "sync.label.yourCopiesKept": "Miestne kópie ponechané",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, one {Z tohto počítača bol odstránený # súbor} few {Z tohto počítača boli odstránené # súbory} other {Z tohto počítača bolo odstránených # súborov}}"
 }

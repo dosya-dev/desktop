@@ -2998,5 +2998,11 @@
   "native.message.fileUploaded": "تم رفع الملف {name} إلى dosya.",
   "native.message.filesUploaded": "{count, plural, zero {لم يُرفع أي ملف إلى dosya.} one {تم رفع ملف واحد إلى dosya.} two {تم رفع ملفين إلى dosya.} few {تم رفع # ملفات إلى dosya.} many {تم رفع # ملفًا إلى dosya.} other {تم رفع # ملف إلى dosya.}}",
   "native.action.copyLink": "نسخ الرابط",
-  "native.message.filesCount": "{count, plural, zero {لا ملفات} one {ملف واحد} two {ملفين} few {# ملفات} many {# ملفًا} other {# ملف}}"
+  "native.message.filesCount": "{count, plural, zero {لا ملفات} one {ملف واحد} two {ملفين} few {# ملفات} many {# ملفًا} other {# ملف}}",
+  "sync.description.dosyaPausedThisFolderFileWasDeletedInTheCloud": "{count, plural, zero {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: لم يتم حذف أي ملفات من السحابة. حذفها من هذا الكمبيوتر أيضا أم إبقاء النسخ المحلية؟} one {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: تم حذف ملف واحد من السحابة. حذفه من هذا الكمبيوتر أيضا أم إبقاء النسخة المحلية؟} two {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: تم حذف ملفين من السحابة. حذفهما من هذا الكمبيوتر أيضا أم إبقاء النسختين المحليتين؟} few {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: تم حذف # ملفات من السحابة. حذفها من هذا الكمبيوتر أيضا أم إبقاء النسخ المحلية؟} many {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: تم حذف # ملفًا من السحابة. حذفها من هذا الكمبيوتر أيضا أم إبقاء النسخ المحلية؟} other {أوقف تطبيق dosya مزامنة هذا المجلد مؤقتا: تم حذف # ملف من السحابة. حذفها من هذا الكمبيوتر أيضا أم إبقاء النسخ المحلية؟}}",
+  "sync.description.thisUsuallyMeansSomeoneDeletedAFolderOnAnother": "يحدث هذا عادةً عندما يحذف شخص ما مجلدًا على جهاز آخر أو من الويب. الاحتفاظ بالنسخ المحلية يعيد رفعها إلى السحابة، أما حذفها فينقلها إلى سلة المهملات على هذا الكمبيوتر.",
+  "sync.action.keepMyCopies": "إبقاء النسخ المحلية",
+  "sync.action.deleteFromThisComputerToo": "حذف من هذا الكمبيوتر أيضا",
+  "sync.label.yourCopiesKept": "تم إبقاء النسخ المحلية",
+  "sync.label.deletedFileFromThisComputer": "{count, plural, zero {لم يتم حذف أي ملفات من هذا الكمبيوتر} one {تم حذف ملف واحد من هذا الكمبيوتر} two {تم حذف ملفين من هذا الكمبيوتر} few {تم حذف # ملفات من هذا الكمبيوتر} many {تم حذف # ملفًا من هذا الكمبيوتر} other {تم حذف # ملف من هذا الكمبيوتر}}"
 }

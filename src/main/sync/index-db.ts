@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS files (
   remote_version INTEGER NOT NULL,
   local_size INTEGER NOT NULL,
   local_mtime_ms REAL NOT NULL,     -- REAL: mtimeMs carries sub-ms precision
+  local_ctime_ms REAL,              -- schema 11: change time at the last stat, NULL when unknown (types.ts, localCtimeMs)
   content_hash TEXT,
   synced_at INTEGER NOT NULL,
   PRIMARY KEY (pair_id, remote_id)
@@ -115,10 +116,24 @@ CREATE TABLE IF NOT EXISTS blocks (
   PRIMARY KEY (pair_id, remote_id, idx)
 );
 CREATE INDEX IF NOT EXISTS blocks_by_hash ON blocks(pair_id, hash);
+
+-- Schema 8 (2026-12-28, audit S5): the multipart upload a try of a file opened
+-- and did not finish. The next try of the same bytes asks the server which
+-- parts it holds and sends the rest. Downgrade safe: an older app never names
+-- the table and simply sends every part again, as it always did.
+CREATE TABLE IF NOT EXISTS upload_sessions (
+  pair_id TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (pair_id, rel_path)
+);
 `;
 
 /** Tables holding per-pair rows - deletePair clears every one of them. */
-const PAIR_TABLES = ["files", "folders", "file_errors", "pair_meta", "ops", "blocks", "remote_files", "remote_folders", "remote_changes", "held_deletions"] as const;
+const PAIR_TABLES = ["files", "folders", "file_errors", "pair_meta", "ops", "blocks", "remote_files", "remote_folders", "remote_changes", "held_deletions", "upload_sessions"] as const;
 
 /**
  * Schema 7 (2026-11-28): the exact set a held mass deletion asked about.
@@ -422,7 +437,12 @@ export class SyncIndex {
     // once local_mtime_ms is a real date, whichever version wrote that.
     if (!fileCols9.some((c) => c.name === "listed_mtime_s")) this.db.exec("ALTER TABLE files ADD COLUMN listed_mtime_s INTEGER");
     if (!fileCols9.some((c) => c.name === "listed_sha256")) this.db.exec("ALTER TABLE files ADD COLUMN listed_sha256 TEXT");
-    if (Number(this.getMeta("schema_version") ?? "0") < 10) this.setMeta("schema_version", "10");
+    // Schema 11 (2026-12-28), one nullable column: the file's change time at
+    // the last real stat (types.ts, localCtimeMs; audit F6). NULL means
+    // unknown, and a row an older app rewrites keeps whatever was there,
+    // which at worst costs one hash of that file on the next scan.
+    if (!fileCols9.some((c) => c.name === "local_ctime_ms")) this.db.exec("ALTER TABLE files ADD COLUMN local_ctime_ms REAL");
+    if (Number(this.getMeta("schema_version") ?? "0") < 11) this.setMeta("schema_version", "11");
   }
 
   /**
@@ -463,6 +483,24 @@ export class SyncIndex {
    * joins it, with the outer transaction's setting.
    */
   cacheTransaction<T>(fn: () => T): T {
+    return this.redoableTransaction(fn);
+  }
+
+  /**
+   * Run a transaction whose writes the next scan re-derives if a power cut
+   * loses them, with synchronous=NORMAL (no fsync at commit), then go back
+   * to FULL. The base row of a file that was just uploaded is one: the
+   * server has the bytes, and a scan that finds the file with no row hashes
+   * it and adopts the copy on the server (F7: one fsync per uploaded file
+   * used to be the cost of a cycle of small edits). In WAL mode the next
+   * FULL commit (the pair's end-of-run meta write at the latest) fsyncs the
+   * WAL and with it everything before, so nothing written after this can be
+   * durable while this is not. A download's row must not go through here: a
+   * lost one makes the next cycle read a landed download as a local edit.
+   * Inside an outer transaction it simply joins it, with the outer
+   * transaction's setting.
+   */
+  redoableTransaction<T>(fn: () => T): T {
     if (this.txDepth > 0) return this.transaction(fn);
     this.db.exec("PRAGMA synchronous = NORMAL");
     try {
@@ -552,6 +590,7 @@ export class SyncIndex {
     };
     // Absent, not undefined - see the header note on deep-comparability.
     if (r.content_hash != null) record.contentHash = String(r.content_hash);
+    if (r.local_ctime_ms != null) record.localCtimeMs = Number(r.local_ctime_ms);
     // Only a 0 mtime needs telling apart (types.ts, onDisk): a real stat of
     // a 1970 file wrote 0 to both columns; an adopted row has NULL here.
     if (record.localMtimeMs === 0 && r.disk_mtime_ms != null && Number(r.disk_mtime_ms) === 0) record.onDisk = true;
@@ -597,8 +636,8 @@ export class SyncIndex {
     this.s(`INSERT INTO files (
         pair_id, remote_id, rel_path, path_key, remote_name, remote_folder_id,
         remote_size, remote_updated_at, remote_version, local_size, local_mtime_ms,
-        content_hash, synced_at, disk_mtime_ms, listed_mtime_s, listed_sha256
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        content_hash, synced_at, disk_mtime_ms, listed_mtime_s, listed_sha256, local_ctime_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(pair_id, remote_id) DO UPDATE SET
         rel_path = excluded.rel_path,
         path_key = excluded.path_key,
@@ -613,7 +652,8 @@ export class SyncIndex {
         synced_at = excluded.synced_at,
         disk_mtime_ms = excluded.disk_mtime_ms,
         listed_mtime_s = excluded.listed_mtime_s,
-        listed_sha256 = excluded.listed_sha256`,
+        listed_sha256 = excluded.listed_sha256,
+        local_ctime_ms = excluded.local_ctime_ms`,
     ).run(
       pairId,
       record.remoteId,
@@ -631,6 +671,7 @@ export class SyncIndex {
       adopted ? null : record.localMtimeMs,
       adopted ? record.listed?.mtimeSeconds ?? null : null,
       adopted ? record.listed?.sha256 ?? null : null,
+      record.localCtimeMs ?? null,
     );
   }
 
@@ -1648,6 +1689,30 @@ export class SyncIndex {
 
   /** Remove every trace of a pair. One transaction: a half-removed pair would
    *  re-sync some rows and not others on the next start. */
+  // ── upload_sessions: the multipart upload an unfinished try opened (S5) ──
+
+  getUploadSession(pairId: string, relPath: string): { sessionId: string; size: number; mtimeMs: number } | undefined {
+    const row = this.s("SELECT session_id, size, mtime_ms FROM upload_sessions WHERE pair_id = ? AND rel_path = ?").get(pairId, relPath) as Row | undefined;
+    return row ? { sessionId: String(row.session_id), size: Number(row.size), mtimeMs: Number(row.mtime_ms) } : undefined;
+  }
+
+  /** One note per path: a new session for the same path replaces the old. */
+  putUploadSession(pairId: string, relPath: string, note: { sessionId: string; size: number; mtimeMs: number }, now: number): void {
+    this.s(`INSERT INTO upload_sessions (pair_id, rel_path, session_id, size, mtime_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pair_id, rel_path) DO UPDATE SET session_id = excluded.session_id, size = excluded.size, mtime_ms = excluded.mtime_ms, created_at = excluded.created_at`)
+      .run(pairId, relPath, note.sessionId, note.size, note.mtimeMs, now);
+  }
+
+  dropUploadSession(pairId: string, relPath: string): void {
+    this.s("DELETE FROM upload_sessions WHERE pair_id = ? AND rel_path = ?").run(pairId, relPath);
+  }
+
+  /** Drop notes written before `olderThanMs`: the server has swept their sessions by then. Returns rows removed. */
+  pruneUploadSessions(pairId: string, olderThanMs: number): number {
+    const res = this.s("DELETE FROM upload_sessions WHERE pair_id = ? AND created_at < ?").run(pairId, olderThanMs);
+    return Number(res.changes);
+  }
+
   deletePair(pairId: string): void {
     this.remotePathsChanged();
     this.transaction(() => {
